@@ -50,6 +50,8 @@ func configFailureCode(err error) string {
 		return "service_mismatch"
 	case errors.Is(err, ErrConfigInvalid):
 		return "invalid_request"
+	case errors.Is(err, ErrConfigUnsupported):
+		return "unsupported"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "timeout"
 	default:

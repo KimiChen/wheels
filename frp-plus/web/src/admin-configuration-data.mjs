@@ -6,7 +6,7 @@ export const operationLabels = {draft: "草案已记录", validated: "校验通�
 export const activeStates = new Set(["draft", "validated", "prepared", "applying", "verifying", "outcome_unknown", "rolling_back", "rollback_failed"]);
 export const configErrors = {
   server_restore_pending: "主控备份恢复尚待离线确认。可继续查询和核对恢复状态；在主控本机完成确认并重启后，重新读取配置以恢复写入。",
-  unsupported: "此节点未启用 Store 托管能力，请在 Agent 本机按维护说明配置并重启。",
+  unsupported: "此节点未提供 Store 托管通道，当前通过原生配置维护。需要托管时，请在 Agent 本机按维护说明启用并重启。",
   unavailable: "节点配置通道暂不可用；稍后查询实际结果。", busy: "已有配置操作正在处理，请稍后核对。",
   audit_capacity: "审计记录已达到新操作准入上限，请查看配置审计的保留与容量状态；已有操作仍可查询和恢复。",
   managed_capacity: "Agent 本地快照或操作记录已达到容量上限，本次配置未应用。请在本机核对保留策略与恢复材料后重新准备。",

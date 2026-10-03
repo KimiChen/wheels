@@ -243,6 +243,9 @@ Agent 仅清理已完成操作的私有 Store 快照，先持久化 `materials_s
 初始化默认值也可在 `.env` 设置 `FRP_CONFIG_MANAGEMENT_ENABLED=true`，
 `--no-manage-config` 可覆盖此设置。生产默认示例保持 false。
 
+在线 Agent 未协商配置管理能力时，页面明确显示 Store 托管通道未提供，并引导原生配置
+维护；该状态不会通过稍后重试自动启用托管。历史操作仍可查询，写操作保持关闭。
+
 已有安装须先备份、处理未完成事务，并在维护窗口明确选择原生文件或 Store 托管。
 托管需单个 frpc Service、绝对路径的私有管理根，Store 必须是该根下的直接文件；
 不得复用其他服务的身份或恢复材料。`telemetry.configManagement.enabled/root`

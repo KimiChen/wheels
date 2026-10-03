@@ -85,6 +85,20 @@ test('offline inventory failure still exposes historical operation without enabl
   await controller.open('1',false); assert.equal(controller.state.inventory,null); assert.equal(controller.state.operations.length,1); assert.equal(controller.state.online,false);
   await controller.action('apply'); assert.equal(controller.state.result,null);
 });
+test('online node without management capability explains native maintenance and preserves history', async () => {
+  const requests=[];
+  const controller=createConfigController({request:async path=>{
+    requests.push(path);
+    if(path.endsWith('/configuration'))throw Object.assign(new Error('unsupported'),{code:'unsupported',status:503});
+    return {operations:[result('confirmed').operation]};
+  }});
+  await controller.open('1',true);
+  assert.equal(controller.state.online,true); assert.equal(controller.state.inventory,null);
+  assert.equal(controller.state.message,configErrors.unsupported);
+  assert.match(controller.state.message,/原生配置维护/); assert.doesNotMatch(controller.state.message,/稍后查询实际结果/);
+  assert.equal(controller.state.operations.length,1);
+  await controller.action('apply'); assert.equal(controller.state.result,null); assert.equal(requests.length,2);
+});
 test('opening a history entry never reuses another operation preview', async () => {
   let other=false;
   const controller=createConfigController({now:()=>100000,uuid:()=>reference,request:async(path,options)=>{

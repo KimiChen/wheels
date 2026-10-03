@@ -61,6 +61,8 @@ func configHTTPError(w http.ResponseWriter, err error) {
 		status, code = 409, "conflict"
 	case errors.Is(err, ErrConfigBusy):
 		status, code = 409, "busy"
+	case errors.Is(err, ErrConfigUnsupported):
+		code = "unsupported"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		status, code = 504, "timeout"
 	}

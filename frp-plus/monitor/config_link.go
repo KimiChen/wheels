@@ -15,6 +15,7 @@ import (
 
 var (
 	ErrConfigUnavailable     = errors.New("configuration channel unavailable")
+	ErrConfigUnsupported     = errors.New("configuration capability not negotiated")
 	ErrConfigBusy            = errors.New("configuration channel busy")
 	ErrConfigInvalid         = errors.New("invalid configuration command")
 	ErrConfigServiceMismatch = errors.New("configuration service changed")
@@ -93,9 +94,13 @@ func (s *Service) ConfigCommand(ctx context.Context, nodeID string, input shared
 	}
 	s.mu.Lock()
 	n := s.nodes[nodeID]
-	if n == nil || n.conn == nil || n.configLink == nil || !n.configLink.configEnabled || s.credentialError.Load() {
+	if n == nil || n.conn == nil || s.credentialError.Load() {
 		s.mu.Unlock()
 		return fail(ErrConfigUnavailable)
+	}
+	if n.configLink == nil || !n.configLink.configEnabled {
+		s.mu.Unlock()
+		return fail(ErrConfigUnsupported)
 	}
 	link, conn, session := n.configLink, n.conn, n.sessionID
 	s.mu.Unlock()

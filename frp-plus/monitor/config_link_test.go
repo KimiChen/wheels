@@ -177,7 +177,7 @@ func TestConfigLinkUnnegotiatedAndMismatchedReply(t *testing.T) {
 			s, token := testMonitor(t)
 			if kind == "unnegotiated" {
 				dial(t, s, token, "legacy")
-				if _, err := s.ConfigCommand(context.Background(), "1", shared.ConfigCommand{Action: "inspect"}); !errors.Is(err, ErrConfigUnavailable) || !errors.Is(err, ErrConfigNotSent) {
+				if _, err := s.ConfigCommand(context.Background(), "1", shared.ConfigCommand{Action: "inspect"}); !errors.Is(err, ErrConfigUnsupported) || !errors.Is(err, ErrConfigNotSent) {
 					t.Fatal(err)
 				}
 				return
