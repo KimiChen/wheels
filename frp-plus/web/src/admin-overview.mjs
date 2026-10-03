@@ -1,4 +1,5 @@
 // Derived presentation data only. All configuration writes stay in adminClient.
+import {adminAddressSearchText} from "./admin-addresses.mjs";
 const dayMS = 86400000;
 const reviewStates = new Set(["unbound", "conflict", "mismatch", "missing", "stale", "transient", "unavailable"]);
 const proxyReviewStates = new Set(["missing", "conflict", "offline", "unavailable"]);
@@ -39,8 +40,7 @@ export function filterAdminNodes(snapshot, {query = "", state = "all", group = "
     if (["online", "offline", "waiting"].includes(state) && node.session !== state) return false;
     if (["due", "expired"].includes(state) && expiryState(node, now) !== state) return false;
     if (state === "review" && (snapshot?.frp?.state !== "ready" || !requiresReview(records.get(node.id)))) return false;
-    const addresses = [node.facts?.ipv4, node.facts?.ipv6].filter(field => field?.quality === "ok").map(field => field.value);
-    return `${node.name} ${node.id} ${addresses.join(" ")}`.toLocaleLowerCase().includes(needle);
+    return `${node.name} ${node.id} ${adminAddressSearchText(node)}`.toLocaleLowerCase().includes(needle);
   });
 }
 export function localDayKey(timestamp) {

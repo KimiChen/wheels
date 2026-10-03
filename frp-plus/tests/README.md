@@ -88,6 +88,28 @@ STCP fallback 实际使用与释放。本机场景不证明跨公网 NAT 穿透�
 所有子进程使用隔离环境；TLS 场景校验名称和 CA，超时强制结束会判失败。仅本机 Linux
 会产生完整内核指标，Darwin 合法返回 unsupported。退出后清理测试进程与临时文件。
 
+## 公网地址与实际页面回归
+
+Linux 上使用本轮产物执行：
+
+```sh
+python3 tests/public_ip_smoke.py \
+  --agent dist/linux-amd64/frp-plus-agent \
+  --server dist/linux-amd64/frp-plus-server
+```
+
+该用例使用临时 TLS 双族查询服务和 WSS 帧接收器，子进程通过 Linux `SSL_CERT_FILE`
+信任临时 CA，产品仍按系统 CA 校验证书。验证两族独立成功/失败、保留最后成功值、
+拒绝私网响应、显式关闭及缺省零请求、请求失败时指标继续；真实原生 FRP Store/TCP
+逐字节转发和四次重启后身份/Store 保留。此接收器不是实际主控管理 API。
+
+真实主控的鉴权升级、地址接受、私有 API、公共隐私及可信反代解析由 Monitor Go
+测试覆盖。`TestNetworkBrowserEndToEnd` 通过 `FRP_NETWORK_BROWSER_HELPER` 指向
+`tests/network_browser_e2e.mjs`，`FRP_CONFIG_E2E_NODE` 指向 Node，并设置
+`PLAYWRIGHT_MODULE` / `BROWSER_EXECUTABLE`。实际 Handler/OAuth fixture/API/WS 驱动
+桌面与手机管理页，检查来源、搜索、真实 10 秒轮询保持焦点/编辑草稿及注销清除。
+该测试只替代外部 GitHub 身份服务，不模拟页面网络路由，不宣称真实账号 OAuth 验收。
+
 ## 控制传输、TLS 与 OIDC
 
 ```sh

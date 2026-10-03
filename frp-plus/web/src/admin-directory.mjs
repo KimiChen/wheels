@@ -1,8 +1,7 @@
 import {cardHardwareText} from "./node-data.mjs";
 import {planText, expiryText, dateTime} from "./node-settings.mjs";
 import {expiryState} from "./admin-overview.mjs";
-
-const address = field => field?.quality === "ok" && typeof field.value === "string" && field.value.trim() ? field.value.trim() : "—";
+import {adminAddresses, addressSelectionText} from "./admin-addresses.mjs";
 
 // One display model for directory rows; keep byte arithmetic in planText's BigInt path.
 export function directoryRow(node, groups = [], now = Date.now()) {
@@ -10,11 +9,12 @@ export function directoryRow(node, groups = [], now = Date.now()) {
   if (node.settings?.is_public === false) summary.push("隐藏");
   const plan = planText(node.traffic_plan), unlimited = node.traffic_plan?.quota_bytes === null;
   const expires = node.settings?.expires_at_ms, expiry = expiryText(expires, now);
+  const addresses = adminAddresses(node);
   return {
     summary: summary.join(" · "),
     groups: groups.filter(group => group.node_ids.includes(node.id)).map(group => group.name),
     session: ({online: "在线", offline: "离线", waiting: "等待"})[node.session] ?? "—",
-    ipv4: address(node.facts?.ipv4), ipv6: address(node.facts?.ipv6),
+    ipv4: addressSelectionText(addresses.ipv4), ipv6: addressSelectionText(addresses.ipv6), addresses,
     plan: {
       text: unlimited ? "∞" : plan.percent,
       meter: unlimited ? null : plan.meter,

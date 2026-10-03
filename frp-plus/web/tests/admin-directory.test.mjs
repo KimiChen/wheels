@@ -9,7 +9,7 @@ test("directory shows private addresses only when valid, even for offline nodes,
   const groups = [{id: "1", name: "亚洲", node_ids: ["3"]}, {id: "2", name: "生产", node_ids: ["3", "4"]}];
   const row = directoryRow({...node, session: "offline"}, groups);
   assert.equal(row.summary, "#3 · Debian 12 · 隐藏");
-  assert.equal(row.session, "离线"); assert.equal(row.ipv4, "192.0.2.3"); assert.equal(row.ipv6, "2001:db8::3");
+  assert.equal(row.session, "离线"); assert.equal(row.ipv4, "192.0.2.3 · 本机特殊地址"); assert.equal(row.ipv6, "2001:db8::3 · 本机特殊地址");
   assert.deepEqual(row.groups, ["亚洲", "生产"]);
   for (const field of [null, ok(null), ok("  "), ok(0), {quality: "unavailable", value: "192.0.2.3"}]) {
     const missing = directoryRow({...node, facts: {ipv4: field, ipv6: field}, settings: undefined});

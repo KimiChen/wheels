@@ -3,6 +3,7 @@ import {settingsRequest, priceInput, gibInput, localDateInput, todayText, planTe
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar, localDayKey} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
+import {adminAddressDetailRows} from "./admin-addresses.mjs";
 import {membershipDraft, membershipChanges, saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {renderFRPDetail, clearFRPDetail, serverEndpointText, createFRPDetailReader, renderNativeRegistryAccess} from "./admin-frp.mjs";
 import {createConfigPanel} from "./admin-configuration.mjs";
@@ -123,7 +124,11 @@ function renderNodes() {
     put("name", node.name); put("summary", data.summary);
     const groupCell = row.querySelector('[data-cell="groups"]');
     groupCell.replaceChildren(...(data.groups.length ? data.groups.map(name => el("span", name, "wsk-badge")) : [el("span", "未分组", "fa-muted")]));
-    for (const family of ["ipv4", "ipv6"]) put(family, data[family]);
+    for (const family of ["ipv4", "ipv6"]) {
+      put(family, data[family]);
+      const cell = row.querySelector(`[data-cell="${family}"]`);
+      cell.title = data.addresses[family].title; cell.dataset.state = data.addresses[family].state;
+    }
     put("session", data.session);
     const session = row.querySelector('[data-cell="session"]'); session.dataset.state = node.session;
     session.title = `${sessionLabels[node.session]} · ${freshnessLabels[node.freshness]}`;
@@ -318,8 +323,9 @@ function renderDetail() {
   box.append(el("h3", "主机资源"));
   if (node.metrics) box.append(rowList([["CPU 使用率", percentage(percent(node.metrics.cpu))], ["内存用量", capacity(node.metrics.mem_used, node.metrics.mem_total)], ["硬盘用量", capacity(node.metrics.disk_used, node.metrics.disk_total)], ["主机接收速率", bytes(decimal(node.metrics.net_rx), true)], ["主机发送速率", bytes(decimal(node.metrics.net_tx), true)]]));
   else box.append(el("p", "尚未收到主机资源报告。", "fa-muted"));
-  if (node.facts) box.append(rowList([["主机名", fieldText(node.facts.hostname)], ["系统 / 架构", `${fieldText(node.facts.os)} / ${fieldText(node.facts.arch)}`], ["内核", fieldText(node.facts.kernel)], ["CPU", fieldText(node.facts.cpu_name)], ["核心数", fieldText(node.facts.cpu_cores)], ["IPv4", fieldText(node.facts.ipv4)], ["IPv6", fieldText(node.facts.ipv6)], ["虚拟化", fieldText(node.facts.virt)], ["Agent 版本", fieldText(node.facts.agent_version)]]));
+  if (node.facts) box.append(rowList([["主机名", fieldText(node.facts.hostname)], ["系统 / 架构", `${fieldText(node.facts.os)} / ${fieldText(node.facts.arch)}`], ["内核", fieldText(node.facts.kernel)], ["CPU", fieldText(node.facts.cpu_name)], ["核心数", fieldText(node.facts.cpu_cores)], ["虚拟化", fieldText(node.facts.virt)], ["Agent 版本", fieldText(node.facts.agent_version)]]));
   else box.append(el("p", "主机详情将在节点首次报告后显示。", "fa-muted"));
+  box.append(el("h3", "节点地址"), rowList(adminAddressDetailRows(node)), el("p", "公网出口表示外部观察到的出站地址。FRP 访问入口请查看隧道详情。", "fa-detail-note"));
   const section = el("section", undefined, "fa-section"); section.append(el("h3", "FRP 隧道对账"));
   const rec = snapshot.frp?.nodes?.find(item => item.id === node.id);
   $("binding-summary").textContent = reconciliationLabels[rec?.state] ?? "等待服务端快照";

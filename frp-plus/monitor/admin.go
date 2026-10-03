@@ -231,6 +231,7 @@ type adminNode struct {
 	Metrics         *PublicMetrics       `json:"metrics"`
 	FRPSummary      PublicFRP            `json:"frp_summary"`
 	Facts           *shared.BrowserFacts `json:"facts"`
+	Network         *adminNetwork        `json:"network"`
 	FRP             *shared.FRP          `json:"frp"`
 	FRPDetailState  string               `json:"frp_detail_state"`
 	FRPDetailAt     *time.Time           `json:"frp_detail_at"`
@@ -339,6 +340,7 @@ func (s *Service) adminSnapshotLocked() adminSnapshot {
 		}
 		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: facts, FRP: n.frp, FRPBinding: n.credential.FRPBinding, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		row.Groups = p.Groups
+		row.Network = privateNetwork(n, now)
 		_, row.FRPDetailState, row.FRPDetailAt = privateDetail(n, now, p.IntervalSeconds)
 		if configs := s.configs.Load(); configs != nil {
 			if config := (*configs)[p.ID]; config != nil {

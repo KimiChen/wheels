@@ -1,6 +1,6 @@
 # Agent
 
-由 `collect/` 采样、`service/` 独立上报、`probe/` 执行获准 TCP 任务，上游补丁提供只读 FRP 适配器。
+由 `collect/` 采样、`address/` 发现公网出口、`service/` 独立上报、`probe/` 执行获准 TCP 任务，上游补丁提供只读 FRP 适配器。
 原生 frpc 的 `[telemetry]` 默认为关闭；在现有 TOML 中可加入：
 
 ```toml
@@ -14,6 +14,14 @@ intervalSeconds = 1
 iface = ""
 # probeEnabled = true
 # probeAllowPrivate = false
+
+# 公网出口发现独立于主机指标，显式启用才会请求外部 HTTPS 服务。
+[telemetry.publicIP]
+enabled = true
+intervalSeconds = 1800
+timeoutSeconds = 5
+roundTimeoutSeconds = 10
+# endpoints = ["https://address.example.invalid/ip"]
 ```
 
 占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。
@@ -25,7 +33,32 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件为常规�
 探测默认关闭，显式启用才协商 `ping.v1`；私网额外授权与 DNS/拨号/队列限额见
 [probe/README.md](probe/README.md)。只有配置的目标会被测量，不执行远程命令。
 
-本地 `intervalSeconds` 为初始 1–3600 秒周期，握手后以服务端下发周期为准并立即调整。
+## 公网出口地址
+
+本机网卡地址仍由 `Facts()` 采集；公网出口由 `address/` 独立后台获取。公网出口用于描述
+Agent 发起连接时外部服务观测到的地址，NAT 下可与本机内网地址不同，不证明此地址能接收入站连接。
+FRP 隧道的访问入口沿用原生配置和运行状态，节点身份继续使用已有凭据及 clientID。
+
+缺省未配置 `[telemetry.publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
+IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，禁用环境代理和重定向，
+不使用 telemetry Token 或主控专用 CA。默认依次查询 Cloudflare trace 和 ipify；设置 `endpoints`
+后改用所列候选源，支持纯 IP 文本及含唯一 `ip=` 行的 trace 文本。最多 8 个 HTTPS 源，
+每次响应最多 4 KiB；拒绝地址族不符、私网、CGNAT、回环、链路本地、文档及保留地址。
+
+正常刷新默认为 1800 秒，各族独立调度并加入约 ±10% 抖动。失败后从 30 秒指数退避至最多
+10 分钟，且不会超过配置的正常间隔；单族故障不会令另一族额外频繁查询或延迟成功结果的上报。
+`intervalSeconds` 可设为 30–86400，`timeoutSeconds` 为 1–30，`roundTimeoutSeconds` 为
+1–60；请求超时不能超过整轮预算。默认单请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和
+全部候选重试均受可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
+
+新版 Agent 在主控 HTTP 广告、hello 接受双方确认后才上报独立的 `network.addresses.v1` 能力，
+通过 `network.addresses` 消息发送。旧主控仍只收到既有消息；新版主控可以区分新 Agent 的关闭状态。
+只保留最新地址缓存，变化/刷新触发同一个 WebSocket writer，使用原会话的单调 sequence；
+重连发送缓存而不重放离线消息。每族分别报告成功时间、尝试时间和固定错误枚举；来源仅为 `https`，
+不上传查询源 URL 或原始错误。首次未得到地址为 `warming_up`，首次失败为 `unavailable`，
+失败后保留上次成功地址为 `stale`；成功恢复为 `fresh`。查询时间与主机指标采样时间独立。
+
+主机指标的 `telemetry.intervalSeconds` 为初始 1–3600 秒周期，握手后以服务端下发周期为准并立即调整。
 只保留最新样本，不积累离线队列；心跳与采样独立。重连按 1–30 秒指数退避，
 握手后存活不足 10 秒的会话视为失败连接，继续退避而不重置。report 超过 256 KiB
 帧上限时先丢弃 FRP 扩展信息重发一次，仍超限才断开会话。监控在首次 FRP 登录前异步启动，

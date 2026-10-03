@@ -157,6 +157,21 @@ Dashboard 是否配置监听、传输摘要、入口、固定错误码及恢复�
 `{node_id,state,received_at,detail}` 并禁止缓存。未协商、等待、过期、不可用、超限均
 返回 `detail:null`。公开 API/SSE 保持原有汇总字段，不包含新增详情或管理员公布链接。
 
+### 私有地址观察
+
+独立能力 `network.addresses.v1` 采用相同预告/协商机制；通知 `network.addresses` 在
+原有 Meta 后带 `snapshot {ipv4,ipv6,refresh_seconds}`。观察字段为
+`state,address,last_success_at,last_attempt_at,error,source`，全部必填，三个可空字段
+显式为 null。状态为 fresh、stale、unavailable、disabled、warming_up。fresh/stale
+只能带匹配地址族的规范公网地址、成功与尝试时间及 https 来源；stale 可以保留最后成功值，
+不改变既有 `Field` 非 ok 时为 null 的契约。错误仅传七个固定码，不发送网址、原始错误
+或认证信息。接收器独立判断观察过期，地址消息不更新资源指标时间。
+
+`AgentConfig.publicIP` 是显式本地启动配置，缺省/关闭不查询；默认 1800 秒、单次 5 秒、
+一轮 10 秒，最多八个无凭据/查询/片段的 HTTPS 服务地址。地址校验排除内网、CGNAT、
+回环、链路本地、保留/文档/组播及 IPv6 特殊范围。公网出口表示出站观察，不证明 FRP
+入站可达；Facts 仍描述本机网卡。此 DTO 只投影到管理员 API/SSE，不进入公开 DTO。
+
 ### 通用边界
 
 | 边界 | 限制 |

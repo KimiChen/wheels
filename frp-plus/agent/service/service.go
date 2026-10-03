@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/agent/address"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/collect"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/probe"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
@@ -61,6 +62,15 @@ type observation struct {
 	at         time.Time
 	generation uint64
 }
+type addressWorker interface {
+	Snapshot() shared.NetworkSnapshot
+	Run(context.Context, func())
+}
+type networkObservation struct {
+	snapshot   shared.NetworkSnapshot
+	at         time.Time
+	generation uint64
+}
 type Service struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -82,6 +92,8 @@ type Service struct {
 	detailPending   bool
 	mu              sync.Mutex
 	latest          observation
+	addresses       addressWorker
+	latestNetwork   networkObservation
 	conn            *websocket.Conn
 	interval        atomic.Int64
 	notify          chan struct{}
@@ -143,7 +155,7 @@ func startWithProviders(ctx context.Context, cfg shared.AgentConfig, snapshot fu
 	return startWithAllProviders(ctx, cfg, snapshot, c, detail, management, restore, nil)
 }
 
-func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, detail shared.DetailProvider, management shared.ConfigProvider, restore shared.RestoreProvider, tunnel shared.TunnelProvider) (*Service, error) {
+func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, detail shared.DetailProvider, management shared.ConfigProvider, restore shared.RestoreProvider, tunnel shared.TunnelProvider, workers ...addressWorker) (*Service, error) {
 	token, err := readToken(cfg.TokenFile)
 	if err != nil {
 		return nil, err
@@ -166,6 +178,15 @@ func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot
 	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, snapshot: snapshot, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
 	s.detailProvider, s.configProvider = detail, management
 	s.restoreProvider, s.tunnelProvider = restore, tunnel
+	s.addresses = address.New(cfg.PublicIP)
+	if len(workers) != 0 && workers[0] != nil {
+		s.addresses = workers[0]
+	}
+	s.latestNetwork = networkObservation{snapshot: s.addresses.Snapshot(), at: time.Now().UTC(), generation: 1}
+	if cfg.PublicIP != nil && cfg.PublicIP.Enabled {
+		s.wg.Add(1)
+		go s.guarded(s.addressLoop)
+	}
 	if s.configEnabled() || s.restoreEnabled() {
 		s.configJobs = make(chan configJob, 1)
 		s.wg.Add(1)
@@ -383,6 +404,32 @@ func (s *Service) sampleLoop() {
 	}
 }
 func (s *Service) current() observation { s.mu.Lock(); defer s.mu.Unlock(); return s.latest }
+func (s *Service) currentNetwork() networkObservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latestNetwork
+}
+func (s *Service) addressLoop() {
+	s.addresses.Run(s.ctx, s.publishNetwork)
+}
+func (s *Service) publishNetwork() {
+	// Both address families may finish together. Read and publish under the
+	// same lock so an earlier detached snapshot cannot overwrite a newer one
+	// after another callback has already published it.
+	s.mu.Lock()
+	value := networkObservation{snapshot: s.addresses.Snapshot(), at: time.Now().UTC()}
+	if value.snapshot.Validate() != nil {
+		s.mu.Unlock()
+		return
+	}
+	value.generation = s.latestNetwork.generation + 1
+	s.latestNetwork = value
+	s.mu.Unlock()
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
+}
 func (s *Service) connectLoop() {
 	select {
 	case <-s.ctx.Done():
@@ -473,6 +520,7 @@ func (s *Service) connect() (bool, bool) {
 	}
 	session := hex.EncodeToString(nonce[:])
 	current := s.current()
+	networkOffered := response != nil && advertisedCapability(response.Header, shared.NetworkCapability)
 	tunnelOffered := s.tunnelProvider != nil && response != nil && advertisedCapability(response.Header, shared.TunnelCapability)
 	detailOffered := s.detailProvider != nil && response != nil && advertisedCapability(response.Header, shared.FRPDetailCapability)
 	restoreOffered := s.restoreEnabled() && response != nil && advertisedCapability(response.Header, shared.ConfigRestoreCapability)
@@ -493,6 +541,9 @@ func (s *Service) connect() (bool, bool) {
 	if restoreOffered {
 		hello.Capabilities = append(hello.Capabilities, shared.ConfigRestoreCapability)
 	}
+	if networkOffered {
+		hello.Capabilities = append(hello.Capabilities, shared.NetworkCapability)
+	}
 	if hello.Validate() != nil {
 		return false, false
 	}
@@ -511,7 +562,7 @@ func (s *Service) connect() (bool, bool) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled, detailOffered, configOffered, restoreOffered, tunnelOffered) {
+	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled, detailOffered, configOffered, restoreOffered, tunnelOffered, networkOffered) {
 		return false, false
 	}
 	negotiated := int64(answer.Result.ReportInterval)
@@ -528,11 +579,15 @@ func (s *Service) connect() (bool, bool) {
 	var probes *probe.Engine
 	var results <-chan probe.Result
 	detailAccepted, configAccepted, restoreAccepted, tunnelAccepted := false, false, false, false
+	networkAccepted := false
 	connectionCtx, connectionCancel := context.WithCancel(s.ctx)
 	defer connectionCancel()
 	configResults := make(chan shared.ConfigResult, 4)
 	restoreResults := make(chan shared.RestoreResult, 4)
 	for _, capability := range answer.Result.Capabilities {
+		if capability == shared.NetworkCapability {
+			networkAccepted = true
+		}
 		if capability == shared.TunnelCapability {
 			tunnelAccepted = true
 		}
@@ -611,61 +666,73 @@ func (s *Service) connect() (bool, bool) {
 		}
 	}()
 	defer func() { c.Close(); <-readDone }()
-	sequence, lastGeneration := uint64(1), uint64(0)
+	sequence, lastGeneration, lastNetworkGeneration := uint64(1), uint64(0), uint64(0)
 	send := func() bool {
 		latest := s.current()
-		if latest.generation == lastGeneration {
-			return true
-		}
-		if !nextSequence(&sequence) {
-			return false
-		}
-		report := shared.Report{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Facts: &latest.facts, Metrics: &latest.metrics, Extensions: extension(latest.frp)}
-		if report.Validate() != nil {
-			return false
-		}
-		if err := writeFrame(c, "report", "", report); err != nil {
-			// FRP extensions are the only field that can push a report past the
-			// frame limit; drop them and retry once before giving up.
-			if !errors.Is(err, errFrameTooLarge) || report.Extensions == nil {
-				return false
-			}
-			report.Extensions = nil
-			if writeFrame(c, "report", "", report) != nil {
-				return false
-			}
-		}
-		if tunnelAccepted && latest.tunnel != nil {
+		if latest.generation != lastGeneration {
 			if !nextSequence(&sequence) {
 				return false
 			}
-			report := shared.TunnelReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Snapshot: *latest.tunnel}
-			if report.Validate() != nil || writeFrame(c, "frp.tunnel", "", report) != nil {
+			report := shared.Report{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Facts: &latest.facts, Metrics: &latest.metrics, Extensions: extension(latest.frp)}
+			if report.Validate() != nil {
 				return false
 			}
-		}
-		if detailAccepted && latest.detail != nil {
-			if !nextSequence(&sequence) {
-				return false
+			if err := writeFrame(c, "report", "", report); err != nil {
+				// FRP extensions are the only field that can push a report past the
+				// frame limit; drop them and retry once before giving up.
+				if !errors.Is(err, errFrameTooLarge) || report.Extensions == nil {
+					return false
+				}
+				report.Extensions = nil
+				if writeFrame(c, "report", "", report) != nil {
+					return false
+				}
 			}
-			detail := shared.FRPDetailReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Detail: *latest.detail}
-			if err := detail.Validate(); err != nil {
-				detail.Detail = shared.EmptyFRPDetail("unavailable")
-				if errors.Is(err, shared.ErrFRPDetailTooLarge) {
+			if tunnelAccepted && latest.tunnel != nil {
+				if !nextSequence(&sequence) {
+					return false
+				}
+				report := shared.TunnelReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Snapshot: *latest.tunnel}
+				if report.Validate() != nil || writeFrame(c, "frp.tunnel", "", report) != nil {
+					return false
+				}
+			}
+			if detailAccepted && latest.detail != nil {
+				if !nextSequence(&sequence) {
+					return false
+				}
+				detail := shared.FRPDetailReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Detail: *latest.detail}
+				if err := detail.Validate(); err != nil {
+					detail.Detail = shared.EmptyFRPDetail("unavailable")
+					if errors.Is(err, shared.ErrFRPDetailTooLarge) {
+						detail.Detail = shared.EmptyFRPDetail("truncated")
+					}
+				}
+				if err := writeFrame(c, "frp.detail", "", detail); err != nil {
+					if !errors.Is(err, errFrameTooLarge) {
+						return false
+					}
 					detail.Detail = shared.EmptyFRPDetail("truncated")
+					if writeFrame(c, "frp.detail", "", detail) != nil {
+						return false
+					}
 				}
 			}
-			if err := writeFrame(c, "frp.detail", "", detail); err != nil {
-				if !errors.Is(err, errFrameTooLarge) {
+			lastGeneration = latest.generation
+		}
+		if networkAccepted {
+			latest := s.currentNetwork()
+			if latest.generation != lastNetworkGeneration {
+				if !nextSequence(&sequence) {
 					return false
 				}
-				detail.Detail = shared.EmptyFRPDetail("truncated")
-				if writeFrame(c, "frp.detail", "", detail) != nil {
+				report := shared.NetworkReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Snapshot: latest.snapshot}
+				if report.Validate() != nil || writeFrame(c, "network.addresses", "", report) != nil {
 					return false
 				}
+				lastNetworkGeneration = latest.generation
 			}
 		}
-		lastGeneration = latest.generation
 		return true
 	}
 	if !send() {
@@ -733,11 +800,12 @@ func capabilities(c []string, probeEnabled, detailOffered bool, configOptions ..
 	configOffered := len(configOptions) != 0 && configOptions[0]
 	restoreOffered := len(configOptions) > 1 && configOptions[1]
 	tunnelOffered := len(configOptions) > 2 && configOptions[2]
+	networkOffered := len(configOptions) > 3 && configOptions[3]
 	metrics := false
 	for _, v := range c {
 		if v == "metrics.v1" {
 			metrics = true
-		} else if v != "frp.v1" && (v != "ping.v1" || !probeEnabled) && (v != shared.FRPDetailCapability || !detailOffered) && (v != shared.ConfigManageCapability || !configOffered) && (v != shared.ConfigRestoreCapability || !restoreOffered) && (v != shared.TunnelCapability || !tunnelOffered) {
+		} else if v != "frp.v1" && (v != "ping.v1" || !probeEnabled) && (v != shared.FRPDetailCapability || !detailOffered) && (v != shared.ConfigManageCapability || !configOffered) && (v != shared.ConfigRestoreCapability || !restoreOffered) && (v != shared.TunnelCapability || !tunnelOffered) && (v != shared.NetworkCapability || !networkOffered) {
 			return false
 		}
 	}

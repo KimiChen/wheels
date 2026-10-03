@@ -24,6 +24,7 @@ type AgentConfig struct {
 	AllowInsecureLoopback bool                    `json:"allowInsecureLoopback,omitempty"`
 	ProbeEnabled          bool                    `json:"probeEnabled,omitempty"`
 	ProbeAllowPrivate     bool                    `json:"probeAllowPrivate,omitempty"`
+	PublicIP              *PublicIPConfig         `json:"publicIP,omitempty"`
 	ConfigManagement      *ConfigManagementConfig `json:"configManagement,omitempty"`
 }
 
@@ -51,6 +52,9 @@ func (c *ConfigManagementConfig) Validate(telemetryEnabled bool) error {
 }
 
 func (c *AgentConfig) Complete() error {
+	if err := c.PublicIP.Complete(); err != nil {
+		return err
+	}
 	if err := c.ConfigManagement.Validate(c.Enabled); err != nil {
 		return err
 	}
@@ -67,6 +71,9 @@ func (c *AgentConfig) Complete() error {
 }
 
 func (c AgentConfig) Validate() error {
+	if err := c.PublicIP.Validate(); err != nil {
+		return err
+	}
 	if err := c.ConfigManagement.Validate(c.Enabled); err != nil {
 		return err
 	}
@@ -122,6 +129,7 @@ type MonitorConfig struct {
 	GitHubCallbackURL      string              `json:"githubCallbackURL,omitempty"`
 	GitHubAdminUsers       []string            `json:"githubAdminUsers,omitempty"`
 	NativeAccess           *NativeAccessConfig `json:"nativeAccess,omitempty"`
+	TrustedProxyCIDRs      []string            `json:"trustedProxyCIDRs,omitempty"`
 }
 
 func (c *MonitorConfig) Complete() error {
@@ -155,6 +163,9 @@ func (c MonitorConfig) Validate() error {
 		return err
 	}
 	if err := c.NativeAccess.Validate(); err != nil {
+		return err
+	}
+	if err := ValidateTrustedProxies(c.TrustedProxyCIDRs); err != nil {
 		return err
 	}
 	ip := net.ParseIP(c.BindAddr)

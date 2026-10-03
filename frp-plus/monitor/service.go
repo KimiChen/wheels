@@ -46,6 +46,10 @@ type node struct {
 	seen                bool
 	lastSeen, metricsAt time.Time
 	facts               *shared.Facts
+	network             *shared.NetworkSnapshot
+	networkAt           time.Time
+	networkEnabled      bool
+	connection          connectionAddress
 	metrics             *shared.Metrics
 	frp                 *shared.FRP
 	frpDetail           *shared.FRPDetail
@@ -420,6 +424,9 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	n.seen = true
 	n.lastSeen = time.Now()
 	n.facts = &hello.Facts
+	n.networkEnabled = hasCapability(hello.Capabilities, shared.NetworkCapability)
+	n.network, n.networkAt = nil, time.Time{}
+	n.connection = observedConnection(r, s.cfg.TrustedProxyCIDRs, time.Now())
 	n.probeEnabled = hasCapability(hello.Capabilities, "ping.v1")
 	n.frpDetailEnabled = hasCapability(hello.Capabilities, shared.FRPDetailCapability)
 	n.frpDetail, n.frpDetailAt = nil, time.Time{}
@@ -521,7 +528,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 	tokens, last := float64(8), time.Now()
 	rate, burst := float64(2), float64(8)
-	if hasCapability(hello.Capabilities, shared.TunnelCapability) || hasCapability(hello.Capabilities, shared.FRPDetailCapability) || hasCapability(hello.Capabilities, shared.ConfigManageCapability) || hasCapability(hello.Capabilities, shared.ConfigRestoreCapability) {
+	if hasCapability(hello.Capabilities, shared.NetworkCapability) || hasCapability(hello.Capabilities, shared.TunnelCapability) || hasCapability(hello.Capabilities, shared.FRPDetailCapability) || hasCapability(hello.Capabilities, shared.ConfigManageCapability) || hasCapability(hello.Capabilities, shared.ConfigRestoreCapability) {
 		rate, burst, tokens = 6, 16, 16
 	}
 	if hasCapability(hello.Capabilities, "ping.v1") {
@@ -548,9 +555,16 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens--
 		frame, err = shared.DecodeFrame(data)
-		if err != nil || (frame.Tunnel == nil && frame.Report == nil && frame.PingResult == nil && frame.FRPDetail == nil && frame.ConfigResult == nil && frame.RestoreResult == nil) {
+		if err != nil || (frame.Network == nil && frame.Tunnel == nil && frame.Report == nil && frame.PingResult == nil && frame.FRPDetail == nil && frame.ConfigResult == nil && frame.RestoreResult == nil) {
 			closeProtocol(c)
 			return
+		}
+		if frame.Network != nil {
+			if !s.acceptNetwork(id, c, now, *frame.Network) {
+				closeProtocol(c)
+				return
+			}
+			continue
 		}
 		if frame.RestoreResult != nil {
 			if !s.acceptRestoreResult(id, c, now, *frame.RestoreResult) {
@@ -628,7 +642,7 @@ func supportedCapabilities(offered []string) []string {
 	accepted := make([]string, 0, len(offered))
 	for _, capability := range offered {
 		switch capability {
-		case "metrics.v1", "frp.v1", "ping.v1", shared.TunnelCapability, shared.FRPDetailCapability, shared.ConfigManageCapability, shared.ConfigRestoreCapability:
+		case "metrics.v1", "frp.v1", "ping.v1", shared.NetworkCapability, shared.TunnelCapability, shared.FRPDetailCapability, shared.ConfigManageCapability, shared.ConfigRestoreCapability:
 			accepted = append(accepted, capability)
 		}
 	}

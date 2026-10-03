@@ -170,6 +170,7 @@ type Frame struct {
 	Report         *Report
 	FRPDetail      *FRPDetailReport
 	Tunnel         *TunnelReport
+	Network        *NetworkReport
 	ConfigCommand  *ConfigCommand
 	ConfigResult   *ConfigResult
 	RestoreCommand *RestoreCommand
@@ -232,6 +233,11 @@ func DecodeFrame(data []byte) (*Frame, error) {
 		f.Tunnel = new(TunnelReport)
 		if err = decodeObject(wire.Params, f.Tunnel); err == nil {
 			err = f.Tunnel.Validate()
+		}
+	case "network.addresses":
+		f.Network = new(NetworkReport)
+		if err = decodeObject(wire.Params, f.Network); err == nil {
+			err = f.Network.Validate()
 		}
 	case "config.command":
 		f.ConfigCommand = new(ConfigCommand)
