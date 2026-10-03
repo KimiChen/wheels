@@ -172,7 +172,7 @@ class IPFixture:
                 if self.path != "/ip":
                     self.send_error(404)
                     return
-                body = ((ANSWERS[family] if mode == "good" else "10.0.0.1") + "\n").encode()
+                body = ((ANSWERS[family] if mode == "good" else {4: "10.0.0.1", 6: "fd00::1"}[family]) + "\n").encode()
                 self.send_response(503 if mode == "error" else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
