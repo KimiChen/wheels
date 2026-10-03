@@ -37,7 +37,7 @@ try {
   }
   report.stage = "directory";
   await page.goto(url + "/admin/#nodes"); await row.waitFor();
-  assert.equal(await row.locator('[data-cell="ipv4"]').innerText(), "8.8.8.8 · 公网出口");
+  assert.equal(await row.locator('[data-cell="ipv4"]').innerText(), "8.8.8.8");
   assert.equal(await row.locator('[data-cell="ipv4"]').getAttribute("data-state"), "fresh");
   report.completed.push("directory_public_egress");
   assert.equal(await row.locator('[data-cell="ipv6"]').innerText(), "—");
@@ -47,7 +47,7 @@ try {
   await row.locator('[data-node-action="settings"]').first().click();
   await page.locator('[data-editor-pane="resources"]').click();
   await detail.getByRole("heading", {name: "节点地址", exact: true}).waitFor();
-  assert.equal(await detailValue("显示 IPv4").innerText(), "8.8.8.8 · 公网出口");
+  assert.equal(await detailValue("显示 IPv4").innerText(), "8.8.8.8");
   assert.equal(await detailValue("本机 IPv4").innerText(), "10.0.2.2 · 内网");
   assert.equal(await detailValue("公网出口 IPv4").innerText(), "8.8.8.8 · 新鲜");
   assert.notEqual(await detailValue("IPv4 最近成功").innerText(), "—");
@@ -88,7 +88,7 @@ try {
   assert.equal(writes, 0); report.completed.push("editor_draft_preserved");
   await page.locator('[data-editor-pane="resources"]').click(); await layout("#editor-resources");
   await page.locator("#editor-cancel").click();
-  assert.equal(await row.locator('[data-cell="ipv4"]').innerText(), "8.8.8.8 · 公网出口");
+  assert.equal(await row.locator('[data-cell="ipv4"]').innerText(), "8.8.8.8");
   assert.equal(await page.locator(".fa-directory-scroll").evaluate(element => element.getBoundingClientRect().right > window.innerWidth + 2), false);
   report.completed.push("desktop_layout");
 

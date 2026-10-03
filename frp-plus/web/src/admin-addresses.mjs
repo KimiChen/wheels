@@ -90,7 +90,7 @@ export function adminAddresses(node) {
   result.connection = {address: source !== "unavailable" ? parsed?.address ?? null : null, source, observedAt: timestamp(raw?.observed_at)};
   return result;
 }
-export const addressSelectionText = selected => selected.address ? `${selected.address} · ${selected.label}` : "—";
+export const addressSelectionText = selected => !selected.address ? "—" : selected.source === "egress" && selected.state === "fresh" ? selected.address : `${selected.address} · ${selected.label}`;
 export function adminAddressSearchText(node) {
   const data = adminAddresses(node);
   return [...new Set([data.ipv4.address, data.ipv6.address, ...Object.values(data.locals).map(item => item?.address), ...Object.values(data.observations).map(item => item.address), data.connection.address].filter(Boolean))].join(" ");

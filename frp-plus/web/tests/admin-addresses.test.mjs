@@ -16,7 +16,7 @@ test("fresh public egress is selected independently per family ahead of local ad
   const data = adminAddresses(node), row = directoryRow(node);
   assert.equal(data.ipv4.address, "8.8.8.8"); assert.equal(data.ipv6.address, "2606:4700:4700::1111");
   assert.equal(data.ipv4.label, "公网出口"); assert.equal(data.ipv4.source, "egress");
-  assert.equal(row.ipv4, "8.8.8.8 · 公网出口"); assert.equal(row.ipv6, "2606:4700:4700::1111 · 公网出口");
+  assert.equal(row.ipv4, "8.8.8.8"); assert.equal(row.ipv6, "2606:4700:4700::1111");
   const oneFamily = adminAddresses({...node, network: {...node.network, ipv6: {state: "unavailable", error: "timeout"}}});
   assert.equal(oneFamily.ipv4.source, "egress"); assert.equal(oneFamily.ipv6.address, "fd00::5"); assert.equal(oneFamily.ipv6.label, "本机内网");
 });
