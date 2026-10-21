@@ -522,3 +522,43 @@ async fn 未配置审计目录时拒绝检索() {
         404
     );
 }
+
+// A TCP peer that accepts and then stops must not strand a node's scheduler.
+#[tokio::test]
+async fn stalled_tls_handshake_has_a_request_deadline() {
+    let materials = harness::materials();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = AgentClient::new(NODE_ID, &endpoint, DNS_NAME, &materials.controller_dir).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(18), client.snapshot()).await;
+    server.abort();
+    let error = result.expect("request must not wait forever").unwrap_err();
+    assert!(error.to_string().contains("request timed out"), "{error}");
+}
+
+// Also bound the response read after a successful mutually authenticated TLS handshake.
+#[tokio::test]
+async fn stalled_authenticated_response_has_a_request_deadline() {
+    use tokio::io::AsyncReadExt;
+    let materials = harness::materials();
+    let config = proxy_manager_wire::tls::server_config(&materials.agent_dir).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut tls = tokio_rustls::TlsAcceptor::from(config).accept(stream).await.unwrap();
+        let mut request = [0u8; 4096];
+        let count = tls.read(&mut request).await.unwrap();
+        assert!(count > 0);
+        std::future::pending::<()>().await;
+    });
+    let client = AgentClient::new(NODE_ID, &endpoint, DNS_NAME, &materials.controller_dir).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(18), client.snapshot()).await;
+    server.abort();
+    let error = result.expect("authenticated peer must not stall collection forever").unwrap_err();
+    assert!(error.to_string().contains("request timed out"), "{error}");
+}

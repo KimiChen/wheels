@@ -115,6 +115,15 @@ impl AgentClient {
     }
 
     pub async fn send(&self, command: &AgentCommand) -> Result<AgentResponse> {
+        // Bound the whole exchange, including TCP, mTLS and waiting for EOF.
+        // An agent or middlebox can keep a connection open without responding;
+        // otherwise one such connection stops this node's collection forever.
+        tokio::time::timeout(std::time::Duration::from_secs(15), self.send_inner(command))
+            .await
+            .map_err(|_| Error::Agent("agent request timed out after 15 seconds".into()))?
+    }
+
+    async fn send_inner(&self, command: &AgentCommand) -> Result<AgentResponse> {
         let body = serde_json::to_vec(command)
             .map_err(|e| Error::Agent(format!("序列化命令失败：{e}")))?;
         let signature = sign::sign(
