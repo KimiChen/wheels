@@ -972,16 +972,17 @@ fn record(
 /// **不在 SQL 里 SUM**：账本的四向列是定宽文本（`store::codec` 的原话是
 /// 「禁止对这些列使用 SQL SUM、加减乘除或 CAST」），SQL 的隐式数值转换经 REAL
 /// 丢精度。这里逐行解码，用 u128 checked 累加。
+// batch_id is the leading column of the existing unique ledger index. Using
+// batch_pk directly forces a full ledger scan for every drained receipt.
+const LEDGER_BYTES_QUERY: &str =
+    "SELECT l.tcp_uplink_bytes, l.tcp_downlink_bytes, l.udp_uplink_bytes, l.udp_downlink_bytes \
+     FROM snapshot_batches b JOIN usage_ledger l ON l.batch_id = b.batch_id \
+     WHERE b.batch_pk = ?";
+
 async fn ledger_bytes(conn: &mut SqliteConnection, batch_pks: &[i64]) -> Result<u128> {
     let mut total = U128Text::new(0);
     for batch_pk in batch_pks {
-        let rows = sqlx::query(
-            "SELECT tcp_uplink_bytes, tcp_downlink_bytes, udp_uplink_bytes, udp_downlink_bytes \
-             FROM usage_ledger WHERE batch_pk = ?",
-        )
-        .bind(batch_pk)
-        .fetch_all(&mut *conn)
-        .await?;
+        let rows = sqlx::query(LEDGER_BYTES_QUERY).bind(batch_pk).fetch_all(&mut *conn).await?;
         for row in rows {
             for index in 0..4 {
                 total =
@@ -1458,4 +1459,53 @@ fn defer(node_id: &str, runtime_id: &str, reason: RejectReason) -> SettleOutcome
         "暂不结算，批次保持 pending：{reason}"
     );
     SettleOutcome::Deferred { reason }
+}
+
+#[cfg(test)]
+mod backlog_report_query_tests {
+    use super::{ledger_bytes, LEDGER_BYTES_QUERY};
+    use sqlx::{Connection, Row, SqliteConnection};
+
+    #[tokio::test]
+    async fn backlog_byte_report_uses_existing_batch_id_index_and_exact_counters() {
+        let mut conn = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE snapshot_batches(batch_pk INTEGER PRIMARY KEY, batch_id TEXT UNIQUE)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE usage_ledger(batch_pk INTEGER, batch_id TEXT, runtime_identity_id INTEGER, tcp_uplink_bytes TEXT, tcp_downlink_bytes TEXT, udp_uplink_bytes TEXT, udp_downlink_bytes TEXT, UNIQUE(batch_id,runtime_identity_id))")
+            .execute(&mut conn).await.unwrap();
+        sqlx::query("INSERT INTO snapshot_batches VALUES(1,'first'),(2,'second'),(3,NULL)")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        for (batch, id, name, value) in
+            [(1i64, "first", 1i64, 1u64), (1, "first", 2, 5), (2, "second", 1, 100)]
+        {
+            sqlx::query("INSERT INTO usage_ledger VALUES(?,?,?,?,?,?,?)")
+                .bind(batch)
+                .bind(id)
+                .bind(name)
+                .bind(format!("{value:020}"))
+                .bind(format!("{:020}", value + 1))
+                .bind(format!("{:020}", value + 2))
+                .bind(format!("{:020}", value + 3))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        assert_eq!(ledger_bytes(&mut conn, &[1, 3]).await.unwrap(), 36);
+        assert_eq!(ledger_bytes(&mut conn, &[2]).await.unwrap(), 406);
+        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {LEDGER_BYTES_QUERY}"))
+            .bind(1i64)
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+        let details =
+            plan.iter().map(|r| r.get::<String, _>("detail")).collect::<Vec<_>>().join("\n");
+        assert!(details.contains("SEARCH l USING INDEX"), "{details}");
+        assert!(!details.contains("SCAN l"), "{details}");
+    }
 }
