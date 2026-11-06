@@ -556,3 +556,105 @@ async fn 告警页把四项判据放第一行() {
     // §4.10 的规则引擎与 IM 通道属于 M5，这里如实标注。
     assert_eq!(body["rule_engine_enabled"], false);
 }
+
+#[tokio::test]
+async fn 告警页统计批次事实和真实下发结果() {
+    use proxy_manager::quota::dispatch::{self, ConflictResolution, PushOutcome};
+    use proxy_manager::quota::wire::Quota;
+    use sqlx::Row;
+
+    let api = Api::new().await;
+    let admin = api.admin().await;
+    api.seed_claimable_pool(&["node-alerts"], &["u_alerts"]).await;
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    for (sequence, status, reason, quality) in [
+        (1, "applied", "计数器倒退", "fallback"),
+        (2, "rejected", "health 不可入账", "trusted"),
+        (3, "pending", "计数器倒退", "fallback"),
+    ] {
+        sqlx::query(
+            "INSERT INTO snapshot_batches(node_id, runtime_id, sequence, status, reject_reason, \
+             payload_sha256, collected_at, received_at, accounting_at, time_quality, created_at) \
+             SELECT node_id, runtime_id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM node_runtimes \
+             WHERE node_id = 'node-alerts'",
+        )
+        .bind(format!("{sequence:020}"))
+        .bind(status)
+        .bind(reason)
+        .bind("0".repeat(64))
+        .bind("2026-11-06T00:00:00Z")
+        .bind("2026-11-06T00:00:00Z")
+        .bind("2026-11-06T00:00:00Z")
+        .bind(quality)
+        .bind("2026-11-06T00:00:00Z")
+        .execute(txn.conn())
+        .await
+        .unwrap();
+    }
+    txn.commit().await.unwrap();
+
+    let other_outcomes = [
+        PushOutcome::Applied { applied: 1 },
+        PushOutcome::BadRequest,
+        PushOutcome::UnknownIdentity { unknown: vec!["u_missing".into()] },
+        PushOutcome::Unknown { detail: "连接中断".into() },
+        PushOutcome::Retryable { status: 429 },
+    ];
+    let mut requests = Vec::new();
+    for outcome in
+        [PushOutcome::Conflict, PushOutcome::Conflict].iter().chain(other_outcomes.iter())
+    {
+        let prepared = dispatch::prepare(
+            &api.store,
+            "node-alerts",
+            "00000000000000000000000000000001",
+            vec![("ss-entry".into(), "u_alerts".into(), Quota::Limited(0))],
+            None,
+            0,
+            0,
+        )
+        .await
+        .unwrap();
+        dispatch::record(&api.store, &prepared, outcome).await.unwrap();
+        requests.push(prepared);
+    }
+    dispatch::record_conflict_cause(
+        &api.store,
+        requests[1].request_id,
+        &ConflictResolution::StaleEpoch { next_epoch: 8 },
+    )
+    .await
+    .unwrap();
+
+    let (status, body, _) = api.get("/api/v1/alerts", Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["acceptance_criteria"],
+        serde_json::json!({
+            "counter_regression": 1, "unknown_runtime": 1, "stale_sequence": 0,
+            "unhealthy_accounted": 1, "all_zero": false,
+        })
+    );
+    assert_eq!(body["counts"]["rejected_batches"], 1);
+    assert_eq!(body["counts"]["time_quality_fallback"], 2);
+    assert_eq!(body["counts"]["quota_conflicts"], 2);
+    assert_eq!(body["counts"]["quota_unknown_results"], 2);
+
+    // 每一种非 Conflict 的结果都必须清空旧成因；按 rejected 筛选依赖这个写入不变量。
+    for outcome in &other_outcomes {
+        dispatch::record(&api.store, &requests[0], &PushOutcome::Conflict).await.unwrap();
+        dispatch::record(&api.store, &requests[0], outcome).await.unwrap();
+        let row =
+            sqlx::query("SELECT result, conflict_cause FROM quota_requests WHERE request_id = ?")
+                .bind(requests[0].request_id)
+                .fetch_one(api.store.readers())
+                .await
+                .unwrap();
+        assert_eq!(row.get::<String, _>(0), outcome.result());
+        assert_eq!(row.get::<Option<String>, _>(1), None);
+    }
+    let (status, body, _) = api.get("/api/v1/alerts", Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["counts"]["quota_conflicts"], 1, "已提交的新结果立即生效");
+    assert_eq!(body["counts"]["quota_unknown_results"], 3);
+}

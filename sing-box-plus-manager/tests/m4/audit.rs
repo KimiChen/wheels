@@ -957,6 +957,52 @@ async fn 时刻按展示时区渲染而不是utc() {
     assert_eq!(body["display_timezone"], "UTC+8", "{body}");
 }
 
+/// 聚合不依赖文件/seq 的排列；旧访问被时间窗裁掉，但文件诊断仍须完整保留。
+#[tokio::test]
+async fn 乱序记录聚合保留首末时刻和全部诊断() {
+    let api = Api::new().await;
+    let alice = api.user("alice", Role::User, "local").await;
+    wire_identity(&api, alice.user_id, "ss-entry", "id-01").await;
+    let latest = now_ms() - 60_000;
+    let earliest = latest - 13_579;
+    let old = latest - 31 * 24 * 3_600_000;
+    let old_with_extra = line("id-01", "ss-entry", "old.example", 9, old, 99, 99).replacen(
+        '{',
+        "{\"future_key\":true,",
+        1,
+    );
+    api.seed_audit(
+        NODE,
+        "id-01",
+        &[
+            line("id-01", "ss-entry", "same.example", 30, latest, 7, 11),
+            line("id-01", "ss-entry", "same.example", 10, earliest, 3, 5),
+            line("id-01", "ss-entry", "same.example", 20, earliest + 1_234, 13, 17),
+            old_with_extra,
+            "not-json".to_string(),
+            r#"{"seq":1,"ev":"filter","hosts":["excluded.example"],"ports":[123]}"#.to_string(),
+            r#"{"seq":2,"ev":"gap","after":1,"n":null,"reason":"queue_full"}"#.to_string(),
+        ],
+    );
+
+    let (status, body, _) = api.get("/api/v1/me/audit/access?range=24h", Some(&alice)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "旧记录不能进入当前范围：{body}");
+    assert_eq!(rows[0]["count"], 3);
+    assert_eq!(rows[0]["up"], 23);
+    assert_eq!(rows[0]["down"], 33);
+    assert_eq!(parse_ms(rows[0]["first_seen"].as_str().unwrap()), earliest);
+    assert_eq!(parse_ms(rows[0]["last_seen"].as_str().unwrap()), latest);
+    assert_eq!(parse_ms(body["latest_available_event_at"].as_str().unwrap()), latest);
+    assert_eq!(body["unexpected_keys"], 1, "范围外的形状漂移仍需报告");
+    assert_eq!(body["unparsed"], 1);
+    assert_eq!(body["excluded"]["hosts"][0], "excluded.example");
+    assert_eq!(body["excluded"]["ports"][0], 123);
+    assert_eq!(body["gaps"][0]["kind"], "queue_full");
+    assert!(body["gaps"][0].get("n").is_none(), "不能把未知缺口估算成条数");
+}
+
 /// **缺口的时刻与行的时刻必须同一个时区。**
 ///
 /// 缺口的 `at` 是落盘的 UTC 串，不换算的话同一页上两个时刻差 8 小时，

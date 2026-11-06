@@ -526,7 +526,7 @@ pub async fn get_quota_settings(
     subject.require_admin()?;
     let current = settings::load(&state.store).await?;
     let tasks = settings::latest_tasks(&state.store).await?;
-    let fully = settings::fully_applied(&state.store).await?;
+    let fully = !tasks.is_empty() && tasks.iter().all(|task| task.status.is_new_config_applied());
     let groups = settings::load_groups(&state.store).await?;
 
     Ok(Json(json!({
@@ -711,7 +711,8 @@ pub async fn list_alerts(
     subject: Subject,
 ) -> ApiResult<impl IntoResponse> {
     subject.require_admin()?;
-    let criteria = crate::collect::acceptance_criteria(&state.store).await?;
+    let facts = crate::collect::scheduler::snapshot_alert_facts(&state.store).await?;
+    let criteria = facts.criteria;
 
     async fn count(state: &AppState, sql: &str) -> ApiResult<i64> {
         sqlx::query(sql)
@@ -722,14 +723,14 @@ pub async fn list_alerts(
     }
     let unclosed =
         count(&state, "SELECT count(*) FROM node_runtimes WHERE window_state = 'unclosed'").await?;
-    let rejected =
-        count(&state, "SELECT count(*) FROM snapshot_batches WHERE status = 'rejected'").await?;
-    let fallback =
-        count(&state, "SELECT count(*) FROM snapshot_batches WHERE time_quality = 'fallback'")
-            .await?;
-    let conflicts =
-        count(&state, "SELECT count(*) FROM quota_requests WHERE conflict_cause IS NOT NULL")
-            .await?;
+    // dispatch::record 只给 rejected 的 Conflict 写成因，其他结果会清空成因。
+    // 先从已有索引排除其余请求，避免扫描包含完整 request_body 的大表。
+    let conflicts = count(
+        &state,
+        "SELECT count(*) FROM quota_requests INDEXED BY idx_quota_requests_recovery \
+         WHERE result = 'rejected' AND conflict_cause IS NOT NULL",
+    )
+    .await?;
     let unknown_pushes =
         count(&state, "SELECT count(*) FROM quota_requests WHERE result = 'unknown'").await?;
 
@@ -745,8 +746,8 @@ pub async fn list_alerts(
         "counts": {
             // 未闭合窗口单独归类，**不当作正常周期切换**。
             "unclosed_windows": unclosed,
-            "rejected_batches": rejected,
-            "time_quality_fallback": fallback,
+            "rejected_batches": facts.rejected_batches,
+            "time_quality_fallback": facts.time_quality_fallback,
             "quota_conflicts": conflicts,
             "quota_unknown_results": unknown_pushes,
         },

@@ -134,6 +134,76 @@ async fn node_filter_actually_joins() {
     assert_eq!(miss, 0, "筛别的节点应当是 0，不是「筛选条件被忽略」");
 }
 
+/// 三个范围必须保留完整桶数、起点包含和终点排除，不靠缩短窗口提速。
+#[tokio::test]
+async fn all_ranges_preserve_the_half_open_window_and_empty_buckets() {
+    let api = Api::new().await;
+    let admin = api.user("boss", Role::Admin, "local").await;
+    api.seed_ledger(
+        "node-window",
+        &[(721, 1), (720, 2), (169, 4), (168, 8), (25, 16), (24, 32), (1, 64), (0, 128)],
+    )
+    .await;
+
+    for (range, count, expected) in [("24h", 24, 96_u128), ("7d", 168, 120), ("30d", 720, 126)] {
+        for filter in ["", "&node_id=node-window"] {
+            let path = format!("/api/v1/usage/trend?range={range}{filter}");
+            let (status, body, _) = api.get(&path, Some(&admin)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let points = body["points"].as_array().unwrap();
+            assert_eq!(points.len(), count, "{path}");
+            assert_eq!(points[0]["bucket"], body["start"]);
+            assert!(points.iter().all(|point| {
+                point["bucket"].as_str().unwrap() < body["end"].as_str().unwrap()
+            }));
+            let sum: u128 = points
+                .iter()
+                .map(|point| point["total_bytes"].as_str().unwrap().parse::<u128>().unwrap())
+                .sum();
+            assert_eq!(sum, expected, "{path}");
+        }
+    }
+}
+
+/// 拆段不能截掉 u64 高位、吞掉跨段进位，或让单节点筛选混入其他节点。
+#[tokio::test]
+async fn grouped_trend_keeps_all_four_u128_directions_exact() {
+    let api = Api::new().await;
+    let admin = api.user("boss", Role::Admin, "local").await;
+    let first = [u64::MAX, u64::MAX - 1, 9_999_999, 10_000_001];
+    let second = [u64::MAX, u64::MAX, 1, u64::MAX];
+    api.seed_ledger_directions("node-big-a", None, &[(1, first)]).await;
+    api.seed_ledger_directions("node-big-b", None, &[(1, second)]).await;
+
+    for (filter, expected) in [
+        ("", std::array::from_fn(|i| u128::from(first[i]) + u128::from(second[i]))),
+        ("&node_id=node-big-a", first.map(u128::from)),
+        ("&node_id=node-big-b", second.map(u128::from)),
+        ("&node_id=missing", [0; 4]),
+    ] {
+        let path = format!("/api/v1/usage/trend?range=24h{filter}");
+        let (status, body, _) = api.get(&path, Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let points = body["points"].as_array().unwrap();
+        for (direction, expected) in
+            ["tcp_uplink_bytes", "tcp_downlink_bytes", "udp_uplink_bytes", "udp_downlink_bytes"]
+                .into_iter()
+                .zip(expected)
+        {
+            let actual: u128 = points
+                .iter()
+                .map(|point| point[direction].as_str().unwrap().parse::<u128>().unwrap())
+                .sum();
+            assert_eq!(actual, expected, "{path}: {direction}");
+        }
+        let total: u128 = points
+            .iter()
+            .map(|point| point["total_bytes"].as_str().unwrap().parse::<u128>().unwrap())
+            .sum();
+        assert_eq!(total, expected.iter().sum::<u128>(), "{path}: 四向总和");
+    }
+}
+
 /// 日粒度回结构化的「未启用」，而不是 404，也不是悄悄按小时返回。
 #[tokio::test]
 async fn day_grain_says_not_enabled_instead_of_pretending() {
@@ -152,6 +222,129 @@ async fn trend_is_admin_only() {
     let user = api.user("member", Role::User, "local").await;
     let (status, _, _) = api.get("/api/v1/usage/trend", Some(&user)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// 统计 SQLite 实际执行的虚拟机指令，区分真正跳过账本扫描与仅返回同一结果。
+/// 不向生产缓存植入测试计数器，也不以机器负载敏感的毫秒阈值判定命中。
+async fn count_reader_operations(api: &Api) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::{atomic::Ordering, Arc};
+    let operations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let mut reader = api.store.readers().acquire().await.unwrap();
+        let counter = operations.clone();
+        reader.lock_handle().await.unwrap().set_progress_handler(10, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+        readers.push(reader);
+    }
+    drop(readers);
+    operations
+}
+
+fn trend_total(body: &serde_json::Value) -> u128 {
+    body["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point["total_bytes"].as_str().unwrap().parse::<u128>().unwrap())
+        .sum()
+}
+
+#[tokio::test]
+async fn hot_trend_skips_the_ledger_and_late_settlement_invalidates_only_its_hour() {
+    use proxy_manager::ledger::settle;
+    use std::sync::atomic::Ordering;
+
+    let api = Api::new().await;
+    let admin = api.user("boss", Role::Admin, "local").await;
+    let user = api.user("member", Role::User, "local").await;
+    // 每个小时都有正常结算版本，且每小时多笔账本，使实际 SQL 工作量有可测差异。
+    let points: Vec<_> = (1..=24).flat_map(|hour| [(hour, 1); 8]).collect();
+    api.seed_ledger("node-cache", &points).await;
+    api.seed_ledger("node-other", &[(12, 300)]).await;
+    let operations = count_reader_operations(&api).await;
+    let path = "/api/v1/usage/trend?range=24h";
+    let (status, cold, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{cold}");
+    let cold_ops = operations.swap(0, Ordering::Relaxed);
+    let (status, hot, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{hot}");
+    let hot_ops = operations.swap(0, Ordering::Relaxed);
+    assert_eq!(hot, cold);
+    assert_eq!(trend_total(&hot), 492);
+    assert!(hot_ops * 3 < cold_ops, "热请求应只读版本：cold={cold_ops}, hot={hot_ops}");
+
+    let node_path = "/api/v1/usage/trend?range=24h&node_id=node-cache";
+    let (_, node_before, _) = api.get(node_path, Some(&admin)).await;
+    assert_eq!(trend_total(&node_before), 192, "单节点不得命中全部节点的结果");
+    let (_, other, _) =
+        api.get("/api/v1/usage/trend?range=24h&node_id=node-other", Some(&admin)).await;
+    assert_eq!(trend_total(&other), 300);
+
+    // 一笔正常 late 结算补进 12 小时前；不能靠“完成小时永不改变”的假设缓存。
+    let at = proxy_manager::ledger::bucket::hour_bucket(time::OffsetDateTime::now_utc())
+        - time::Duration::hours(12)
+        + time::Duration::minutes(30);
+    let snapshot = crate::ledger_harness::Snapshot::new()
+        .runtime("a1b2c3d4e5f60718293a4b5c6d7e8f90")
+        .sequence(194)
+        .counter("u_example_01", "tcp_uplink_bytes", 199)
+        .counter("u_example_01", "tcp_downlink_bytes", 0)
+        .counter("u_example_01", "udp_uplink_bytes", 0)
+        .counter("u_example_01", "udp_downlink_bytes", 0);
+    settle::receive(&api.store, "node-cache", &snapshot.bytes(), at, at, 300_000).await.unwrap();
+    settle::settle_next(&api.store, "node-cache", "a1b2c3d4e5f60718293a4b5c6d7e8f90")
+        .await
+        .unwrap();
+    operations.store(0, Ordering::Relaxed);
+    let (status, changed, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let changed_ops = operations.swap(0, Ordering::Relaxed);
+    assert_eq!(trend_total(&changed), 499);
+    assert!(
+        changed_ops * 2 < cold_ops,
+        "只重算失效的一小时：cold={cold_ops}, changed={changed_ops}"
+    );
+    let (_, node_after, _) = api.get(node_path, Some(&admin)).await;
+    assert_eq!(trend_total(&node_after), 199);
+    let (_, other_after, _) =
+        api.get("/api/v1/usage/trend?range=24h&node_id=node-other", Some(&admin)).await;
+    assert_eq!(trend_total(&other_after), 300);
+    let (status, _, _) = api.get(path, Some(&user)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "热缓存不缓存授权判定");
+}
+
+#[tokio::test]
+async fn unversioned_history_is_always_read_and_app_states_do_not_share_results() {
+    let api = Api::new().await;
+    let admin = api.user("boss", Role::Admin, "local").await;
+    api.seed_ledger("same-node", &[(1, 11)]).await;
+    let path = "/api/v1/usage/trend?range=1h&node_id=same-node";
+    let (_, first, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(trend_total(&first), 11);
+
+    let other = Api::new().await;
+    let other_admin = other.user("boss", Role::Admin, "local").await;
+    other.seed_ledger("same-node", &[(1, 22)]).await;
+    let (_, separate, _) = other.get(path, Some(&other_admin)).await;
+    assert_eq!(trend_total(&separate), 22, "相同节点和版本不得串到另一份库");
+
+    // 兼容手工/旧历史：没有版本号时不复用此前的缓存，也不缓存新读到的结果。
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    sqlx::query("DELETE FROM rollup_jobs").execute(txn.conn()).await.unwrap();
+    txn.commit().await.unwrap();
+    let (_, unversioned, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(trend_total(&unversioned), 11);
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    sqlx::query("UPDATE usage_ledger SET tcp_uplink_bytes = '00000000000000000033'")
+        .execute(txn.conn())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let (_, changed, _) = api.get(path, Some(&admin)).await;
+    assert_eq!(trend_total(&changed), 33, "没有version的数据每次都须重读");
 }
 
 /// 让账本行由**真实结算**产生。
@@ -175,6 +368,17 @@ impl Api {
         node_id: &str,
         owner: Option<i64>,
         points: &[(i64, u64)],
+    ) {
+        let directions: Vec<_> =
+            points.iter().map(|&(hours, bytes)| (hours, [bytes, 0, 0, 0])).collect();
+        self.seed_ledger_directions(node_id, owner, &directions).await;
+    }
+
+    async fn seed_ledger_directions(
+        &self,
+        node_id: &str,
+        owner: Option<i64>,
+        points: &[(i64, [u64; 4])],
     ) {
         use proxy_manager::ledger::runtime;
         use proxy_manager::ledger::settle::{self, FirstSnapshot};
@@ -210,19 +414,24 @@ impl Api {
         // baseline 策略：首快照只建基线，所以计数器要从 0 起一路累加，
         // 之后每一发的**增量**才是该小时的流量。
         let skew = 5 * 60 * 1000; // 允许的时钟偏差（毫秒）
-        let mut cumulative = 0_u64;
+        let mut cumulative = [0_u64; 4];
         let base = crate::ledger_harness::Snapshot::new().runtime(RUNTIME);
-        let schedule = [&[(0_i64, 0_u64)][..], points].concat();
+        let schedule = [&[(0_i64, [0_u64; 4])][..], points].concat();
         for (sequence, (hours_ago, delta)) in (1_u64..).zip(schedule) {
-            cumulative += delta;
+            for (sum, delta) in cumulative.iter_mut().zip(delta) {
+                *sum = sum.checked_add(delta).expect("夹具累计不得溢出");
+            }
             let at = proxy_manager::ledger::bucket::hour_bucket(time::OffsetDateTime::now_utc())
                 - time::Duration::hours(hours_ago)
                 + time::Duration::minutes(30);
-            let snapshot = base.clone().sequence(sequence).counter(
-                "u_example_01",
-                "tcp_uplink_bytes",
-                cumulative,
-            );
+            let mut snapshot = base.clone().sequence(sequence);
+            for (field, value) in
+                ["tcp_uplink_bytes", "tcp_downlink_bytes", "udp_uplink_bytes", "udp_downlink_bytes"]
+                    .into_iter()
+                    .zip(cumulative)
+            {
+                snapshot = snapshot.counter("u_example_01", field, value);
+            }
             settle::receive(&self.store, node_id, &snapshot.bytes(), at, at, skew)
                 .await
                 .expect("接收不该失败");

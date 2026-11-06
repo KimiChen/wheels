@@ -1588,3 +1588,158 @@ fn 用量接口不按档位过滤() {
     let sub_view = source.find("async fn subscription_view").unwrap_or(sub);
     assert!(source[sub_view..].contains("can_see"), "订阅那一处必须按档位过滤");
 }
+
+/// 用量查询夹具：在同一事务内写 applied 回执与四向定宽增量。
+async fn seed_subscription_cycle_row(
+    api: &Api,
+    user_id: Option<i64>,
+    sequence: u64,
+    accounting_at: time::OffsetDateTime,
+    bytes: [u64; 4],
+) {
+    use proxy_manager::ledger::bucket;
+    use proxy_manager::store::U64Text;
+    use sqlx::Row;
+
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    let identity = sqlx::query(
+        "SELECT i.runtime_identity_id, r.runtime_pk, r.runtime_id, r.node_id \
+         FROM runtime_identities i JOIN node_runtimes r ON r.runtime_pk = i.runtime_pk \
+         ORDER BY i.runtime_identity_id LIMIT 1",
+    )
+    .fetch_one(txn.conn())
+    .await
+    .unwrap();
+    let at = bucket::to_rfc3339(accounting_at);
+    let batch_id = format!("{sequence:064x}");
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO snapshot_batches(batch_id, node_id, runtime_id, runtime_pk, sequence, \
+         status, payload_sha256, collected_at, received_at, accounting_at, time_quality, \
+         created_at, settled_at) \
+         VALUES (?, ?, ?, ?, ?, 'applied', ?, ?, ?, ?, 'trusted', ?, ?) RETURNING batch_pk",
+    )
+    .bind(&batch_id)
+    .bind(identity.get::<String, _>(3))
+    .bind(identity.get::<String, _>(2))
+    .bind(identity.get::<i64, _>(1))
+    .bind(U64Text::new(sequence).encode())
+    .bind("0".repeat(64))
+    .bind(&at)
+    .bind(&at)
+    .bind(&at)
+    .bind(&at)
+    .bind(&at)
+    .fetch_one(txn.conn())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO usage_ledger(batch_pk, batch_id, runtime_identity_id, user_id, \
+         tcp_uplink_bytes, tcp_downlink_bytes, udp_uplink_bytes, udp_downlink_bytes, \
+         source_event_hash, hash_version, accounting_at, hour_bucket, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+    )
+    .bind(batch)
+    .bind(&batch_id)
+    .bind(identity.get::<i64, _>(0))
+    .bind(user_id)
+    .bind(U64Text::new(bytes[0]).encode())
+    .bind(U64Text::new(bytes[1]).encode())
+    .bind(U64Text::new(bytes[2]).encode())
+    .bind(U64Text::new(bytes[3]).encode())
+    .bind("0".repeat(64))
+    .bind(&at)
+    .bind(bucket::to_rfc3339(bucket::hour_bucket(accounting_at)))
+    .bind(&at)
+    .execute(txn.conn())
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn 订阅周期用量保持方向月界及完整u64精度() {
+    use proxy_manager::api::session::Role;
+
+    let api = Api::with_subscription(&[], &["slot-01"]).await;
+    api.seed_claimable_pool(&["node-a"], &["slot-01"]).await;
+    let alice = login(&api, "alice").await;
+    let bob = api.user("bob", Role::User, "local").await;
+    let empty = proxy_manager::subscription::cycle_usage(&api.store, alice.user_id).await.unwrap();
+    assert_eq!((empty.upload, empty.download, empty.total), (0, 0, 1 << 40));
+
+    let local = time::OffsetDateTime::now_utc().to_offset(time::macros::offset!(+8));
+    let start = time::Date::from_calendar_date(local.year(), local.month(), 1)
+        .unwrap()
+        .with_hms(0, 0, 0)
+        .unwrap()
+        .assume_offset(time::macros::offset!(+8))
+        .to_offset(time::UtcOffset::UTC);
+    seed_subscription_cycle_row(&api, Some(alice.user_id), 1, start, [u64::MAX, 3, 17, 5]).await;
+    seed_subscription_cycle_row(
+        &api,
+        Some(alice.user_id),
+        2,
+        start + time::Duration::seconds(1),
+        [u64::MAX, 7, 1, 11],
+    )
+    .await;
+    seed_subscription_cycle_row(
+        &api,
+        Some(alice.user_id),
+        3,
+        start - time::Duration::seconds(1),
+        [999, 999, 999, 999],
+    )
+    .await;
+    seed_subscription_cycle_row(&api, Some(bob.user_id), 4, start, [888, 888, 888, 888]).await;
+    seed_subscription_cycle_row(&api, None, 5, start, [777, 777, 777, 777]).await;
+
+    let expected_upload = u64::MAX as u128 * 2 + 18;
+    let expected_download = 26;
+    let usage = proxy_manager::subscription::cycle_usage(&api.store, alice.user_id).await.unwrap();
+    assert_eq!(usage.upload, expected_upload);
+    assert_eq!(usage.download, expected_download);
+    assert_eq!(usage.total, 1 << 40);
+
+    let (status, body, _) = api.get("/api/v1/me/subscription", Some(&actor(&alice))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cycle"]["upload_bytes"], expected_upload.to_string());
+    assert_eq!(body["cycle"]["download_bytes"], expected_download.to_string());
+    assert_eq!(body["cycle"]["used_bytes"], (expected_upload + expected_download).to_string());
+    let token = alice.subscription.unwrap().plaintext;
+    let (status, _, headers) = api.get_text(&format!("/sub/proxyLan-{token}.yaml"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let info = headers.get("subscription-userinfo").unwrap().to_str().unwrap();
+    assert!(
+        info.starts_with(&format!(
+            "upload={expected_upload}; download={expected_download}; total=1099511627776;"
+        )),
+        "{info}"
+    );
+
+    // 新入账立即可见，保持实时周期统计；不缓存旧方向值。
+    seed_subscription_cycle_row(&api, Some(alice.user_id), 6, start, [1, 2, 3, 4]).await;
+    let updated =
+        proxy_manager::subscription::cycle_usage(&api.store, alice.user_id).await.unwrap();
+    assert_eq!(updated.upload, expected_upload + 4);
+    assert_eq!(updated.download, expected_download + 6);
+}
+
+#[tokio::test]
+async fn 订阅用量查询失败不返回伪造零用量头() {
+    let api = Api::with_subscription(&[], &["slot-01"]).await;
+    api.seed_claimable_pool(&["node-a"], &["slot-01"]).await;
+    let alice = login(&api, "alice").await;
+    let token = alice.subscription.unwrap().plaintext;
+
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    sqlx::query("ALTER TABLE usage_ledger RENAME TO usage_ledger_unavailable")
+        .execute(txn.conn())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let (status, body, headers) = api.get_text(&format!("/sub/proxyLan-{token}.yaml"), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!headers.contains_key("subscription-userinfo"));
+    assert!(!body.contains("proxies:"), "统计失败时不发一份带虚假用量的成功订阅");
+}

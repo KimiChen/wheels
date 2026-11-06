@@ -204,29 +204,35 @@ pub struct CycleUsage {
 /// **当前周期**的已结算累计——不是 lifetime。
 pub async fn cycle_usage(store: &Store, user_id: i64) -> Result<CycleUsage> {
     let cycle = crate::quota::cycle_key(OffsetDateTime::now_utc());
-    let row = sqlx::query(
-        "SELECT sum(CAST(l.tcp_uplink_bytes AS INTEGER) \
-                  + CAST(l.udp_uplink_bytes AS INTEGER)), \
-                sum(CAST(l.tcp_downlink_bytes AS INTEGER) \
-                  + CAST(l.udp_downlink_bytes AS INTEGER)) \
-           FROM usage_ledger l \
-           JOIN snapshot_batches b ON b.batch_pk = l.batch_pk \
-          WHERE l.user_id = ? AND b.status = 'applied' \
-            AND l.accounting_at >= ?",
-    )
-    .bind(user_id)
-    .bind(cycle_start(&cycle)?)
-    .fetch_one(store.readers())
-    .await?;
+    // 账本写入与批次置 applied 在同一结算事务提交；拒绝/待处理批次没有账本行。
+    // 不为每条周期明细再关联批次大表，直接用既有 (user_id, accounting_at) 索引。
+    // 四向 u64 文本分段汇总后 checked 还原成 u128，不能 CAST 整个值到 i64。
+    let sums = [
+        "l.tcp_uplink_bytes",
+        "l.tcp_downlink_bytes",
+        "l.udp_uplink_bytes",
+        "l.udp_downlink_bytes",
+    ]
+    .map(crate::store::aggregate::sum_u64_sql)
+    .join(", ");
+    let query =
+        format!("SELECT {sums} FROM usage_ledger l WHERE l.user_id = ? AND l.accounting_at >= ?");
+    let row = sqlx::query(&query)
+        .bind(user_id)
+        .bind(cycle_start(&cycle)?)
+        .fetch_one(store.readers())
+        .await?;
+    let upload = crate::store::aggregate::read_u64_sum(&row, 0)?
+        .checked_add(crate::store::aggregate::read_u64_sum(&row, 6)?)?;
+    let download = crate::store::aggregate::read_u64_sum(&row, 3)?
+        .checked_add(crate::store::aggregate::read_u64_sum(&row, 9)?)?;
+    // 调用方会显示四向总量，方向分别合法也不能让它们相加后溢出。
+    upload.checked_add(download)?;
     let total = crate::quota::settings::user_quota(store, user_id)
         .await?
         .map(|(_, bytes)| bytes)
         .unwrap_or(0);
-    Ok(CycleUsage {
-        upload: row.get::<Option<i64>, _>(0).unwrap_or(0).max(0) as u128,
-        download: row.get::<Option<i64>, _>(1).unwrap_or(0).max(0) as u128,
-        total,
-    })
+    Ok(CycleUsage { upload: upload.get(), download: download.get(), total })
 }
 
 /// 周期键（`YYYY-MM`，UTC+8）对应的起点，RFC 3339 UTC。

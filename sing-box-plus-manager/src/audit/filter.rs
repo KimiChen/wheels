@@ -78,7 +78,7 @@ struct Key<'a> {
     identity: &'a str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Lineage {
     route_id: Option<i64>,
     approved: bool,
@@ -132,7 +132,8 @@ impl Filtered {
 /// 逐条判归属。按四值缓存，因为一份文件里同一个四值会重复成千上万次。
 pub struct Resolver<'a> {
     store: &'a Store,
-    lineages: HashMap<(String, String, String, String), Lineage>,
+    // 分层后可用 &str 查找；缓存命中不再为每条访问复制四个字符串。
+    lineages: HashMap<String, HashMap<String, HashMap<String, HashMap<String, Lineage>>>>,
     holdings: HashMap<i64, Vec<Holding>>,
 }
 
@@ -142,14 +143,14 @@ impl<'a> Resolver<'a> {
     }
 
     async fn lineage(&mut self, key: Key<'_>) -> Result<Lineage> {
-        let cache_key = (
-            key.node.to_string(),
-            key.run.to_string(),
-            key.inbound.to_string(),
-            key.identity.to_string(),
-        );
-        if let Some(found) = self.lineages.get(&cache_key) {
-            return Ok(found.clone());
+        if let Some(found) = self
+            .lineages
+            .get(key.node)
+            .and_then(|runs| runs.get(key.run))
+            .and_then(|inbounds| inbounds.get(key.inbound))
+            .and_then(|identities| identities.get(key.identity))
+        {
+            return Ok(*found);
         }
         // 四值关联。**不带 generation**——JSONL 里没有它，所以唯一性要在这里判。
         let rows: Vec<(Option<i64>, String)> = sqlx::query_as(
@@ -181,48 +182,54 @@ impl<'a> Resolver<'a> {
             // 这个分支现在唯一的触发源**——它不是死代码，但也只剩这一个来源。
             _ => Lineage { route_id: None, approved: false, ambiguous: true },
         };
-        self.lineages.insert(cache_key, lineage.clone());
+        self.lineages
+            .entry(key.node.to_string())
+            .or_default()
+            .entry(key.run.to_string())
+            .or_default()
+            .entry(key.inbound.to_string())
+            .or_default()
+            .insert(key.identity.to_string(), lineage);
         Ok(lineage)
     }
 
-    async fn holdings(&mut self, route_id: i64) -> Result<Vec<Holding>> {
-        if let Some(found) = self.holdings.get(&route_id) {
-            return Ok(found.clone());
-        }
-        // **`state = 'assigned'` 是必需的，不是保险。**
-        //
-        // 退役那条路径会先把上一段区间关掉（`SET effective_to = now`），然后再插一条
-        // `unassigned` 事件——而**那条新插的事件 `effective_to` 永远是 NULL**，
-        // 之后没有任何代码去关它。它还带着 `user_id`（`identity/mod.rs:290` 绑了）。
-        // 于是只按 `user_id` 取区间会得到一条**开口到无穷**的区间，
-        // 把退役之后到达的记录全判给这个人。
-        let rows: Vec<(Option<i64>, String, Option<String>)> = sqlx::query_as(
-            "SELECT user_id, effective_from, effective_to \
+    async fn holdings(&mut self, route_id: i64) -> Result<&[Holding]> {
+        if !self.holdings.contains_key(&route_id) {
+            // **`state = 'assigned'` 是必需的，不是保险。**
+            //
+            // 退役那条路径会先把上一段区间关掉（`SET effective_to = now`），然后再插一条
+            // `unassigned` 事件——而**那条新插的事件 `effective_to` 永远是 NULL**，
+            // 之后没有任何代码去关它。它还带着 `user_id`（`identity/mod.rs:290` 绑了）。
+            // 于是只按 `user_id` 取区间会得到一条**开口到无穷**的区间，
+            // 把退役之后到达的记录全判给这个人。
+            let rows: Vec<(Option<i64>, String, Option<String>)> = sqlx::query_as(
+                "SELECT user_id, effective_from, effective_to \
              FROM identity_assignment_events \
              WHERE route_id = ? AND state = 'assigned' \
              ORDER BY effective_from",
-        )
-        .bind(route_id)
-        .fetch_all(self.store.readers())
-        .await?;
+            )
+            .bind(route_id)
+            .fetch_all(self.store.readers())
+            .await?;
 
-        let holdings: Vec<Holding> = rows
-            .into_iter()
-            .filter_map(|(user_id, from, to)| {
-                Some(Holding {
-                    user_id: user_id?,
-                    from: bucket::parse_rfc3339(&from)?,
-                    // 解析不出来的 effective_to 当成**仍未结束**是错的方向——
-                    // 那会把区间开到无穷。当成「这条区间不可用」才是失败关闭。
-                    to: match to {
-                        None => None,
-                        Some(text) => Some(bucket::parse_rfc3339(&text)?),
-                    },
+            let holdings: Vec<Holding> = rows
+                .into_iter()
+                .filter_map(|(user_id, from, to)| {
+                    Some(Holding {
+                        user_id: user_id?,
+                        from: bucket::parse_rfc3339(&from)?,
+                        // 解析不出来的 effective_to 当成**仍未结束**是错的方向——
+                        // 那会把区间开到无穷。当成「这条区间不可用」才是失败关闭。
+                        to: match to {
+                            None => None,
+                            Some(text) => Some(bucket::parse_rfc3339(&text)?),
+                        },
+                    })
                 })
-            })
-            .collect();
-        self.holdings.insert(route_id, holdings.clone());
-        Ok(holdings)
+                .collect();
+            self.holdings.insert(route_id, holdings);
+        }
+        Ok(self.holdings.get(&route_id).expect("持有区间已加载"))
     }
 
     /// 判一条记录归谁。
@@ -266,9 +273,27 @@ impl<'a> Resolver<'a> {
 /// （C35 明写两者执行同一套过滤规则）——写成两份的话，它们会在某一次改动里分家，
 /// 而分家的方向几乎总是管理员那一侧更宽松。
 pub async fn for_user(store: &Store, subject: i64, records: Vec<AccessRecord>) -> Result<Filtered> {
+    let mut out = for_user_unordered(store, subject, records).await?;
+    // 排序按 seq 不按 ts：ts 是墙钟，时钟回拨时 seq 仍严格递增。
+    // 但 seq 只在 (user, run) 内单调，所以先按 run 分组再按 seq。
+    out.rows.sort_by(|a, b| a.run.cmp(&b.run).then(a.seq.cmp(&b.seq)));
+    Ok(out)
+}
+
+/// 聚合端点只依赖记录集合，不需要先将全部原始记录排序。
+/// 与公开有序接口共用完整归属裁剪，不能为性能缩短授权链。
+pub(super) async fn for_user_unordered(
+    store: &Store,
+    subject: i64,
+    records: Vec<AccessRecord>,
+) -> Result<Filtered> {
     let mut resolver = Resolver::new(store);
     let mut out = Filtered::default();
-    for record in records {
+    for (index, record) in records.into_iter().enumerate() {
+        // 缓存命中时下面的 await 可以始终就绪；长文件也要给其他请求运行机会。
+        if index > 0 && index % 4096 == 0 {
+            tokio::task::yield_now().await;
+        }
         // 成功判据放在归属之后：先判归属能让「不是你的」与「没成功」两类
         // 分得开，而这两个数在页面上的含义完全不同。
         match resolver.attribute(&record).await? {
@@ -286,8 +311,5 @@ pub async fn for_user(store: &Store, subject: i64, records: Vec<AccessRecord>) -
             Attribution::Unknown => out.dropped_unknown += 1,
         }
     }
-    // 排序按 seq 不按 ts：ts 是墙钟，时钟回拨时 seq 仍严格递增。
-    // 但 seq 只在 (user, run) 内单调，所以先按 run 分组再按 seq。
-    out.rows.sort_by(|a, b| a.run.cmp(&b.run).then(a.seq.cmp(&b.seq)));
     Ok(out)
 }

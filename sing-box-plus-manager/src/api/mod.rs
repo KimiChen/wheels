@@ -34,6 +34,8 @@ use crate::store::Store;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Store>,
+    /// 按小时版本校验的有界查询缓存，不缓存任何授权判定。
+    pub(crate) trend_cache: Arc<tokio::sync::Mutex<trend::TrendCache>>,
     /// 节点配置。**不从库里读**：失败开放的签字（C12）的事实来源是配置文件，
     /// 复制进库就会多出一处可以与配置漂移的副本。
     pub nodes: Arc<Vec<NodeConfig>>,
@@ -146,6 +148,7 @@ pub fn router(
     let subscription = subscription.map(Arc::new);
     let state = AppState {
         store,
+        trend_cache: Default::default(),
         nodes,
         sso,
         subscription,
