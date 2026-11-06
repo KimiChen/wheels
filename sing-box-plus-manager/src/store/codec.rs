@@ -3,13 +3,15 @@
 //! 起因是两条硬事实：SQLite 的 INTEGER 是**有符号** 64 位，装不下完整 u64；
 //! TEXT 列一旦被 SQL 拿去做算术或 CAST，隐式数值转换会经 REAL 丢精度。
 //! 于是存储契约固定为：**定宽左补零的十进制文本 + `COLLATE BINARY`**，
-//! 所有算术在 Rust 里用 checked 运算完成。
+//! 完整数值的算术在 Rust 里用 checked 运算完成。
 //!
 //! 定宽不是为了好看：它让同类型的二进制字典序等于整数序，
 //! 排序、范围查询与索引因此不需要任何转换就保持整数语义。
 //!
 //! **禁止对这些列使用 SQL `SUM`、加减乘除或 CAST 到 INTEGER/REAL。**
 //! 这条在迁移里由 CHECK 约束兜住一半（写坏的值进不去），另一半靠 code review。
+//! 唯一的分段聚合路径见 [`super::aggregate`]：只 CAST 最多 7 位的整数段，
+//! 段累计溢出时报错，再用 checked u128 恢复完整值，绝不转换完整列或使用 REAL。
 
 use crate::error::{Error, Result};
 

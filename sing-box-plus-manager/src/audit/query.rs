@@ -79,6 +79,15 @@ pub struct Row {
     pub down: u64,
 }
 
+struct Accumulated {
+    host_src: HostSource,
+    first_ms: i64,
+    last_ms: i64,
+    count: u64,
+    up: u64,
+    down: u64,
+}
+
 /// 一个缺口。**不带「丢了 N 条」的估算**，除非节点自己给了 `n`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Gap {
@@ -173,49 +182,42 @@ async fn candidate_identities(store: &Store, user_id: i64) -> Result<Vec<String>
     Ok(rows.into_iter().map(|(name,)| name).collect())
 }
 
-/// 查一个人的出站目标明细。
-///
-/// `subject` 是**数据主体**，不是调用者。管理员按用户查与本人自助查走同一个函数，
-/// 只是这个参数的来源不同（C35 明写两者执行同一套过滤规则）。
-/// `node` 为 `None` 表示不筛。筛选**在归属裁剪之后**做：
-/// 裁剪是安全边界，任何筛选都不该有机会绕过它。
-pub async fn access(
-    store: &Store,
-    root: &Path,
-    subject: i64,
-    range: Range,
-    now_ms: i64,
-    node: Option<&str>,
-    offset: time::UtcOffset,
-) -> Result<Answer> {
-    let identities = candidate_identities(store, subject).await?;
-    // 前缀是 `access-<b64url>.jsonl`，匹配方式是 `starts_with`——于是它同时命中
-    // 活动文件与它的全部归档（`…​.jsonl.<定宽时间戳>`）。
-    //
-    // **那个 `.jsonl` 不是装饰。** 去掉它，`user0001` 的前缀会命中 `user00010`
-    // 的文件（base64url 下 `dXNlcjAwMDE` 是 `dXNlcjAwMDEw` 的前缀）。访问行有 C35
-    // 兜底，但**诊断行没有四元组、裁剪不了**——它是按文件收的，于是别人文件里的
-    // 缺口会原样显示给你。
-    let prefixes: Vec<String> =
-        identities.iter().map(|name| audit::active_file_name(name)).collect();
+type RuleSets = std::collections::BTreeSet<(Vec<String>, Vec<String>, Vec<u16>)>;
 
+#[derive(Default)]
+struct Scanned {
+    records: Vec<AccessRecord>,
+    gaps: Vec<Gap>,
+    rule_sets: RuleSets,
+    unparsed: usize,
+    unexpected_keys: usize,
+    readable_nodes: usize,
+}
+
+// 文件 I/O 与 JSON 解析不能占住 Tokio worker。最多同时保留两份查询记录集，
+// permit 贯穿扫描、归属裁剪和最终聚合；blocking 任务运行时由任务持有，
+// HTTP 取消后也不会提前释放，避免旧记录集仍占内存时启动更多扫描。
+static FILE_SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+fn scan_files(
+    root: &Path,
+    prefixes: &[String],
+    since: i64,
+    offset: time::UtcOffset,
+) -> Result<Scanned> {
     let mut records: Vec<AccessRecord> = Vec::new();
     let mut gaps: Vec<Gap> = Vec::new();
     // 用集合而不是「记下第一套」：不同文件可能带不同规则，而那件事本身要报出来。
-    let mut rule_sets: std::collections::BTreeSet<(Vec<String>, Vec<String>, Vec<u16>)> =
-        std::collections::BTreeSet::new();
+    let mut rule_sets = RuleSets::new();
     let mut unparsed = 0usize;
     let mut unexpected_keys = 0usize;
     let mut readable_nodes = 0usize;
 
-    let since = now_ms - range.millis();
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         // 目录不存在 = 同步从没跑过。**这与「没有访问」是两回事**，
         // 所以回 unavailable 而不是一个空的 available。
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(empty(range, "unavailable", offset))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Scanned::default()),
         Err(error) => return Err(Error::Audit(format!("列审计树：{error}"))),
     };
 
@@ -289,12 +291,75 @@ pub async fn access(
         }
     }
 
-    if readable_nodes == 0 {
+    Ok(Scanned { records, gaps, rule_sets, unparsed, unexpected_keys, readable_nodes })
+}
+
+/// 查一个人的出站目标明细。
+///
+/// `subject` 是**数据主体**，不是调用者。管理员按用户查与本人自助查走同一个函数，
+/// 只是这个参数的来源不同（C35 明写两者执行同一套过滤规则）。
+/// `node` 为 `None` 表示不筛。筛选**在归属裁剪之后**做：
+/// 裁剪是安全边界，任何筛选都不该有机会绕过它。
+pub async fn access(
+    store: &Store,
+    root: &Path,
+    subject: i64,
+    range: Range,
+    now_ms: i64,
+    node: Option<&str>,
+    offset: time::UtcOffset,
+) -> Result<Answer> {
+    let identities = candidate_identities(store, subject).await?;
+    // 前缀是 `access-<b64url>.jsonl`，匹配方式是 `starts_with`——于是它同时命中
+    // 活动文件与它的全部归档（`…​.jsonl.<定宽时间戳>`）。
+    //
+    // **那个 `.jsonl` 不是装饰。** 去掉它，`user0001` 的前缀会命中 `user00010`
+    // 的文件（base64url 下 `dXNlcjAwMDE` 是 `dXNlcjAwMDEw` 的前缀）。访问行有 C35
+    // 兜底，但**诊断行没有四元组、裁剪不了**——它是按文件收的，于是别人文件里的
+    // 缺口会原样显示给你。
+    let prefixes: Vec<String> =
+        identities.iter().map(|name| audit::active_file_name(name)).collect();
+
+    let permit = FILE_SCANS
+        .acquire()
+        .await
+        .map_err(|error| Error::Audit(format!("等待审计扫描：{error}")))?;
+    let root = root.to_path_buf();
+    let since = now_ms - range.millis();
+    let (mut scanned, permit) = tokio::task::spawn_blocking(move || {
+        let scanned = scan_files(&root, &prefixes, since, offset)?;
+        Ok::<_, Error>((scanned, permit))
+    })
+    .await
+    .map_err(|error| Error::Audit(format!("审计扫描任务：{error}")))??;
+
+    if scanned.readable_nodes == 0 {
         return Ok(empty(range, "unavailable", offset));
     }
 
     // **裁剪在聚合之前**（C35）。
-    let filtered = filter::for_user(store, subject, records).await?;
+    let filtered =
+        filter::for_user_unordered(store, subject, std::mem::take(&mut scanned.records)).await?;
+    let node = node.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        // 聚合和排序仍持有整份已裁剪记录，直到生成结果才释放并发名额。
+        // 请求在此时取消也不影响这个 guard 的生命周期。
+        let _permit = permit;
+        aggregate_answer(filtered, scanned, range, node.as_deref(), offset)
+    })
+    .await
+    .map_err(|error| Error::Audit(format!("审计聚合任务：{error}")))
+}
+
+/// 已完成归属裁剪后的纯 CPU 工作，统一在 blocking 线程执行。
+fn aggregate_answer(
+    mut filtered: Filtered,
+    scanned: Scanned,
+    range: Range,
+    node: Option<&str>,
+    offset: time::UtcOffset,
+) -> Answer {
+    let Scanned { mut gaps, rule_sets, unparsed, unexpected_keys, .. } = scanned;
 
     // 下拉框的选项。取的是**裁剪之后、筛选之前**的那一份：
     //   * 裁剪之后 —— 不能列出这个人根本无权看到的节点，那是一次信息泄露；
@@ -302,30 +367,23 @@ pub async fn access(
     let nodes: Vec<String> = filtered
         .rows
         .iter()
-        .map(|record| record.node.clone())
+        .map(|record| record.node.as_str())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
+        .map(str::to_owned)
         .collect();
 
     let keep = |name: &str| node.is_none_or(|wanted| wanted == name);
-    let mut buckets: BTreeMap<(String, u16, &'static str), Row> = BTreeMap::new();
+    let mut buckets: BTreeMap<(&str, u16, &'static str), Accumulated> = BTreeMap::new();
     for record in filtered.rows.iter().filter(|record| keep(&record.node)) {
-        // **按展示时区渲染。** 之前这里是 UTC，而使用者在 +08:00——
-        // 页面上的时刻比他的钟慢 8 小时、日期还退回前一天，看上去就是错的。
-        // 落库仍然是 UTC（`to_rfc3339`），改的只有发给界面的这一份。
-        let at = bucket::to_rfc3339_at(
-            time::OffsetDateTime::from_unix_timestamp_nanos(record.ts as i128 * 1_000_000)
-                .unwrap_or(time::OffsetDateTime::UNIX_EPOCH),
-            offset,
-        );
+        // 先用整数毫秒聚合，最终每个目标只格式化首末两次。
+        // 键借用记录里的域名，命中同一目标时不再逐条复制字符串。
         let row = buckets
-            .entry((record.host.clone(), record.port, record.host_src.as_str()))
-            .or_insert_with(|| Row {
-                host: record.host.clone(),
-                port: record.port,
+            .entry((record.host.as_str(), record.port, record.host_src.as_str()))
+            .or_insert_with(|| Accumulated {
                 host_src: record.host_src,
-                first_seen: at.clone(),
-                last_seen: at.clone(),
+                first_ms: record.ts,
+                last_ms: record.ts,
                 count: 0,
                 up: 0,
                 down: 0,
@@ -333,18 +391,34 @@ pub async fn access(
         row.count += 1;
         row.up += record.up;
         row.down += record.down;
-        if at < row.first_seen {
-            row.first_seen = at.clone();
-        }
-        if at > row.last_seen {
-            row.last_seen = at;
-        }
+        row.first_ms = row.first_ms.min(record.ts);
+        row.last_ms = row.last_ms.max(record.ts);
     }
 
     // 缺口也跟着筛。筛到某一台时还显示别台的缺口，读者会把它读成这一台的。
     gaps.retain(|gap| keep(&gap.node_id));
 
-    let mut rows: Vec<Row> = buckets.into_values().collect();
+    // 时刻仍按配置的展示时区输出，落盘毫秒和归属裁剪口径不变。
+    let format_ms = |ms: i64| {
+        bucket::to_rfc3339_at(
+            time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
+                .unwrap_or(time::OffsetDateTime::UNIX_EPOCH),
+            offset,
+        )
+    };
+    let mut rows: Vec<Row> = buckets
+        .into_iter()
+        .map(|((host, port, _), row)| Row {
+            host: host.to_string(),
+            port,
+            host_src: row.host_src,
+            first_seen: format_ms(row.first_ms),
+            last_seen: format_ms(row.last_ms),
+            count: row.count,
+            up: row.up,
+            down: row.down,
+        })
+        .collect();
     // 次数多的在前；同次数按最近一次访问排。人找「陌生的目标」时，
     // 最有用的排法是「你自己都不记得的那些」，而那通常次数少——
     // 但先给一个稳定且可预期的顺序，筛选交给页面。
@@ -373,7 +447,11 @@ pub async fn access(
     excluded.ports.sort();
     excluded.ports.dedup();
 
-    Ok(Answer {
+    // 响应里的 dropped 只序列化计数。原始记录在释放 permit 前、仍在 blocking
+    // 线程内销毁，避免带回 Tokio worker 析构或在响应生成期间占住整份文件的内存。
+    filtered.rows = Vec::new();
+
+    Answer {
         enabled: true,
         range: range.as_str().to_string(),
         excluded,
@@ -389,7 +467,7 @@ pub async fn access(
         unexpected_keys,
         display_timezone: label(offset),
         nodes,
-    })
+    }
 }
 
 /// 把一个**落盘的** RFC 3339 串按展示时区重新渲染。

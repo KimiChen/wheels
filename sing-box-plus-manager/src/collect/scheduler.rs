@@ -372,39 +372,57 @@ impl AcceptanceCriteria {
 /// 统计「被拒了多少次」没有意义：节点本来就可能报 unhealthy，
 /// 判据要问的是主控有没有把它记进账。
 pub async fn acceptance_criteria(store: &Store) -> crate::error::Result<AcceptanceCriteria> {
-    use sqlx::Row;
-    let count = |sql: &'static str| async move {
-        sqlx::query(sql)
-            .fetch_one(store.readers())
-            .await
-            .map(|row| row.get::<i64, _>(0))
-            .map_err(crate::error::Error::from)
-    };
+    Ok(snapshot_alert_facts(store).await?.criteria)
+}
 
-    Ok(AcceptanceCriteria {
-        counter_regression: count(
-            "SELECT count(*) FROM snapshot_batches \
-             WHERE status = 'applied' AND reject_reason LIKE '%计数器倒退%'",
-        )
-        .await?,
-        unknown_runtime: count(
-            "SELECT count(*) FROM snapshot_batches \
-             WHERE status = 'applied' AND runtime_pk IS NULL",
-        )
-        .await?,
-        // 已接受的 sequence 必须严格递增：同一 runtime 下 applied 的 sequence 有重复即违反。
-        stale_sequence: count(
-            "SELECT coalesce(sum(duplicates), 0) FROM ( \
-               SELECT count(*) - 1 AS duplicates FROM snapshot_batches \
-               WHERE status = 'applied' GROUP BY node_id, runtime_id, sequence \
-               HAVING count(*) > 1)",
-        )
-        .await?,
-        // 不可入账的快照被记成 applied。
-        unhealthy_accounted: count(
-            "SELECT count(*) FROM snapshot_batches \
-             WHERE status = 'applied' AND reject_reason IS NOT NULL",
-        )
-        .await?,
-    })
+/// 告警页共用的批次统计，一次读取状态、异常与时钟回落。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SnapshotAlertFacts {
+    pub criteria: AcceptanceCriteria,
+    pub rejected_batches: i64,
+    pub time_quality_fallback: i64,
+}
+
+pub async fn snapshot_alert_facts(store: &Store) -> crate::error::Result<SnapshotAlertFacts> {
+    use sqlx::Row;
+    // 两次读取共用一个 WAL 快照，不占用写事务。
+    let mut txn = store.readers().begin().await?;
+    let row = sqlx::query(
+        "SELECT \
+         count(CASE WHEN status = 'applied' AND reject_reason LIKE '%计数器倒退%' THEN 1 END), \
+         count(CASE WHEN status = 'applied' AND runtime_pk IS NULL THEN 1 END), \
+         count(CASE WHEN status = 'applied' AND reject_reason IS NOT NULL THEN 1 END), \
+         count(CASE WHEN status = 'rejected' THEN 1 END), \
+         count(CASE WHEN time_quality = 'fallback' THEN 1 END) \
+         FROM snapshot_batches",
+    )
+    .fetch_one(&mut *txn)
+    .await?;
+    // 先只扫覆盖 (node_id, runtime_id, sequence) 的唯一索引。正常库没有重复键，
+    // 因而无需为每个批次回表读 status；即使约束损坏，也仍统计真实的 applied 重复数。
+    let duplicates = sqlx::query(
+        "WITH duplicate_keys AS MATERIALIZED ( \
+           SELECT node_id, runtime_id, sequence FROM snapshot_batches \
+           GROUP BY node_id, runtime_id, sequence HAVING count(*) > 1 \
+         ) \
+         SELECT coalesce(sum(max(0, ( \
+           SELECT count(*) FROM snapshot_batches b \
+           WHERE b.node_id = d.node_id AND b.runtime_id = d.runtime_id \
+             AND b.sequence = d.sequence AND b.status = 'applied' \
+         ) - 1)), 0) FROM duplicate_keys d",
+    )
+    .fetch_one(&mut *txn)
+    .await?;
+    let facts = SnapshotAlertFacts {
+        criteria: AcceptanceCriteria {
+            counter_regression: row.get(0),
+            unknown_runtime: row.get(1),
+            stale_sequence: duplicates.get(0),
+            unhealthy_accounted: row.get(2),
+        },
+        rejected_batches: row.get(3),
+        time_quality_fallback: row.get(4),
+    };
+    txn.commit().await?;
+    Ok(facts)
 }

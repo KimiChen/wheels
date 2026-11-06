@@ -7,6 +7,7 @@
 //! 事务内不调用网络、不等待节点、不跑长聚合。这不是性能建议：
 //! 写事务持有期间整库只有它能写，一次网络超时就会把结算队列整个卡住。
 
+pub mod aggregate;
 pub mod codec;
 pub mod schema;
 pub mod verify;

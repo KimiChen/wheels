@@ -1,12 +1,13 @@
 //! 趋势查询（README §6、§4.11）。
 //!
-//! **聚合在 Rust 里做，不用 SQL 的 `SUM` / `CAST`**（C3）：
-//! SQLite 的 `SUM` 在 TEXT 上会先转成 REAL，u64 的高位就没了——
-//! 而且它不报错，只是把 `18446744073709551615` 悄悄变成 `1.8446744073709552e19`。
-//! 字节列存的是定宽零填充的十进制文本，加法一律走 `checked_add`。
+//! SQLite 先按小时聚合定宽 u64 的 6 + 7 + 7 位整数段，再在 Rust 中 checked
+//! 恢复四向 u128；不把完整字节值 CAST 为 INTEGER/REAL，也不逐行传输账本。
+//! 聚合与无损解码复用 `store::aggregate`，空桶仍由本模块补齐。
 //!
 //! **小时桶直接用账本里已经持久化的 `hour_bucket`**，不在查询时重算。
 //! 重算等于给同一批数据留两套归桶规则，重放时会落进另一个桶（§6）。
+
+use std::collections::{BTreeMap, VecDeque};
 
 use axum::extract::{Query, State};
 use axum::response::IntoResponse;
@@ -19,6 +20,7 @@ use time::{Duration, OffsetDateTime};
 use super::error::{ApiCode, ApiError, ApiResult};
 use super::session::Subject;
 use super::AppState;
+use crate::store::aggregate::{read_u64_sum, sum_u64_sql};
 use crate::store::codec::U128Text;
 
 /// 小时粒度的范围上限。
@@ -57,20 +59,14 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn add_row(&mut self, row: &sqlx::sqlite::SqliteRow) -> ApiResult<()> {
-        // 账本存的是 u64（20 位），累加到 u128（39 位）再回传。
-        // **四向分开累加**：合并成一个总量之后就再也拆不回来了（C17）。
-        for (slot, index) in [
-            (&mut self.tcp_up, 1),
-            (&mut self.tcp_down, 2),
-            (&mut self.udp_up, 3),
-            (&mut self.udp_down, 4),
-        ] {
-            let text: String = row.get(index);
-            let value: u64 = text.trim_start_matches('0').parse().unwrap_or(0);
-            *slot = slot.checked_add(U128Text::new(value as u128)).map_err(ApiError::from)?;
-        }
-        Ok(())
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> ApiResult<Self> {
+        // 每个方向占三个整数段；四向保持独立，不通过一个总量反推。
+        Ok(Self {
+            tcp_up: read_u64_sum(row, 1)?,
+            tcp_down: read_u64_sum(row, 4)?,
+            udp_up: read_u64_sum(row, 7)?,
+            udp_down: read_u64_sum(row, 10)?,
+        })
     }
 
     fn total(&self) -> ApiResult<U128Text> {
@@ -79,6 +75,120 @@ impl Bucket {
             sum = sum.checked_add(part).map_err(ApiError::from)?;
         }
         Ok(sum)
+    }
+}
+
+// 最多 16 个筛选项，每项只保留最近 31 天的完成小时。键长度也有界：
+// 超长 node_id 仍按原 API 查询，只是不缓存，避免输入字符串撑大常驻内存。
+const CACHE_SCOPES: usize = 16;
+const CACHE_NODE_BYTES: usize = 256;
+
+type Versions = BTreeMap<String, i64>;
+type Buckets = BTreeMap<String, Bucket>;
+
+struct CachedBucket {
+    version: i64,
+    value: Bucket,
+}
+
+struct CachedScope {
+    node_id: Option<Box<str>>,
+    buckets: BTreeMap<String, CachedBucket>,
+}
+
+/// 只属于一份 AppState；不同库、不同 router 实例不会共享查询结果。
+/// 锁只保护下面的内存操作，不在持锁期间执行 SQL 或等待网络。
+#[derive(Default)]
+pub(crate) struct TrendCache {
+    scopes: VecDeque<CachedScope>,
+}
+
+impl TrendCache {
+    fn prune(&mut self, earliest: &str, end: &str) {
+        for scope in &mut self.scopes {
+            scope.buckets.retain(|hour, _| hour.as_str() >= earliest && hour.as_str() < end);
+        }
+        self.scopes.retain(|scope| !scope.buckets.is_empty());
+    }
+
+    fn accepts(node_id: Option<&str>) -> bool {
+        node_id.is_none_or(|id| id.len() <= CACHE_NODE_BYTES)
+    }
+
+    fn lookup(
+        &mut self,
+        node_id: Option<&str>,
+        requested: &Buckets,
+        versions: &Versions,
+        earliest: &str,
+        end: &str,
+    ) -> Buckets {
+        self.prune(earliest, end);
+        let mut hits = Buckets::new();
+        if !Self::accepts(node_id) {
+            return hits;
+        }
+        let Some(index) = self.scopes.iter().position(|scope| scope.node_id.as_deref() == node_id)
+        else {
+            return hits;
+        };
+        let mut scope = self.scopes.remove(index).expect("位置来自同一个队列");
+        for hour in requested.keys() {
+            let Some(version) = versions.get(hour) else {
+                // 无版本的历史/手工数据不可缓存；移除旧项以免版本删除后从 1 重建时复用。
+                scope.buckets.remove(hour);
+                continue;
+            };
+            if let Some(cached) = scope.buckets.get(hour).filter(|value| value.version == *version)
+            {
+                hits.insert(hour.clone(), cached.value);
+            }
+        }
+        self.scopes.push_back(scope);
+        hits
+    }
+
+    fn put(
+        &mut self,
+        node_id: Option<&str>,
+        computed: &Buckets,
+        versions: &Versions,
+        earliest: &str,
+        end: &str,
+    ) {
+        self.prune(earliest, end);
+        if !Self::accepts(node_id) {
+            return;
+        }
+        let mut scope = self
+            .scopes
+            .iter()
+            .position(|scope| scope.node_id.as_deref() == node_id)
+            .and_then(|index| self.scopes.remove(index))
+            .unwrap_or_else(|| CachedScope {
+                node_id: node_id.map(Into::into),
+                buckets: BTreeMap::new(),
+            });
+        for (hour, value) in computed {
+            let Some(version) = versions.get(hour) else { continue };
+            if hour.as_str() < earliest || hour.as_str() >= end {
+                continue;
+            }
+            if scope.buckets.get(hour).is_none_or(|cached| cached.version <= *version) {
+                scope
+                    .buckets
+                    .insert(hour.clone(), CachedBucket { version: *version, value: *value });
+            }
+        }
+        while scope.buckets.len() > MAX_HOURS as usize {
+            scope.buckets.pop_first();
+        }
+        if !scope.buckets.is_empty() {
+            self.scopes.push_back(scope);
+        }
+        while self.scopes.len() > CACHE_SCOPES {
+            self.scopes.pop_front();
+        }
     }
 }
 
@@ -121,47 +231,98 @@ pub async fn usage_trend(
     let start = end - Duration::hours(hours);
     let (start_key, end_key) = (hour_key(start), hour_key(end));
 
-    let rows = match query.node_id.as_deref() {
-        Some(node_id) => sqlx::query(
-            "SELECT l.hour_bucket, l.tcp_uplink_bytes, l.tcp_downlink_bytes, \
-                        l.udp_uplink_bytes, l.udp_downlink_bytes \
-                 FROM usage_ledger l \
-                 JOIN runtime_identities ri ON ri.runtime_identity_id = l.runtime_identity_id \
-                 JOIN node_runtimes nr ON nr.runtime_pk = ri.runtime_pk \
-                 WHERE l.hour_bucket >= ? AND l.hour_bucket < ? AND nr.node_id = ?",
-        )
-        .bind(&start_key)
-        .bind(&end_key)
-        .bind(node_id),
-        None => sqlx::query(
-            "SELECT hour_bucket, tcp_uplink_bytes, tcp_downlink_bytes, \
-                    udp_uplink_bytes, udp_downlink_bytes \
-             FROM usage_ledger WHERE hour_bucket >= ? AND hour_bucket < ?",
-        )
-        .bind(&start_key)
-        .bind(&end_key),
-    }
-    .fetch_all(state.store.readers())
+    let earliest = hour_key(end - Duration::hours(MAX_HOURS));
+    let mut buckets: Buckets =
+        (0..hours).map(|i| (hour_key(start + Duration::hours(i)), Bucket::default())).collect();
+
+    // 版本和缺失桶必须来自同一只读快照。结算在同一写事务里追加账本并递增
+    // rollup_jobs.version，因此不能把两次普通池查询拼成一个“看起来一致”的缓存。
+    let mut txn =
+        state.store.readers().begin().await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let version_rows = sqlx::query(
+        "SELECT hour_bucket, version FROM rollup_jobs WHERE hour_bucket >= ? AND hour_bucket < ?",
+    )
+    .bind(&start_key)
+    .bind(&end_key)
+    .fetch_all(&mut *txn)
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
+    let versions: Versions = version_rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+    let hits = state.trend_cache.lock().await.lookup(
+        query.node_id.as_deref(),
+        &buckets,
+        &versions,
+        &earliest,
+        &end_key,
+    );
+    let mut missing: Buckets = buckets
+        .keys()
+        .filter(|hour| !hits.contains_key(*hour))
+        .map(|hour| (hour.clone(), Bucket::default()))
+        .collect();
+    buckets.extend(hits);
 
-    // 先把**每一个**桶建出来再填数，空桶要显式出现在结果里。
-    // 只回传有数据的桶会让图表把 12 点和 15 点画成相邻两根，
-    // 中间那段「没有流量」被压没了——那正是最该看见的东西。
-    let mut buckets: Vec<(String, Bucket)> =
-        (0..hours).map(|i| (hour_key(start + Duration::hours(i)), Bucket::default())).collect();
-    let index: std::collections::HashMap<&str, usize> =
-        buckets.iter().enumerate().map(|(i, (key, _))| (key.as_str(), i)).collect();
-
-    let mut placements = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let key: String = row.get(0);
-        placements.push(index.get(key.as_str()).copied());
-    }
-    for (row, slot) in rows.iter().zip(placements) {
-        if let Some(slot) = slot {
-            buckets[slot].1.add_row(row)?;
+    if !missing.is_empty() {
+        let sums = [
+            "l.tcp_uplink_bytes",
+            "l.tcp_downlink_bytes",
+            "l.udp_uplink_bytes",
+            "l.udp_downlink_bytes",
+        ]
+        .into_iter()
+        .map(sum_u64_sql)
+        .collect::<Vec<_>>()
+        .join(", ");
+        // 全冷请求保持连续范围扫描；部分失效用一次 IN 查询，最多 744 个绑定，
+        // 不逐桶往返，也不重扫已经命中的历史。
+        let cold = missing.len() == buckets.len();
+        let time_filter = if cold {
+            "l.hour_bucket >= ? AND l.hour_bucket < ?".to_string()
+        } else {
+            format!("l.hour_bucket IN ({})", vec!["?"; missing.len()].join(", "))
+        };
+        let node_filter = if query.node_id.is_some() {
+            "AND l.runtime_identity_id IN \
+             (SELECT ri.runtime_identity_id FROM runtime_identities ri \
+              JOIN node_runtimes nr ON nr.runtime_pk = ri.runtime_pk WHERE nr.node_id = ?)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT l.hour_bucket, {sums} FROM usage_ledger l \
+             WHERE {time_filter} {node_filter} GROUP BY l.hour_bucket"
+        );
+        let mut select = sqlx::query(&sql);
+        if cold {
+            select = select.bind(&start_key).bind(&end_key);
+        } else {
+            for hour in missing.keys() {
+                select = select.bind(hour);
+            }
         }
+        if let Some(node_id) = query.node_id.as_deref() {
+            select = select.bind(node_id);
+        }
+        let rows =
+            select.fetch_all(&mut *txn).await.map_err(|e| ApiError::internal(e.to_string()))?;
+        for row in &rows {
+            let key: String = row.get(0);
+            if let Some(bucket) = missing.get_mut(&key) {
+                *bucket = Bucket::from_row(row)?;
+            }
+        }
+    }
+    txn.commit().await.map_err(|e| ApiError::internal(e.to_string()))?;
+    // 只发布完整成功的快照，带上计算时读到的版本；旧请求不能覆盖更新版本。
+    if !missing.is_empty() {
+        state.trend_cache.lock().await.put(
+            query.node_id.as_deref(),
+            &missing,
+            &versions,
+            &earliest,
+            &end_key,
+        );
+        buckets.extend(missing);
     }
 
     let mut points = Vec::with_capacity(buckets.len());
@@ -198,4 +359,64 @@ pub async fn usage_trend(
 /// 而真相是「键的写法对不上」。这是本轮写第一版时真的踩到的。
 fn hour_key(at: OffsetDateTime) -> String {
     crate::ledger::bucket::to_rfc3339(crate::ledger::bucket::hour_bucket(at))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_is_bounded_by_scopes_hours_and_key_bytes() {
+        let end = crate::ledger::bucket::hour_bucket(OffsetDateTime::now_utc());
+        let end_key = hour_key(end);
+        let earliest = hour_key(end - Duration::hours(MAX_HOURS));
+        let buckets: Buckets = (1..=MAX_HOURS)
+            .map(|hours| (hour_key(end - Duration::hours(hours)), Bucket::default()))
+            .collect();
+        let versions: Versions = buckets.keys().map(|hour| (hour.clone(), 1)).collect();
+        let mut cache = TrendCache::default();
+        for index in 0..(CACHE_SCOPES * 2) {
+            cache.put(Some(&format!("node-{index}")), &buckets, &versions, &earliest, &end_key);
+        }
+        assert_eq!(cache.scopes.len(), CACHE_SCOPES);
+        assert_eq!(
+            cache.scopes.iter().map(|scope| scope.buckets.len()).sum::<usize>(),
+            CACHE_SCOPES * MAX_HOURS as usize
+        );
+        assert!(cache.lookup(Some("node-0"), &buckets, &versions, &earliest, &end_key).is_empty());
+        let oversized = "x".repeat(CACHE_NODE_BYTES + 1);
+        cache.put(Some(&oversized), &buckets, &versions, &earliest, &end_key);
+        assert!(cache
+            .lookup(Some(&oversized), &buckets, &versions, &earliest, &end_key)
+            .is_empty());
+        assert_eq!(cache.scopes.len(), CACHE_SCOPES);
+        let later = hour_key(end - Duration::hours(MAX_HOURS - 1));
+        cache.prune(&later, &end_key);
+        assert!(cache.scopes.iter().all(|scope| !scope.buckets.contains_key(&earliest)));
+    }
+
+    #[test]
+    fn missing_version_evicts_old_value_and_older_computation_does_not_replace_newer() {
+        let end = crate::ledger::bucket::hour_bucket(OffsetDateTime::now_utc());
+        let hour = hour_key(end - Duration::hours(1));
+        let end_key = hour_key(end);
+        let mut cache = TrendCache::default();
+        let bucket = |bytes| Bucket { tcp_up: U128Text::new(bytes), ..Bucket::default() };
+        let buckets = Buckets::from([(hour.clone(), bucket(20))]);
+        let versions = Versions::from([(hour.clone(), 2)]);
+        cache.put(None, &buckets, &versions, &hour, &end_key);
+        cache.put(
+            None,
+            &Buckets::from([(hour.clone(), bucket(10))]),
+            &Versions::from([(hour.clone(), 1)]),
+            &hour,
+            &end_key,
+        );
+        assert_eq!(
+            cache.lookup(None, &buckets, &versions, &hour, &end_key)[&hour].tcp_up.get(),
+            20
+        );
+        assert!(cache.lookup(None, &buckets, &Versions::new(), &hour, &end_key).is_empty());
+        assert!(cache.lookup(None, &buckets, &versions, &hour, &end_key).is_empty());
+    }
 }

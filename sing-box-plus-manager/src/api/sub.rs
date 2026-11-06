@@ -126,8 +126,20 @@ async fn build(
     let yaml =
         render::clash_yaml(config, source, &credentials, &identity, &profile, &visible, custom);
 
-    let usage = subscription::cycle_usage(&app.store, subscriber.user_id).await.unwrap_or_default();
-    let expire = subscription::cycle_expire_unix().unwrap_or(0);
+    let usage = match subscription::cycle_usage(&app.store, subscriber.user_id).await {
+        Ok(usage) => usage,
+        Err(error) => {
+            tracing::error!(%error, user_id = subscriber.user_id, "读取订阅周期用量失败");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let expire = match subscription::cycle_expire_unix() {
+        Ok(expire) => expire,
+        Err(error) => {
+            tracing::error!(%error, "计算订阅周期结束时间失败");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
     let (ascii, encoded) = render::disposition(&profile);
 
     let mut response = yaml.into_response();

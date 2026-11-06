@@ -392,6 +392,78 @@ async fn 判据统计能发现被污染的账本() {
     assert_eq!(criteria.unhealthy_accounted, 1);
 }
 
+/// 即使唯一约束丢失，也只能把同一三元组内多余的 applied 算作重复。
+#[tokio::test]
+async fn 告警汇总区分状态并检测损坏库中的重复入账() {
+    use proxy_manager::collect::scheduler::{snapshot_alert_facts, SnapshotAlertFacts};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::open(&StorageConfig { path: dir.path().join("damaged.db"), busy_timeout_ms: 5_000 })
+            .await
+            .unwrap();
+    // 故意不用正式 schema：这份损坏库没有批次唯一约束，判据也不能恒报零。
+    let mut txn = store.begin_immediate().await.unwrap();
+    sqlx::query(
+        "CREATE TABLE snapshot_batches (node_id TEXT NOT NULL, runtime_id TEXT NOT NULL, \
+         sequence TEXT NOT NULL, status TEXT NOT NULL, reject_reason TEXT, \
+         runtime_pk INTEGER, time_quality TEXT NOT NULL)",
+    )
+    .execute(txn.conn())
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+    assert_eq!(snapshot_alert_facts(&store).await.unwrap(), SnapshotAlertFacts::default());
+
+    let mut txn = store.begin_immediate().await.unwrap();
+    for (node, runtime, sequence, status, reason, runtime_pk, quality) in [
+        ("a", "r1", "1", "applied", Some("计数器倒退"), None, "fallback"),
+        ("a", "r1", "1", "applied", Some("health 不可入账"), Some(1), "trusted"),
+        ("a", "r1", "1", "applied", None, Some(1), "trusted"),
+        ("a", "r1", "1", "rejected", Some("计数器倒退"), None, "fallback"),
+        ("a", "r1", "2", "applied", None, Some(1), "trusted"),
+        ("a", "r1", "2", "pending", Some("计数器倒退"), None, "fallback"),
+        ("a", "r1", "3", "rejected", Some("health 不可入账"), None, "trusted"),
+        ("a", "r1", "3", "rejected", None, None, "trusted"),
+        ("a", "r1", "4", "pending", None, None, "trusted"),
+        ("a", "r1", "4", "unknown", None, None, "trusted"),
+        ("b", "r1", "1", "applied", None, Some(1), "trusted"),
+        ("a", "r2", "1", "applied", None, Some(1), "trusted"),
+    ] {
+        sqlx::query("INSERT INTO snapshot_batches VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(node)
+            .bind(runtime)
+            .bind(sequence)
+            .bind(status)
+            .bind(reason)
+            .bind(runtime_pk)
+            .bind(quality)
+            .execute(txn.conn())
+            .await
+            .unwrap();
+    }
+    txn.commit().await.unwrap();
+
+    let facts = snapshot_alert_facts(&store).await.unwrap();
+    assert_eq!(facts.criteria.counter_regression, 1);
+    assert_eq!(facts.criteria.unknown_runtime, 1);
+    assert_eq!(facts.criteria.stale_sequence, 2);
+    assert_eq!(facts.criteria.unhealthy_accounted, 2);
+    assert_eq!(facts.rejected_batches, 3);
+    assert_eq!(facts.time_quality_fallback, 3);
+    assert_eq!(acceptance_criteria(&store).await.unwrap(), facts.criteria);
+
+    let mut txn = store.begin_immediate().await.unwrap();
+    sqlx::query(
+        "INSERT INTO snapshot_batches VALUES ('a', 'r1', '1', 'applied', NULL, 1, 'trusted')",
+    )
+    .execute(txn.conn())
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+    assert_eq!(acceptance_criteria(&store).await.unwrap().stale_sequence, 3);
+}
+
 // ============ 循环与停机 ============
 
 /// 定时循环能跑起来，也能被停下来。
