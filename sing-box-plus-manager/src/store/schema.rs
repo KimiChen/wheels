@@ -9,10 +9,21 @@
 //! 取而代之的是一道**一致性门禁**：库要么是空的（建全套），要么表集合与期望**完全一致**（放行）。
 //! 介于两者之间——少了几张表、或多出不认识的表——一律失败关闭。
 //! 「差不多能跑」在结算链路上是最贵的那种状态。
+//!
+//! 唯一允许按需增删的物理优化是 [`TREND_COVER_INDEX_SQL`] 的精确定义。
+//! 它不进入 canonical DDL，不由启动流程创建；已有表、约束和必需索引仍严格核对。
+//! 不认识此例外的旧二进制会拒绝它，回退旧程序前须显式 DROP 此索引（不删除账本）。
 
 use sqlx::{Row, SqliteConnection};
 
 use crate::error::Result;
+
+/// 显式运维创建的可选覆盖索引；启动流程不会执行这条 SQL。
+/// 名称、所属表、非 UNIQUE 属性、列顺序及完整规范化 DDL 必须完全匹配。
+pub const TREND_COVER_INDEX_SQL: &str =
+    "CREATE INDEX idx_usage_ledger_trend_cover ON usage_ledger(\
+     hour_bucket,runtime_identity_id,tcp_uplink_bytes,tcp_downlink_bytes,\
+     udp_uplink_bytes,udp_downlink_bytes)";
 
 /// 按加载顺序排列。顺序有意义：外键引用的表必须先建出来。
 const PARTS: &[(&str, &str)] = &[
@@ -191,6 +202,7 @@ pub async fn table_fingerprints(
     conn: &mut SqliteConnection,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut out = std::collections::BTreeMap::new();
+    let optional_trend_index = normalize_ddl(TREND_COVER_INDEX_SQL);
     for table in existing_tables(conn).await? {
         // 表名来自 sqlite_master，不是外部输入；PRAGMA 也不接受绑定参数。
         let rows =
@@ -214,7 +226,7 @@ pub async fn table_fingerprints(
         // `sql IS NULL` 的是 UNIQUE 自动生成的索引，它的内容已经在表的 DDL 文本里，
         // 而它的名字（`sqlite_autoindex_<表>_<序号>`）会随无关的增删而改号。
         let ddl = sqlx::query(
-            "SELECT sql FROM sqlite_master \
+            "SELECT type, name, tbl_name, sql FROM sqlite_master \
              WHERE tbl_name = ? AND sql IS NOT NULL AND type IN ('table', 'index') \
              ORDER BY type, name",
         )
@@ -222,7 +234,15 @@ pub async fn table_fingerprints(
         .fetch_all(&mut *conn)
         .await?;
         for row in &ddl {
-            text.push_str(&normalize_ddl(&row.get::<String, _>(0)));
+            let normalized = normalize_ddl(&row.get::<String, _>("sql"));
+            if row.get::<String, _>("type") == "index"
+                && row.get::<String, _>("name") == "idx_usage_ledger_trend_cover"
+                && row.get::<String, _>("tbl_name") == "usage_ledger"
+                && normalized == optional_trend_index
+            {
+                continue;
+            }
+            text.push_str(&normalized);
             text.push('\u{1e}');
         }
         out.insert(table, text);
