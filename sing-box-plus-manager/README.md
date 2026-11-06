@@ -1069,6 +1069,13 @@ kit 现在所有监听器一次性绑在 `document` 上，通过 `closest()` 匹
 侧栏按**个人中心、运行监控、用户与用量、系统管理**四组排列（交付与审计两组随 D20/D21 移除）。
 普通用户仅保留个人中心；管理员看到全部入口。旧 `unauthorized.html` 只保留到个人中心的兼容跳转。
 
+`me.html` 复用启动时的 `/api/v1/me` 立即展示本周期额度；订阅地址与节点用量独立请求、独立渲染。
+节点统计失败时只显示该区域的错误和重试按钮，已显示的订阅与额度保持可用；过期响应和过期错误都丢弃。
+`/api/v1/me/usage` 从 `usage_lifetime_totals` 按其固定 `user_id` 读取四向永久累计，合并所有历史 runtime，
+不再扫描 `usage_ledger`；累计随结算事务更新，不另加缓存或数据库结构。节点用量是永久累计，
+本周期额度继续使用 `usage_cycle_totals`。字节以 checked u128 汇总，响应仍为十进制字符串。
+前端异步行为回归可运行 `node --test tests/web/me-loading.test.cjs`。
+
 **视觉样式**：共享 `web-standard-kit` 的组件行为，`assets/console.css` 提供控制台外观。
 配色令牌直接继承 kit 的靛紫体系（浅色 `#4f46e5`、深色 `#818cf8`），
 搭配中性画布与低阴影卡片；告警保留语义色，

@@ -284,7 +284,14 @@
   async function guarded(key, loader, render) {
     const next = (sequences.get(key) ?? 0) + 1;
     sequences.set(key, next);
-    const data = await loader();
+    let data;
+    try {
+      data = await loader();
+    } catch (error) {
+      // 旧失败也不能盖掉新结果，否则重试成功后仍会跳出上一轮的错误。
+      if (sequences.get(key) !== next) return;
+      throw error;
+    }
     if (sequences.get(key) !== next) return; // 旧响应，丢弃
     render(data);
   }
@@ -323,36 +330,17 @@
     },
 
     "me.html": {
-      // 三个端点：`/me` 给身份与额度，`/me/subscription` 给订阅地址，
-      // `/me/usage` 给按节点的公网/内网用量。
-      //
-      // **取了就要在 `load` 的返回里带上。** 少带一个的后果不是少一块内容，
-      // 而是整页报「加载失败：usage is not defined」——`render` 解构的是
-      // `load` 返回的那个对象，取到的却是 undefined。2026-09-20 加节点卡时
-      // 就是这么炸的，所以有一条用例专门数这两边对不对得上。
-      // 订阅地址单独一个端点是服务端的决定（它是凭据，不该出现在每一页的
-      // `/me` 响应里），页面这边照做即可。
-      load: async () => {
-        const [me, sub, usage] = await Promise.all([
-          getJson("/me"),
-          getJson("/me/subscription"),
-          getJson("/me/usage"),
-        ]);
-        return { me, sub, usage };
+      // 启动时已取到 `/me`：额度立即显示，不重复请求，也不等待节点统计。
+      initialize: (me) => {
+        applyBindings(document.querySelector("[data-pm-me-quota]"), me);
+        document.querySelector("[data-pm-retry-nodes]")?.addEventListener("click", loadMeNodes);
       },
-      render: ({ me, sub, usage }) => {
-        // `cycle` 整个取自 `/me`——它带 `key` 与 `remaining_bytes`，
-        // 而订阅端点那份只带 `Subscription-Userinfo` 要的三个数。
-        // 两份都铺一遍的话，后铺的会把 `remaining_bytes` 抹成 undefined。
-        applyBindings(document, {
-          ...me,
-          identity: sub.identity,
-        });
-        // 一种拨法一条地址。它们共用同一个 token，差的只是前缀与要拨的 host。
+      errorRoot: "[data-pm-me-subscription]",
+      background: loadMeNodes,
+      load: () => getJson("/me/subscription"),
+      render: (sub) => {
+        // 订阅和节点分别渲染；不能再对整页 applyBindings，覆盖另一块已完成的数据。
         renderCollection("subscriptions", sub.enabled ? sub.subscriptions : [], "还没有订阅地址");
-        // 列节点而不是列入口：入口名在订阅正文里，而这一页真正回答的是
-        // 「我的流量落在哪几台、公网内网各多少」。
-        renderCollection("me-nodes-usage", usage.nodes ?? [], "本周期还没有入账记录");
 
         // 三种状态各说各的话。**不要合并成一句「订阅不可用」**——
         // 「服务端没配」「你还没分到身份」「加载失败」要做的事完全不同。
@@ -1148,6 +1136,24 @@
     });
   }
 
+  // 节点统计独立加载与重试。只在自己的区域报告失败，订阅和额度继续可用。
+  function loadMeNodes() {
+    const root = document.querySelector("[data-pm-me-usage]");
+    const retry = root.querySelector("[data-pm-retry-nodes]");
+    root.querySelector("[data-pm-error]").hidden = true;
+    root.setAttribute("aria-busy", "true");
+    retry.hidden = true;
+    renderCollection("me-nodes-usage", [], "正在加载节点用量…");
+    return guarded("me-nodes-usage", () => getJson("/me/usage"), (usage) => {
+      renderCollection("me-nodes-usage", usage.nodes ?? [], "还没有入账记录");
+      root.setAttribute("aria-busy", "false");
+    }).catch((error) => {
+      reportError(error, root);
+      root.setAttribute("aria-busy", "false");
+      retry.hidden = false;
+    });
+  }
+
   // ---- 启动 ----
 
   // **服务端说了这是真实模式，就先把页面上那些编的值清掉。**
@@ -1228,30 +1234,32 @@
     const page = location.pathname.split("/").pop() || "index.html";
     const entry = PAGES[page];
     if (!entry) return;
+    entry.initialize?.(me);
+    const errorRoot = entry.errorRoot ? document.querySelector(entry.errorRoot) : document;
+    const showError = (error) => reportError(error, errorRoot);
     // 筛选器变化时重新取数。**走的是同一条 load/render**，中间同样隔着
     // 请求序号门禁——另写一条「刷新」路径的话，两条路径会在某次改动里分家，
     // 而分家之后只有其中一条还带着门禁。
     if (entry.reloadOn) {
       document.addEventListener("change", (event) => {
         if (!event.target?.closest?.(entry.reloadOn)) return;
-        guarded(page, entry.load, entry.render).catch(reportError);
+        guarded(page, entry.load, entry.render).catch(showError);
       });
     }
-    try {
-      await guarded(page, entry.load, entry.render);
-    } catch (error) {
-      reportError(error);
-    }
+    // 先启动主内容请求；独立区域不加入同一个 Promise.all，也不阻塞主内容渲染。
+    const primary = guarded(page, entry.load, entry.render).catch(showError);
+    entry.background?.();
+    await primary;
   }
 
   // 失败要可见。静默失效的界面比报错的界面糟得多——
   // 它让人以为「没有数据」，而真相是「没取到数据」。
-  function reportError(error) {
+  function reportError(error, root = document) {
     // 「加载中…」停在那儿等于把一次失败显示成一次还没结束的加载。
-    document.querySelectorAll("[data-table-empty] [data-pm-empty-text]").forEach((cell) => {
+    root.querySelectorAll("[data-table-empty] [data-pm-empty-text]").forEach((cell) => {
       cell.textContent = "没能取到数据";
     });
-    const banner = document.querySelector("[data-pm-error]");
+    const banner = root.querySelector("[data-pm-error]");
     if (banner) {
       banner.hidden = false;
       const text = banner.querySelector("[data-pm-error-text]") ?? banner;

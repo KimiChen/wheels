@@ -81,18 +81,20 @@ pub async fn me_usage(
     State(state): State<AppState>,
     subject: Subject,
 ) -> ApiResult<impl IntoResponse> {
-    // 一次查到底：按 (节点, 协议) 分组，两张表都从这一份结果里拼。
-    // 分开查两次的话，两张表可能落在不同的事务上，总和对不上而没人知道为什么。
+    // 永久累计与账本在同一结算事务更新。按累计行固定的 user_id 取数，
+    // 不再为每次打开个人页面扫描全部历史账本；所有历史 runtime 都保留。
+    // 两张表从同一次读取拼出，避免节点合计与来源合计跨越结算提交。
+    // 四向累计是 u128 文本：必须在 Rust 中 checked 相加，不能 SQL SUM/CAST。
     let rows = sqlx::query(
         "SELECT n.node_id, s.inbound_type, \
-                sum(CAST(l.tcp_uplink_bytes AS INTEGER)), sum(CAST(l.tcp_downlink_bytes AS INTEGER)), \
-                sum(CAST(l.udp_uplink_bytes AS INTEGER)), sum(CAST(l.udp_downlink_bytes AS INTEGER)) \
-         FROM usage_ledger l \
+                l.tcp_uplink_bytes, l.tcp_downlink_bytes, \
+                l.udp_uplink_bytes, l.udp_downlink_bytes \
+         FROM usage_lifetime_totals l \
          JOIN runtime_identities i ON i.runtime_identity_id = l.runtime_identity_id \
          JOIN runtime_services s ON s.runtime_service_id = i.runtime_service_id \
          JOIN node_runtimes r ON r.runtime_pk = i.runtime_pk \
          JOIN nodes n ON n.node_id = r.node_id \
-         WHERE l.user_id = ? GROUP BY n.node_id, s.inbound_type ORDER BY n.node_id",
+         WHERE l.user_id = ?",
     )
     .bind(subject.user_id)
     .fetch_all(state.store.readers())
@@ -100,33 +102,47 @@ pub async fn me_usage(
     .map_err(|e| ApiError::internal(e.to_string()))?;
 
     // 节点 → 协议 → 字节。BTreeMap 让节点顺序稳定，页面上不会每次刷新都跳。
-    let mut by_node: std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>> =
+    let mut by_node: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u128>> =
         std::collections::BTreeMap::new();
-    let mut overall: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut overall: std::collections::BTreeMap<String, u128> = std::collections::BTreeMap::new();
     for row in &rows {
-        let total: i64 = (2..6).map(|i| row.get::<i64, _>(i)).sum();
+        let mut total = U128Text::new(0);
+        for index in 2..6 {
+            total = total.checked_add(U128Text::decode(&row.get::<String, _>(index))?)?;
+        }
         let protocol: String = row.get(1);
-        *by_node.entry(row.get(0)).or_default().entry(protocol.clone()).or_default() += total;
-        *overall.entry(protocol).or_default() += total;
+        add_usage(
+            by_node.entry(row.get(0)).or_default().entry(protocol.clone()).or_default(),
+            total.get(),
+        )?;
+        add_usage(overall.entry(protocol).or_default(), total.get())?;
     }
 
     let nodes: Vec<Value> = by_node
         .iter()
         .map(|(node_id, protocols)| {
-            let total: i64 = protocols.values().sum();
-            json!({
+            let total = protocols.values().try_fold(0, |mut total, value| {
+                add_usage(&mut total, *value)?;
+                Ok::<_, ApiError>(total)
+            })?;
+            Ok(json!({
                 // 只给代号。地址、端口与转发链细节不进个人端点。
                 "node_id": node_id,
-                "total_bytes": bytes_str(total.max(0) as u128),
-                "sources": split_by_source(state.subscription.as_deref(), protocols),
-            })
+                "total_bytes": bytes_str(total),
+                "sources": split_by_source(state.subscription.as_deref(), protocols)?,
+            }))
         })
-        .collect();
+        .collect::<ApiResult<_>>()?;
 
     Ok(Json(json!({
         "nodes": nodes,
-        "sources": split_by_source(state.subscription.as_deref(), &overall),
+        "sources": split_by_source(state.subscription.as_deref(), &overall)?,
     })))
+}
+
+fn add_usage(total: &mut u128, added: u128) -> ApiResult<()> {
+    *total = U128Text::new(*total).checked_add(U128Text::new(added))?.get();
+    Ok(())
 }
 
 /// 把「协议 → 字节」摊成订阅里那几种拨法。**顺序跟着配置走**，
@@ -148,16 +164,16 @@ pub async fn me_usage(
 /// 改订阅配置时页面跟着变，而不是多出第二份要手工同步的真相。
 fn split_by_source(
     config: Option<&crate::config::SubscriptionConfig>,
-    protocols: &std::collections::BTreeMap<String, i64>,
-) -> Vec<Value> {
+    protocols: &std::collections::BTreeMap<String, u128>,
+) -> ApiResult<Vec<Value>> {
     let mut out = Vec::new();
     let mut used: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     if let Some(config) = config {
         for source in &config.sources {
-            let mut total: i64 = 0;
+            let mut total: u128 = 0;
             for (name, bytes) in protocols {
                 if transport_of(name) == Some(source.transport) {
-                    total += *bytes;
+                    add_usage(&mut total, *bytes)?;
                     used.insert(name.as_str());
                 }
             }
@@ -166,7 +182,7 @@ fn split_by_source(
                 // 不自己编一个「公网」出来。
                 "label": if source.note.is_empty() { &source.prefix } else { &source.note },
                 "transport": source.transport.key(),
-                "total_bytes": bytes_str(total.max(0) as u128),
+                "total_bytes": bytes_str(total),
             }));
         }
     }
@@ -177,11 +193,11 @@ fn split_by_source(
             out.push(json!({
                 "label": name,
                 "transport": name,
-                "total_bytes": bytes_str((*total).max(0) as u128),
+                "total_bytes": bytes_str(*total),
             }));
         }
     }
-    out
+    Ok(out)
 }
 
 /// 节点上报的 inbound 类型 → 订阅里的拨法。认不出就是 `None`，

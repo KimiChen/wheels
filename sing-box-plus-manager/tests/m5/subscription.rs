@@ -1156,39 +1156,23 @@ async fn 只有upsk没有uuid时本人页说不可用() {
     assert_eq!(body["unusable_reason"], "no_credential", "{body}");
 }
 
-/// **`load` 取了几个端点，就得往 `render` 传几样。**
+/// 个人页的慢统计与订阅、额度拥有独立的渲染区域。
 ///
-/// 少传一个的后果不是少一块内容，而是**整页报「加载失败：xxx is not defined」**——
-/// `render` 解构的是 `load` 返回的那个对象，少一个键就取到 undefined，
-/// 而它随后被当成对象用。页面上一个字都没有，看起来像服务端挂了。
-///
-/// 2026-09-20 给 me.html 加节点卡时就是这么炸的：`load` 里加了
-/// `getJson("/me/usage")`，返回的却还是 `{ me, sub }`。
-/// 上线之后才被使用者撞见——既有的用例验集合名、验绑定路径，
-/// 唯独没有人数过这两边对不对得上。
+/// 异步顺序、重试及错误隔离由 `node --test tests/web/me-loading.test.cjs`
+/// 执行真实脚本验证；这里核对二进制里实际嵌入的 HTML 也提供对应挂载点。
 #[test]
-fn me页面取了几个端点就要传几样给render() {
+fn me页面分区挂载点与独立加载脚本一致() {
     let (script, _) = proxy_manager::web::asset("assets/api.js").unwrap();
-    let block = script
-        .split("\"me.html\": {")
-        .nth(1)
-        .expect("api.js 里没有 me.html 那一段：扫描器坏了，或者结构变了");
-    let load = block.split("render:").next().expect("me.html 那段里没有 render");
-
-    let fetched = load.matches("getJson(").count();
-    assert!(fetched >= 2, "只数出 {fetched} 个端点，扫描器多半坏了：{load}");
-
-    let returned = load
-        .rsplit("return {")
-        .next()
-        .and_then(|rest| rest.split('}').next())
-        .expect("load 里没有 `return { … }`");
-    let keys = returned.split(',').filter(|k| !k.trim().is_empty()).count();
-
-    assert_eq!(
-        keys, fetched,
-        "me.html 的 load 取了 {fetched} 个端点，却只往 render 传了 {keys} 样：{returned:?}"
-    );
+    let html = proxy_manager::web::page_body("me.html").unwrap();
+    for marker in
+        ["data-pm-me-quota", "data-pm-me-subscription", "data-pm-me-usage", "data-pm-retry-nodes"]
+    {
+        assert!(html.contains(marker), "个人页缺少分区挂载点 {marker}");
+        assert!(script.contains(marker), "脚本没有使用分区挂载点 {marker}");
+    }
+    let quota = html.find("aria-labelledby=\"me-quota\"").unwrap();
+    let nodes = html.find("aria-labelledby=\"me-nodes\"").unwrap();
+    assert!(quota < nodes, "额度应出现在独立加载的节点用量之前");
 }
 
 /// **级别不够的节点整条入口不出现，而且组成员要跟着一起消失。**
