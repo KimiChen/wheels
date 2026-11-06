@@ -10,12 +10,13 @@
 [node]
 repo = "sing-box-plus"
 # 最近一次改动下面 [consumed] 里任一文件的提交。
-implementation_commit = "91d7467e026e60b65001f1b8b4dbd693b6da1e2f"
+# 2026-11-06 核对：祖先提交重写导致 SHA 变化，tree 与 11 项 consumed 摘要均未变。
+implementation_commit = "b577dffd80434a72f11909f302aa105cb6858145"
 # 以 internal/userstats/snapshot.go 的 Go 常量为准，不以任何 README 为准。
 schema_version = 3
 snapshot_path = "/v3/snapshot"
 quota_path = "/v3/quota"
-checked_at = "2026-09-22"
+checked_at = "2026-11-06"
 
 # 计量与配额链路应消费的文件（docs/integration-contract.md §3 第一、二行）。
 [consumed]

@@ -175,6 +175,50 @@ async fn grouped_trend_keeps_all_four_u128_directions_exact() {
     api.seed_ledger_directions("node-big-a", None, &[(1, first)]).await;
     api.seed_ledger_directions("node-big-b", None, &[(1, second)]).await;
 
+    // 可选覆盖索引只改变读取路径，不能改变四向大数结果。正常无索引路径由上面的
+    // 窗口/节点测试覆盖；这里确认规划器确实不再回账本表取四个字节列。
+    let mut txn = api.store.begin_immediate().await.unwrap();
+    sqlx::query(proxy_manager::store::schema::TREND_COVER_INDEX_SQL)
+        .execute(txn.conn())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let sums = [
+        "l.tcp_uplink_bytes",
+        "l.tcp_downlink_bytes",
+        "l.udp_uplink_bytes",
+        "l.udp_downlink_bytes",
+    ]
+    .into_iter()
+    .map(proxy_manager::store::aggregate::sum_u64_sql)
+    .collect::<Vec<_>>()
+    .join(", ");
+    let plan_sql = format!(
+        "EXPLAIN QUERY PLAN SELECT l.hour_bucket, {sums} FROM usage_ledger l \
+         WHERE l.hour_bucket >= ? AND l.hour_bucket < ? GROUP BY l.hour_bucket"
+    );
+    // CREATE INDEX used the writer connection. A real statement refreshes this
+    // reader's schema cookie; EXPLAIN only lists VM instructions and does not.
+    let mut reader = api.store.readers().acquire().await.unwrap();
+    let index_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
+         AND name = 'idx_usage_ledger_trend_cover' AND tbl_name = 'usage_ledger'",
+    )
+    .fetch_one(&mut *reader)
+    .await
+    .unwrap();
+    assert_eq!(index_count, 1);
+    let plan =
+        sqlx::query(&plan_sql).bind("0000").bind("9999").fetch_all(&mut *reader).await.unwrap();
+    drop(reader);
+    let details: Vec<String> = plan.iter().map(|row| sqlx::Row::get(row, "detail")).collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("USING COVERING INDEX idx_usage_ledger_trend_cover")),
+        "{details:?}"
+    );
+
     for (filter, expected) in [
         ("", std::array::from_fn(|i| u128::from(first[i]) + u128::from(second[i]))),
         ("&node_id=node-big-a", first.map(u128::from)),

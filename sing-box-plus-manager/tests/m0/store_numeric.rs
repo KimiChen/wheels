@@ -105,6 +105,62 @@ async fn 表集合不一致时失败关闭() {
     );
 }
 
+#[tokio::test]
+async fn exact_optional_trend_cover_index_is_accepted_but_never_created_automatically() {
+    let fixture = fresh().await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE name = 'idx_usage_ledger_trend_cover'",
+    )
+    .fetch_one(fixture.store.readers())
+    .await
+    .unwrap();
+    assert_eq!(count, 0, "建库不可偷偷创建可选索引");
+    let expected = schema::expected_fingerprints().await.unwrap();
+    let mut txn = fixture.store.begin_immediate().await.unwrap();
+    sqlx::query(schema::TREND_COVER_INDEX_SQL).execute(txn.conn()).await.unwrap();
+    txn.commit().await.unwrap();
+    assert_eq!(fixture.store.init_schema().await.unwrap(), InitOutcome::AlreadyInitialized);
+    let mut conn = fixture.store.readers().acquire().await.unwrap();
+    assert_eq!(schema::table_fingerprints(&mut conn).await.unwrap(), expected);
+    drop(conn);
+    let mut txn = fixture.store.begin_immediate().await.unwrap();
+    sqlx::query("DROP INDEX idx_usage_ledger_trend_cover").execute(txn.conn()).await.unwrap();
+    txn.commit().await.unwrap();
+    assert_eq!(fixture.store.init_schema().await.unwrap(), InitOutcome::AlreadyInitialized);
+}
+
+#[tokio::test]
+async fn optional_trend_index_allowlist_rejects_near_miss_definitions() {
+    let exact = schema::TREND_COVER_INDEX_SQL;
+    let variants = [
+        exact.replace("hour_bucket,runtime_identity_id", "runtime_identity_id,hour_bucket"),
+        exact.replace("CREATE INDEX", "CREATE UNIQUE INDEX"),
+        format!("{exact} WHERE user_id IS NOT NULL"),
+        exact.replace("hour_bucket,", "hour_bucket COLLATE NOCASE,"),
+        exact.replace("idx_usage_ledger_trend_cover", "idx_another_trend_cover"),
+        "CREATE INDEX idx_usage_ledger_trend_cover ON node_runtimes(node_id)".to_string(),
+    ];
+    for ddl in variants {
+        let fixture = fresh().await;
+        let mut txn = fixture.store.begin_immediate().await.unwrap();
+        sqlx::query(&ddl).execute(txn.conn()).await.unwrap();
+        txn.commit().await.unwrap();
+        let error = fixture.store.init_schema().await.unwrap_err();
+        assert!(error.to_string().contains("结构与 DDL 不一致"), "{ddl}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn optional_cover_index_does_not_make_required_indexes_optional() {
+    let fixture = fresh().await;
+    let mut txn = fixture.store.begin_immediate().await.unwrap();
+    sqlx::query(schema::TREND_COVER_INDEX_SQL).execute(txn.conn()).await.unwrap();
+    sqlx::query("DROP INDEX idx_usage_ledger_bucket").execute(txn.conn()).await.unwrap();
+    txn.commit().await.unwrap();
+    let error = fixture.store.init_schema().await.unwrap_err();
+    assert!(error.to_string().contains("usage_ledger"), "{error}");
+}
+
 // ---- u64：20 位定宽文本 ----
 
 #[test]
