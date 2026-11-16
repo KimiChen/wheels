@@ -25,6 +25,9 @@ manager = os.environ.get('MANAGER_BIN', '/usr/local/bin/proxy-manager')
 keep = int(os.environ.get('KEEP', '14'))
 budget = int(os.environ.get('BUDGET', '21474836480'))
 reserve = int(os.environ.get('RESERVE_BYTES', '2147483648'))
+# 每次最多喂 gzip 1 MiB，2 MiB 覆盖该块最坏输出及压缩器/文件缓冲、尾部。
+# 逐块守住服务余量，不能要求流式压缩一开始就备齐整份不可压缩副本的空间。
+GZIP_WRITE_HEADROOM = 2 * 1024 * 1024
 if keep < 1 or budget < 1 or reserve < 0:
     sys.exit('KEEP/BUDGET 必须为正，RESERVE_BYTES 不得为负')
 # 接受历史秒级名称和本版带 PID 的名称；不把旁边的手工备份算作可删对象。
@@ -75,7 +78,7 @@ def occupied(path):
 def source_estimate(source_db):
     wal = Path(str(source_db) + '-wal')
     size = source_db.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
-    # 包含增长余量；实际可用空间还需覆盖未压缩输出及最坏情况的 gzip 副本。
+    # VACUUM 阶段的输出估计，包含源库/WAL 与增长余量。
     return size + size // 10 + 1024 * 1024
 
 
@@ -109,15 +112,16 @@ def compress(path):
         sync_dir()
         print(f'已有等价压缩副本，完成中断的替换：{target}', flush=True)
         return target
-    require_space(gzip_bound(before.st_size), '压缩备份')
+    require_space(GZIP_WRITE_HEADROOM, '开始压缩备份')
     pending.add(temporary)
     digest = hashlib.sha256()
     with path.open('rb') as source, temporary.open('xb') as raw:
         with gzip.GzipFile(filename='', mode='wb', compresslevel=1, fileobj=raw, mtime=0) as packed:
             while chunk := source.read(1024 * 1024):
-                require_space(len(chunk) + 65536, '压缩备份')
+                require_space(GZIP_WRITE_HEADROOM, '继续压缩备份')
                 digest.update(chunk)
                 packed.write(chunk)
+            require_space(GZIP_WRITE_HEADROOM, '完成压缩备份')
         raw.flush()
         os.fsync(raw.fileno())
     actual = hashlib.sha256()
@@ -172,12 +176,14 @@ try:
             'source_db': str(source_db), 'destination': str(dest),
             'available_bytes': shutil.disk_usage(volume).free,
             'reserve_bytes': reserve,
-            'estimated_new_backup_peak_bytes': estimate + gzip_bound(estimate) + reserve,
+            'required_before_backup_bytes': estimate + reserve,
+            'required_before_compression_bytes': GZIP_WRITE_HEADROOM + reserve,
+            'theoretical_new_backup_peak_bytes': estimate + gzip_bound(estimate) + reserve,
             'existing_uncompressed': [
-                {'path': str(p), 'compression_required_bytes': gzip_bound(p.stat().st_size) + reserve}
+                {'path': str(p), 'compression_required_bytes': GZIP_WRITE_HEADROOM + reserve}
                 for p in backups() if p.suffix == '.db'
             ] if dest.exists() else [],
-            'note': '仅当前快照；既有备份压缩完成后须重新读取可用空间，不能预估压缩收益',
+            'note': '按阶段检查启动门槛；理论峰值仅供容量规划，压缩过程中逐块守住服务预留',
         }, ensure_ascii=False))
         sys.exit(0)
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -194,10 +200,10 @@ try:
         if old.suffix == '.db':
             compress(old)
 
-    # VACUUM 输出和压缩临时文件可能同时存在；源库/WAL 之外额外留服务空间。
-    # 预检是当前快照，不能保证别的服务不继续用盘；失败清理仍不可省。
+    # 先为 VACUUM 输出及增长留足空间；后续 gzip 按块检查，空间不足即删除压缩
+    # 临时文件、保留已核验的原始备份。预检不能保证别的服务不继续用盘。
     estimate = source_estimate(source_db)
-    require_space(estimate + gzip_bound(estimate), '生成并压缩新备份')
+    require_space(estimate, '生成新备份')
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     output = dest / f'proxy-manager.{stamp}-{os.getpid()}.db'
     partial = output.with_suffix('.partial')
