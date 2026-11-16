@@ -1,57 +1,239 @@
 #!/bin/sh
-# proxy-manager 的一致性备份（README §10 的 R3）。
-#
-# 由 proxy-manager-backup.timer 调起，**以服务账号身份运行**。
-# 不写 /root/backup（本仓库运维约定的默认备份目录）是有具体理由的：
-# 那个目录只有 root 写得动，而让 root 去打开一个 WAL 库，
-# 会在服务停着的时候创建 **root 拥有的 `-wal` / `-shm`**——
-# 之后服务以 proxy-manager 身份起来就再也写不进去了。
-# 一个每天自动跑的任务不该带着这种地雷。手工的、动手术之前的那种备份仍然放 /root/backup。
-set -eu
+# 一致性备份；以 proxy-manager 用户运行。需要 Python >= 3.11（tomllib）。
+# Rust 负责 VACUUM INTO 和账本核验；本包装负责空间、锁、压缩及保留。
+# 完整备份名只在核验成功后出现；恢复 .db.gz 前先 gzip -dc 到独立文件再 ledger verify。
+# BACKUP_PREFLIGHT_ONLY=1 只输出空间快照，不写文件；默认保留 14 份/20 GiB、服务预留 2 GiB。
+exec python3 - <<'PY'
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import tomllib
 
-DB_CONFIG=${DB_CONFIG:-/etc/proxy-manager}
-DEST=${DEST:-/var/backups/proxy-manager}
-# 留几份，以及**总量封顶**（字节）。
-#
-# 只按份数留是不够的：库在长（`quota_requests.request_body` 实测 3.4 GB/月，
-# 而且它没有读者，留着纯粹是为了出问题时能复盘），14 份全量副本是 15 倍放大，
-# 按当时的速率**七周就能把根分区填满**——而那个分区上还跑着 nginx、MySQL
-# 与 paoyou-ssserver。满盘的后果远大于「主控挂了」。
-#
-# 所以以总量为准、份数为辅：先按份数砍，再按总量从最旧的往下砍，至少留一份。
-KEEP=${KEEP:-14}
-BUDGET=${BUDGET:-21474836480}   # 20 GiB
+os.umask(0o077)
+config = Path(os.environ.get('DB_CONFIG', '/etc/proxy-manager'))
+dest = Path(os.environ.get('DEST', '/var/backups/proxy-manager'))
+manager = os.environ.get('MANAGER_BIN', '/usr/local/bin/proxy-manager')
+keep = int(os.environ.get('KEEP', '14'))
+budget = int(os.environ.get('BUDGET', '21474836480'))
+reserve = int(os.environ.get('RESERVE_BYTES', '2147483648'))
+if keep < 1 or budget < 1 or reserve < 0:
+    sys.exit('KEEP/BUDGET 必须为正，RESERVE_BYTES 不得为负')
+# 接受历史秒级名称和本版带 PID 的名称；不把旁边的手工备份算作可删对象。
+completed = re.compile(r'proxy-manager\.\d{8}T\d{6}Z(?:-\d+)?\.db(?:\.gz)?\Z')
+pending = set()
+child = None
 
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT="$DEST/proxy-manager.$STAMP.db"
 
-mkdir -p "$DEST"
-chmod 700 "$DEST"
+def interrupt(signum, _frame):
+    raise InterruptedError(f'收到信号 {signum}')
 
-# `ledger backup` 自己会在写完之后核对一遍：总账必须能从账本重算出来。
-# **核对不过就退出码非 0**，于是这一次备份在 systemd 里是失败的——
-# 一份没被核对过的备份，与没有备份的区别只在你自以为有。
-/usr/local/bin/proxy-manager ledger backup --config-dir "$DB_CONFIG" --out "$OUT"
 
-# 只有核对通过才会走到这里。先按份数砍。
-ls -1t "$DEST"/proxy-manager.*.db 2>/dev/null | tail -n "+$((KEEP + 1))" | while read -r old; do
-    echo "清掉旧备份（超出份数）$old"
-    rm -f -- "$old"
-done
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, interrupt)
 
-# 再按总量砍，从最旧的开始。**至少留一份**——一个把最后一份也删掉的清理器，
-# 会在磁盘最紧张的那天把唯一的备份也拿走。
-while :; do
-    total=$(du -sb "$DEST" 2>/dev/null | cut -f1)
-    count=$(ls -1 "$DEST"/proxy-manager.*.db 2>/dev/null | wc -l)
-    [ "${total:-0}" -le "$BUDGET" ] && break
-    [ "$count" -le 1 ] && {
-        echo "只剩一份备份，总量 $total 仍超 $BUDGET —— 不再删，请人看一眼"
-        break
-    }
-    oldest=$(ls -1t "$DEST"/proxy-manager.*.db | tail -1)
-    echo "清掉旧备份（总量 $total > $BUDGET）$oldest"
-    rm -f -- "$oldest"
-done
 
-echo "备份完成：$OUT"
+def sync_dir():
+    fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def backups():
+    return sorted((p for p in dest.iterdir()
+                   if completed.fullmatch(p.name) and not p.is_symlink() and p.is_file()),
+                  key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+
+
+def require_space(additional, purpose):
+    free = shutil.disk_usage(dest).free
+    required = additional + reserve
+    if free < required:
+        raise RuntimeError(f'{purpose}空间不足：可用 {free}，需 {required} 字节'
+                           f'（含服务预留 {reserve}）；保留已有有效备份')
+
+
+def gzip_bound(size):
+    # gzip 最坏膨胀远小于 1%；另留 1 MiB，不能按历史压缩比估算空间。
+    return size + size // 100 + 1024 * 1024
+
+
+def occupied(path):
+    return path.exists() or path.is_symlink()
+
+
+def source_estimate(source_db):
+    wal = Path(str(source_db) + '-wal')
+    size = source_db.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+    # 包含增长余量；实际可用空间还需覆盖未压缩输出及最坏情况的 gzip 副本。
+    return size + size // 10 + 1024 * 1024
+
+
+def compress(path):
+    target = path.with_name(path.name + '.gz')
+    temporary = target.with_name(target.name + f'.partial-{os.getpid()}')
+    if occupied(temporary):
+        raise RuntimeError(f'拒绝覆盖已有文件：{temporary}')
+    before = path.stat()
+    if occupied(target):
+        # 上次可能在 gzip 原子改名后、删除原文件前中断。完整比对后完成此步骤，
+        # 不能因两份都安全落盘就永远阻止后续备份，也不能盲信同名 .gz。
+        if target.is_symlink() or not target.is_file():
+            raise RuntimeError(f'压缩目标不是普通文件：{target}')
+        with path.open('rb') as source, gzip.open(target, 'rb') as restored:
+            while True:
+                original = source.read(1024 * 1024)
+                if original != restored.read(1024 * 1024):
+                    raise RuntimeError(f'已有压缩文件与原文件不一致：{target}')
+                if not original:
+                    break
+        after = path.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (
+                after.st_ino, after.st_size, after.st_mtime_ns):
+            raise RuntimeError(f'核对期间原备份发生变化：{path}')
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with target.open('rb') as packed:
+            os.fsync(packed.fileno())
+        sync_dir()
+        path.unlink()
+        sync_dir()
+        print(f'已有等价压缩副本，完成中断的替换：{target}', flush=True)
+        return target
+    require_space(gzip_bound(before.st_size), '压缩备份')
+    pending.add(temporary)
+    digest = hashlib.sha256()
+    with path.open('rb') as source, temporary.open('xb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', compresslevel=1, fileobj=raw, mtime=0) as packed:
+            while chunk := source.read(1024 * 1024):
+                require_space(len(chunk) + 65536, '压缩备份')
+                digest.update(chunk)
+                packed.write(chunk)
+        raw.flush()
+        os.fsync(raw.fileno())
+    actual = hashlib.sha256()
+    size = 0
+    # 读到 EOF 同时验证 gzip CRC，并核对解压内容的长度和 SHA-256。
+    with gzip.open(temporary, 'rb') as unpacked:
+        while chunk := unpacked.read(1024 * 1024):
+            actual.update(chunk)
+            size += len(chunk)
+    after = path.stat()
+    if (size != before.st_size or actual.digest() != digest.digest()
+            or (before.st_ino, before.st_size, before.st_mtime_ns)
+            != (after.st_ino, after.st_size, after.st_mtime_ns)):
+        raise RuntimeError(f'压缩校验不一致：{path}；保留原文件')
+    os.utime(temporary, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.rename(temporary, target)
+    pending.remove(temporary)
+    sync_dir()  # 压缩文件持久化后，才移除已校验的原文件。
+    path.unlink()
+    sync_dir()
+    print(f'压缩并校验完成：{target}（{target.stat().st_size} 字节）', flush=True)
+    return target
+
+
+def rotate():
+    files = backups()
+    total = sum(p.stat().st_size for p in files)
+    while len(files) > 1 and (len(files) > keep or total > budget):
+        old = files.pop()
+        size = old.stat().st_size
+        old.unlink()
+        total -= size
+        print(f'清掉旧备份：{old}', flush=True)
+    sync_dir()
+    if total > budget:
+        print(f'最新一份备份 {total} 字节仍超预算 {budget}；保留并提示人工检查',
+              file=sys.stderr, flush=True)
+
+
+try:
+    with (config / 'server.toml').open('rb') as source_config:
+        source_db = Path(tomllib.load(source_config)['storage']['path'])
+    if not source_db.is_file():
+        raise RuntimeError(f'源数据库不存在：{source_db}')
+    if os.environ.get('BACKUP_PREFLIGHT_ONLY') == '1':
+        # 此分支连锁文件、目录权限也不改；现场验收无需再跑一次大备份。
+        volume = dest
+        while not volume.exists():
+            volume = volume.parent
+        estimate = source_estimate(source_db)
+        print(json.dumps({
+            'source_db': str(source_db), 'destination': str(dest),
+            'available_bytes': shutil.disk_usage(volume).free,
+            'reserve_bytes': reserve,
+            'estimated_new_backup_peak_bytes': estimate + gzip_bound(estimate) + reserve,
+            'existing_uncompressed': [
+                {'path': str(p), 'compression_required_bytes': gzip_bound(p.stat().st_size) + reserve}
+                for p in backups() if p.suffix == '.db'
+            ] if dest.exists() else [],
+            'note': '仅当前快照；既有备份压缩完成后须重新读取可用空间，不能预估压缩收益',
+        }, ensure_ascii=False))
+        sys.exit(0)
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dest, 0o700)
+    lock = (dest / '.backup.lock').open('a')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError('已有备份任务运行，本次退出') from None
+
+    # 将旧版已经核验通过的 .db 转成压缩副本，减少后续备份的磁盘峰值。
+    # 不提前删除任何一份旧备份；本轮失败仍保留此前的恢复点。
+    for old in backups():
+        if old.suffix == '.db':
+            compress(old)
+
+    # VACUUM 输出和压缩临时文件可能同时存在；源库/WAL 之外额外留服务空间。
+    # 预检是当前快照，不能保证别的服务不继续用盘；失败清理仍不可省。
+    estimate = source_estimate(source_db)
+    require_space(estimate + gzip_bound(estimate), '生成并压缩新备份')
+    stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    output = dest / f'proxy-manager.{stamp}-{os.getpid()}.db'
+    partial = output.with_suffix('.partial')
+    sidecars = [Path(str(partial) + suffix) for suffix in ('-journal', '-wal', '-shm')]
+    candidates = [output, Path(str(output) + '.gz'), partial] + sidecars
+    if any(occupied(p) for p in candidates):
+        raise RuntimeError('本次备份文件名冲突，拒绝覆盖')
+    # Rust 失败可能留下这些 SQLite 临时产物；只清理本次精确路径。
+    pending.update([partial] + sidecars)
+    child = subprocess.Popen([manager, 'ledger', 'backup', '--config-dir', str(config),
+                              '--out', str(output)])
+    status = child.wait()
+    child = None
+    if status:
+        raise RuntimeError(f'账本备份/核验失败，退出码 {status}')
+    if not output.is_file() or output.is_symlink():
+        raise RuntimeError('备份命令成功但没有生成有效的普通文件')
+    # output 已通过 Rust 的完整账本核验；压缩失败也不能删除它。
+    compress(output)
+    rotate()
+    print('备份完成', flush=True)
+except Exception as error:
+    print(f'备份失败：{error}', file=sys.stderr, flush=True)
+    sys.exit(1)
+finally:
+    # 信号处理先终止并收回子进程，避免清理后仍有 VACUUM 在写文件。
+    if child is not None and child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+    for path in pending:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            print(f'未能清理本次临时文件 {path}：{error}', file=sys.stderr)
+PY

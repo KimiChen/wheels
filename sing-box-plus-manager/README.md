@@ -1490,6 +1490,51 @@ worker 崩溃后任务回到 `pending` 且不留中间态；重复领取同一�
 | R12 | **账号池有两条独立的失败路径，都未在任何生产环境验证过**：池空了（新用户上不来）与池撑不大了（身份数撞 `max_identities`，C29） | 同类系统把池耗尽列为「未实操」，而撞上限那条它根本没遇到过。本项目在 §8 补两组用例与两条水位告警；**撞上限的用例必须在真实节点上跑**——粘滞位是进程内状态，夹具造不出来。在真正演练过之前，文档不得把它们写成已验证（§8 的措辞纪律） |
 | R13 | **飞书 / 企业微信的登录与告警都是从零实现**，组织内无可复用实现 | §7 的 M5 工期按「从零」估；可复用的只有 state/会话/RBAC 的工程模式（§4.9）与一个告警 sink 抽象，不含任何平台对接代码 |
 
+### 10.1 备份执行与恢复核验
+
+`proxy-manager-backup.timer` 调用 [packaging/backup.sh](packaging/backup.sh)，以
+`proxy-manager` 服务账号运行。包装脚本需要 **Python 3.11 或更新版本**（使用标准库
+`tomllib`）；默认配置目录为 `/etc/proxy-manager`，备份目录为
+`/var/backups/proxy-manager`。数据库路径从 `server.toml` 的 `[storage].path` 读取。
+同一备份目录使用排他锁，已有任务运行时直接失败退出。
+
+部署或排障时可先做只读空间预检，不启动 `VACUUM INTO`，也不创建目录、锁或压缩文件：
+
+```bash
+sudo -u proxy-manager env BACKUP_PREFLIGHT_ONLY=1 /usr/local/lib/proxy-manager/backup.sh
+```
+
+JSON 输出包含实际源库路径、当前可用字节、既有未压缩备份的压缩空间需求和新备份峰值估计。
+**预检退出 0 只表示信息读取成功，不表示空间充足。** 正式执行时，先校验并压缩旧版完整
+`.db`，再重新读取可用空间；新备份按源库与 WAL 合计加 10% 增长余量估计，同时预留未压缩
+输出和 gzip 最坏大小，并额外给其他服务保留 **2 GiB**。空间不足即退出；预检快照不能阻止
+其他服务随后继续用盘。
+
+`ledger backup` 的完整核验通过后，包装脚本将 `.db` 压成 `.db.gz`，核对解压长度、SHA-256
+和 gzip CRC，再原子改名并删除原始副本。若在改名后中断，下一次会先核对两份内容相同再完成
+替换。默认按 `KEEP=14` 和 `BUDGET=21474836480`（20 GiB）轮换完整备份，**始终至少保留
+最新一份**，单份超预算时提示人工检查。失败只清理本次 `.partial` 及其 SQLite 附属文件和
+压缩临时文件；已经核验成功的 `.db`、以前的完整备份和历史遗留 `.partial` 都不会因此删除。
+20 GiB 预算只约束完整备份的保留总量，不包含生成下一份时的临时峰值；即使尚未达到预算，
+空间守卫也可能拒绝新备份。需同时规划数据库增长、已有备份和制作峰值，必要时把 `DEST`
+放到容量足够的独立磁盘；不能靠降低服务预留代替容量规划。
+`DB_CONFIG`、`DEST`、`KEEP`、`BUDGET`、`RESERVE_BYTES` 可由服务环境覆盖。
+
+恢复 `.db.gz` 时，在空间足够的独立目录解压并重新核验，使用与备份 schema 兼容的程序版本。
+下面只生成核验副本，不覆盖正在使用的数据库；将 `archive` 改成选定备份路径：
+
+```bash
+set -eu
+umask 077
+archive=/path/to/backup.db.gz
+restored=$(mktemp /var/tmp/proxy-manager-restore.XXXXXX.db)
+gzip -dc -- "$archive" > "$restored"
+/usr/local/bin/proxy-manager ledger verify --db "$restored"
+```
+
+完整恢复仍须按 R3 在隔离配置下演练；解压成功不等于账本核验通过。包装流程的失败、空间、
+锁、保留和中断恢复测试可运行 `python3 packaging/test_backup.py`。
+
 ## 11. 下一步
 
 1. ~~确认 §5 的技术选型~~ **已确认**（Rust + axum + sqlx/SQLite，与仓库既有常驻服务一致）。

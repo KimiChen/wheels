@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Exercise the backup wrapper without running the production manager or database.
+
+Run with: python3 packaging/test_backup.py
+The stub replaces only `ledger backup`; gzip, locking, file cleanup and rotation
+are the real packaging script, operating in a temporary directory.
+"""
+
+import fcntl
+import gzip
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("backup.sh")
+FAKE_MANAGER = r'''#!PYTHON
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+out = Path(sys.argv[sys.argv.index("--out") + 1])
+with open(os.environ["CALL_LOG"], "a") as log:
+    log.write(json.dumps({"out": str(out), "args": sys.argv[1:], "pid": os.getpid()}) + "\n")
+mode = os.environ.get("FAKE_MODE", "success")
+if mode in ("fail", "wait"):
+    partial = out.with_suffix(".partial")
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        Path(str(partial) + suffix).write_bytes(b"unfinished")
+    if mode == "wait":
+        Path(os.environ["READY_FILE"]).write_text("ready")
+        time.sleep(60)
+    sys.exit(9)
+out.write_bytes(Path(os.environ["SOURCE_DB"]).read_bytes())
+if mode == "collision":
+    Path(str(out) + ".gz").write_bytes(b"occupied")
+'''
+
+
+class BackupWrapperTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="backup-wrapper-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = self.root / "config"
+        self.config.mkdir()
+        self.dest = self.root / "backups"
+        self.dest.mkdir()
+        self.source = self.root / "source.db"
+        with sqlite3.connect(self.source) as connection:
+            connection.execute("CREATE TABLE fixture(value TEXT)")
+            connection.execute("INSERT INTO fixture VALUES (?)", ("fixture" * 1000,))
+        (self.config / "server.toml").write_text(
+            "[storage]\npath = " + json.dumps(str(self.source)) + "\n",
+            encoding="utf-8",
+        )
+        self.manager = self.root / "fake-manager"
+        self.manager.write_text(
+            FAKE_MANAGER.replace("#!PYTHON", "#!" + sys.executable, 1),
+            encoding="utf-8",
+        )
+        self.manager.chmod(0o700)
+        self.call_log = self.root / "manager-calls.jsonl"
+        self.env = {
+            **os.environ,
+            "DB_CONFIG": str(self.config),
+            "DEST": str(self.dest),
+            "MANAGER_BIN": str(self.manager),
+            "RESERVE_BYTES": str(2 * 1024**3),
+            "KEEP": "14",
+            "BUDGET": str(20 * 1024**3),
+            "CALL_LOG": str(self.call_log),
+            "SOURCE_DB": str(self.source),
+            "READY_FILE": str(self.root / "child-ready"),
+        }
+
+    def run_backup(self, **env):
+        return subprocess.run(
+            ["/bin/sh", str(SCRIPT)],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def assert_success(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def calls(self):
+        if not self.call_log.exists():
+            return []
+        return [json.loads(line) for line in self.call_log.read_text().splitlines()]
+
+    def completed(self):
+        return sorted(
+            path for path in self.dest.iterdir()
+            if path.name.startswith("proxy-manager.")
+            and (path.name.endswith(".db") or path.name.endswith(".db.gz"))
+        )
+
+    def seed_backup(self, day, content, compressed=False):
+        path = self.dest / f"proxy-manager.202601{day:02d}T000000Z.db"
+        if compressed:
+            path = Path(str(path) + ".gz")
+            with gzip.open(path, "wb") as target:
+                target.write(content)
+        else:
+            path.write_bytes(content)
+        os.utime(path, (1767225600 + day * 86400,) * 2)
+        return path
+
+    def decoded(self, path):
+        return gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+
+    def test_success_compresses_verified_database_and_restricts_permissions(self):
+        result = self.run_backup()
+        self.assert_success(result)
+        files = self.completed()
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].name.endswith(".db.gz"))
+        self.assertEqual(self.decoded(files[0]), self.source.read_bytes())
+        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertFalse(any("partial" in p.name for p in self.dest.iterdir()))
+
+    def test_manager_failure_cleans_only_current_partial_and_preserves_backup(self):
+        old_data = b"last verified snapshot" * 1000
+        self.seed_backup(1, old_data)
+        old_partial = self.dest / "proxy-manager.20260102T000000Z.partial"
+        old_partial.write_bytes(b"historical evidence")
+        unrelated = self.dest / "notes.txt"
+        unrelated.write_bytes(b"keep")
+        result = self.run_backup(FAKE_MODE="fail")
+        self.assertNotEqual(result.returncode, 0)
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, result.stdout + result.stderr)
+        partial = Path(calls[0]["out"]).with_suffix(".partial")
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            self.assertFalse(Path(str(partial) + suffix).exists(), suffix)
+        self.assertEqual([self.decoded(p) for p in self.completed()], [old_data])
+        self.assertEqual(old_partial.read_bytes(), b"historical evidence")
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+
+    def test_low_space_gate_does_not_start_manager_or_remove_last_backup(self):
+        old = self.seed_backup(1, b"preserve", compressed=True)
+        original = old.read_bytes()
+        result = self.run_backup(RESERVE_BYTES=str(2**62))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(old.read_bytes(), original)
+        self.assertFalse(any("partial" in p.name for p in self.dest.iterdir()))
+
+    def test_concurrent_run_is_rejected_before_manager_starts(self):
+        with (self.dest / ".backup.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.run_backup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.completed(), [])
+
+    def test_rotation_counts_plain_and_compressed_backups_and_keeps_unrelated_files(self):
+        self.seed_backup(1, b"old plain")
+        self.seed_backup(2, b"newer compressed", compressed=True)
+        unrelated = self.dest / "operator-backup.db"
+        unrelated.write_bytes(b"do not rotate")
+        historical = self.dest / "proxy-manager.20260103T000000Z.partial"
+        historical.write_bytes(b"unfinished historic")
+        result = self.run_backup(KEEP="2")
+        self.assert_success(result)
+        files = self.completed()
+        self.assertEqual(len(files), 2)
+        self.assertEqual(
+            sorted(self.decoded(p) for p in files),
+            sorted([b"newer compressed", self.source.read_bytes()]),
+        )
+        self.assertTrue(all(p.name.endswith(".db.gz") for p in files))
+        self.assertEqual(unrelated.read_bytes(), b"do not rotate")
+        self.assertEqual(historical.read_bytes(), b"unfinished historic")
+
+    def test_budget_never_deletes_last_completed_backup(self):
+        self.seed_backup(1, b"old" * 1000)
+        self.seed_backup(2, b"older gzip" * 1000, compressed=True)
+        result = self.run_backup(BUDGET="1")
+        self.assert_success(result)
+        files = self.completed()
+        self.assertEqual(len(files), 1)
+        self.assertEqual(self.decoded(files[0]), self.source.read_bytes())
+
+    def test_compression_destination_collision_preserves_verified_database(self):
+        result = self.run_backup(FAKE_MODE="collision")
+        self.assertNotEqual(result.returncode, 0)
+        calls = self.calls()
+        self.assertEqual(len(calls), 1, result.stdout + result.stderr)
+        out = Path(calls[0]["out"])
+        self.assertEqual(out.read_bytes(), self.source.read_bytes())
+        self.assertEqual(Path(str(out) + ".gz").read_bytes(), b"occupied")
+
+    def test_preflight_is_read_only_with_existing_destination(self):
+        old = self.seed_backup(1, b"preserve without compressing")
+        self.dest.chmod(0o755)
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.dest.iterdir()}
+        result = self.run_backup(BACKUP_PREFLIGHT_ONLY="1")
+        self.assert_success(result)
+        self.assertIsInstance(json.loads(result.stdout), dict)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(
+            {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.dest.iterdir()},
+            before,
+        )
+        self.assertEqual(self.dest.stat().st_mode & 0o777, 0o755)
+        self.assertTrue(old.exists())
+
+    def test_preflight_does_not_create_missing_destination(self):
+        self.dest.rmdir()
+        result = self.run_backup(BACKUP_PREFLIGHT_ONLY="1")
+        self.assert_success(result)
+        self.assertIsInstance(json.loads(result.stdout), dict)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.dest.exists())
+
+    def test_compression_recovery_accepts_matching_complete_pair(self):
+        content = b"verified before interruption" * 1000
+        old = self.seed_backup(1, content)
+        packed = self.seed_backup(1, content, compressed=True)
+        result = self.run_backup()
+        self.assert_success(result)
+        self.assertFalse(old.exists())
+        self.assertEqual(self.decoded(packed), content)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.completed()), 2)
+
+    def test_compression_recovery_rejects_mismatched_pair_without_deleting_either(self):
+        old = self.seed_backup(1, b"original verified data")
+        packed = self.seed_backup(1, b"different content", compressed=True)
+        before = (old.read_bytes(), packed.read_bytes())
+        result = self.run_backup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((old.read_bytes(), packed.read_bytes()), before)
+        self.assertEqual(self.calls(), [])
+
+    def test_sigterm_reaps_child_before_cleaning_current_partial(self):
+        old = self.seed_backup(1, b"last good backup", compressed=True)
+        process = subprocess.Popen(
+            ["/bin/sh", str(SCRIPT)],
+            env={**self.env, "FAKE_MODE": "wait"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            ready = Path(self.env["READY_FILE"])
+            while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), "backup child never reached its write phase")
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=15)
+            self.assertNotEqual(process.returncode, 0, stdout + stderr)
+            call = self.calls()[0]
+            with self.assertRaises(ProcessLookupError):
+                os.kill(call["pid"], 0)
+            partial = Path(call["out"]).with_suffix(".partial")
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                self.assertFalse(Path(str(partial) + suffix).exists())
+            self.assertEqual(self.decoded(old), b"last good backup")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
