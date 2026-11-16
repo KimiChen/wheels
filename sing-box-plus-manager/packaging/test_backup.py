@@ -121,6 +121,52 @@ class BackupWrapperTests(unittest.TestCase):
     def decoded(self, path):
         return gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
 
+    def disk_model_env(self, available, fail_during_gzip=False):
+        """Model free space from real output sizes, injected only into this run.
+
+        A low-space transition requires a newly-created gzip temporary file to
+        contain actual bytes; it cannot trigger on a predetermined call count.
+        """
+        injection = self.root / "python-injection"
+        injection.mkdir(exist_ok=True)
+        trace = self.root / "disk-usage.jsonl"
+        settings = {
+            "destination": str(self.dest),
+            "trace": str(trace),
+            "available": available,
+            "reserve": int(self.env["RESERVE_BYTES"]),
+            "fail_during_gzip": fail_during_gzip,
+            "baseline": {p.name: p.stat().st_size for p in self.dest.iterdir() if p.is_file()},
+        }
+        source = "_settings = " + repr(settings) + "\n" + r'''
+import collections
+import json
+from pathlib import Path
+import shutil
+
+_usage = collections.namedtuple("usage", "total used free")
+
+def _modeled_disk_usage(_path):
+    destination = Path(_settings["destination"])
+    files = {p.name: p.stat().st_size for p in destination.iterdir() if p.is_file()}
+    written = sum(files.values()) - sum(_settings["baseline"].values())
+    new_gzip_bytes = sum(size for name, size in files.items()
+                         if ".db.gz.partial-" in name and name not in _settings["baseline"])
+    free = _settings["available"] - written
+    if _settings["fail_during_gzip"] and new_gzip_bytes > 0:
+        free = _settings["reserve"] + 2 * 1024**2 - 1
+    with open(_settings["trace"], "a") as trace:
+        trace.write(json.dumps({"free": free, "written": written,
+                                "new_gzip_bytes": new_gzip_bytes}) + "\n")
+    total = _settings["available"] + 1024**3
+    return _usage(total, total - free, free)
+
+shutil.disk_usage = _modeled_disk_usage
+'''
+        (injection / "sitecustomize.py").write_text(source, encoding="utf-8")
+        existing = self.env.get("PYTHONPATH")
+        return {"PYTHONPATH": str(injection) + (os.pathsep + existing if existing else "")}, trace
+
     def test_success_compresses_verified_database_and_restricts_permissions(self):
         result = self.run_backup()
         self.assert_success(result)
@@ -276,6 +322,56 @@ class BackupWrapperTests(unittest.TestCase):
             if process.poll() is None:
                 process.kill()
                 process.communicate()
+
+    def test_staged_space_check_allows_compressible_backup_below_theoretical_peak(self):
+        with sqlite3.connect(self.source) as connection:
+            connection.execute("INSERT INTO fixture VALUES (?)", (b"a" * (8 * 1024**2),))
+        available = int(self.env["RESERVE_BYTES"]) + 12 * 1024**2
+        model, trace = self.disk_model_env(available)
+        preflight = self.run_backup(BACKUP_PREFLIGHT_ONLY="1", **model)
+        self.assert_success(preflight)
+        snapshot = json.loads(preflight.stdout)
+        self.assertGreater(available, snapshot["required_before_backup_bytes"])
+        self.assertGreater(available, snapshot["required_before_compression_bytes"])
+        self.assertLess(available, snapshot["theoretical_new_backup_peak_bytes"])
+
+        result = self.run_backup(**model)
+        self.assert_success(result)
+        files = self.completed()
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].name.endswith(".db.gz"))
+        self.assertEqual(self.decoded(files[0]), self.source.read_bytes())
+        samples = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertTrue(any(sample["written"] >= self.source.stat().st_size for sample in samples))
+        self.assertTrue(all(sample["free"] >= int(self.env["RESERVE_BYTES"]) for sample in samples))
+
+    def test_space_exhausted_after_gzip_writes_preserves_verified_and_existing_backups(self):
+        with sqlite3.connect(self.source) as connection:
+            connection.execute("INSERT INTO fixture VALUES (?)", (os.urandom(4 * 1024**2),))
+        old = self.seed_backup(1, b"previous verified backup", compressed=True)
+        old_bytes = old.read_bytes()
+        historical = self.dest / "proxy-manager.20260102T000000Z.db.gz.partial-historic"
+        historical.write_bytes(b"historical evidence")
+        model, trace = self.disk_model_env(
+            int(self.env["RESERVE_BYTES"]) + 64 * 1024**2, fail_during_gzip=True,
+        )
+        result = self.run_backup(**model)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        out = Path(self.calls()[0]["out"])
+        self.assertEqual(out.read_bytes(), self.source.read_bytes())
+        self.assertFalse(Path(str(out) + ".gz").exists())
+        self.assertEqual(old.read_bytes(), old_bytes)
+        self.assertEqual(historical.read_bytes(), b"historical evidence")
+        self.assertEqual(
+            [p.name for p in self.dest.iterdir() if "partial" in p.name],
+            [historical.name],
+        )
+        samples = [json.loads(line) for line in trace.read_text().splitlines()]
+        depleted = [sample for sample in samples if sample["new_gzip_bytes"] > 0]
+        self.assertTrue(depleted, "test must reach an actual gzip write before failing")
+        self.assertTrue(all(sample["free"] < int(self.env["RESERVE_BYTES"]) + 2 * 1024**2
+                            for sample in depleted))
 
 
 if __name__ == "__main__":
