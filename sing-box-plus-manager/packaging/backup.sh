@@ -25,11 +25,16 @@ manager = os.environ.get('MANAGER_BIN', '/usr/local/bin/proxy-manager')
 keep = int(os.environ.get('KEEP', '14'))
 budget = int(os.environ.get('BUDGET', '21474836480'))
 reserve = int(os.environ.get('RESERVE_BYTES', '2147483648'))
+minimum = int(os.environ.get('MIN_KEEP', '1'))
+headroom = int(os.environ.get('BACKUP_HEADROOM_BYTES', '0'))
+prune_before = os.environ.get('PRUNE_BEFORE_BACKUP', '0')
 # 每次最多喂 gzip 1 MiB，2 MiB 覆盖该块最坏输出及压缩器/文件缓冲、尾部。
 # 逐块守住服务余量，不能要求流式压缩一开始就备齐整份不可压缩副本的空间。
 GZIP_WRITE_HEADROOM = 2 * 1024 * 1024
 if keep < 1 or budget < 1 or reserve < 0:
     sys.exit('KEEP/BUDGET 必须为正，RESERVE_BYTES 不得为负')
+if not 1 <= minimum <= keep or headroom < 0 or prune_before not in ('0', '1'):
+    sys.exit('要求 1 <= MIN_KEEP <= KEEP、BACKUP_HEADROOM_BYTES >= 0、PRUNE_BEFORE_BACKUP 为 0/1')
 # 接受历史秒级名称和本版带 PID 的名称；不把旁边的手工备份算作可删对象。
 completed = re.compile(r'proxy-manager\.\d{8}T\d{6}Z(?:-\d+)?\.db(?:\.gz)?\Z')
 pending = set()
@@ -149,7 +154,7 @@ def compress(path):
 def rotate():
     files = backups()
     total = sum(p.stat().st_size for p in files)
-    while len(files) > 1 and (len(files) > keep or total > budget):
+    while len(files) > minimum and (len(files) > keep or total > budget):
         old = files.pop()
         size = old.stat().st_size
         old.unlink()
@@ -157,7 +162,7 @@ def rotate():
         print(f'清掉旧备份：{old}', flush=True)
     sync_dir()
     if total > budget:
-        print(f'最新一份备份 {total} 字节仍超预算 {budget}；保留并提示人工检查',
+        print(f'保留的 {len(files)} 份备份共 {total} 字节仍超预算 {budget}；保留并提示人工检查',
               file=sys.stderr, flush=True)
 
 
@@ -176,9 +181,12 @@ try:
             'source_db': str(source_db), 'destination': str(dest),
             'available_bytes': shutil.disk_usage(volume).free,
             'reserve_bytes': reserve,
-            'required_before_backup_bytes': estimate + reserve,
+            'required_before_backup_bytes': estimate + headroom + reserve,
             'required_before_compression_bytes': GZIP_WRITE_HEADROOM + reserve,
             'theoretical_new_backup_peak_bytes': estimate + gzip_bound(estimate) + reserve,
+            'retention': {'keep': keep, 'minimum': minimum, 'budget_bytes': budget,
+                          'prune_before_backup': prune_before == '1'},
+            'backup_headroom_bytes': headroom,
             'existing_uncompressed': [
                 {'path': str(p), 'compression_required_bytes': GZIP_WRITE_HEADROOM + reserve}
                 for p in backups() if p.suffix == '.db'
@@ -200,10 +208,16 @@ try:
         if old.suffix == '.db':
             compress(old)
 
+    # 显式启用时，先执行同一保留策略，避免「空间不足 → 新备份失败 → 永远不轮换」。
+    # 无论后续备份是否成功，都保留至少 MIN_KEEP 个最近恢复点；不足时不补删。
+    # 默认仍只在新备份成功后轮换。启用前应确认保留数量及异地归档。
+    if prune_before == '1':
+        rotate()
+
     # 先为 VACUUM 输出及增长留足空间；后续 gzip 按块检查，空间不足即删除压缩
     # 临时文件、保留已核验的原始备份。预检不能保证别的服务不继续用盘。
     estimate = source_estimate(source_db)
-    require_space(estimate, '生成新备份')
+    require_space(estimate + headroom, '生成新备份')
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     output = dest / f'proxy-manager.{stamp}-{os.getpid()}.db'
     partial = output.with_suffix('.partial')

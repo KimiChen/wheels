@@ -34,6 +34,24 @@ materials_dir = "/etc/proxy-manager/materials/node-example-01"
     )
 }
 
+#[test]
+fn audit_aliases_require_retired_sources_and_current_targets() {
+    let nodes = nodes_with("first_snapshot = \"baseline\"");
+    let server = |mapping: &str| {
+        format!("{SERVER}\n[audit]\ndir = '/tmp/audit-example'\n[audit.node_aliases]\n{mapping}\n")
+    };
+    let valid = Config::from_str(&server("old = 'node-example-01'"), &nodes).unwrap();
+    assert_eq!(valid.server.audit.unwrap().node_aliases["old"], "node-example-01");
+    for invalid in [
+        "old = 'missing'",
+        "node-example-01 = 'node-example-01'",
+        "old = 'middle'\nmiddle = 'node-example-01'",
+        "'' = 'node-example-01'",
+    ] {
+        assert!(Config::from_str(&server(invalid), &nodes).is_err(), "{invalid}");
+    }
+}
+
 // ---- 仓库里发出去的示例配置本身必须是合法的 ----
 
 #[test]

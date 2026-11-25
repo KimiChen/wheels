@@ -213,6 +213,50 @@ shutil.disk_usage = _modeled_disk_usage
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.completed(), [])
 
+    def test_opt_in_rotation_releases_space_before_new_backup(self):
+        self.source.write_bytes(b'x' * (4 * 1024**2))
+        Path(str(self.source) + '-wal').write_bytes(b'w' * 1024**2)
+        olds = [self.seed_backup(day, os.urandom(2 * 1024**2), compressed=True)
+                for day in (1, 2, 3)]
+        model, _ = self.disk_model_env(int(self.env['RESERVE_BYTES']) + 5 * 1024**2)
+        blocked = self.run_backup(KEEP='2', MIN_KEEP='2', **model)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(all(p.exists() for p in olds))
+        result = self.run_backup(PRUNE_BEFORE_BACKUP='1', KEEP='2', MIN_KEEP='2', **model)
+        self.assert_success(result)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.completed()), 2)
+        self.assertFalse(olds[0].exists())
+        self.assertEqual(self.decoded(self.completed()[-1]), self.source.read_bytes())
+
+    def test_early_rotation_failure_preserves_minimum_recovery_points(self):
+        olds = [self.seed_backup(day, b'verified-' + bytes([day]), compressed=True)
+                for day in (1, 2, 3, 4)]
+        result = self.run_backup(PRUNE_BEFORE_BACKUP='1', KEEP='3', MIN_KEEP='3',
+                                 BUDGET='1', FAKE_MODE='fail')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertFalse(olds[0].exists())
+        self.assertTrue(all(p.exists() for p in olds[1:]))
+        self.assertEqual(len(self.completed()), 3)
+
+    def test_headroom_gate_preserves_existing_backups(self):
+        old = self.seed_backup(1, b'preserve', compressed=True)
+        result = self.run_backup(BACKUP_HEADROOM_BYTES=str(2**62))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(old.exists())
+
+    def test_invalid_retention_floor_fails_without_touching_files(self):
+        old = self.seed_backup(1, b'preserve', compressed=True)
+        for settings in ({'MIN_KEEP': '0'}, {'MIN_KEEP': '4', 'KEEP': '3'},
+                         {'BACKUP_HEADROOM_BYTES': '-1'}, {'PRUNE_BEFORE_BACKUP': 'yes'}):
+            result = self.run_backup(**settings)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(old.exists())
+            self.assertEqual(self.calls(), [])
+
     def test_rotation_counts_plain_and_compressed_backups_and_keeps_unrelated_files(self):
         self.seed_backup(1, b"old plain")
         self.seed_backup(2, b"newer compressed", compressed=True)

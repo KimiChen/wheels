@@ -1021,7 +1021,7 @@ async fn audit_access(
     // 空串按「不筛」处理：下拉框的「全部节点」那一项 value 就是空串，
     // 表单会把它原样发上来。
     let node = query.node.as_deref().filter(|name| !name.is_empty());
-    let answer = crate::audit::query::access(
+    let answer = crate::audit::query::access_with_aliases(
         &state.store,
         &config.dir,
         data_subject,
@@ -1029,6 +1029,7 @@ async fn audit_access(
         now_ms,
         node,
         state.display_offset,
+        &config.node_aliases,
     )
     .await
     .map_err(|error| {

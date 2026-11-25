@@ -280,6 +280,7 @@ impl Api {
         let audit = with_audit.then(|| proxy_manager::config::AuditConfig {
             dir: audit_dir.clone(),
             interval_secs: 600,
+            node_aliases: Default::default(),
         });
         let credentials_path = subscription.as_ref().map(|c| c.credentials_path.clone());
         // 固定测试密钥。真部署里它来自配置目录下的 0600 文件。

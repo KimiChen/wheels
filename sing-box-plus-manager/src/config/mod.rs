@@ -76,6 +76,22 @@ impl Config {
                 ));
             }
         }
+        if let Some(audit) = &self.server.audit {
+            for (old, current) in &audit.node_aliases {
+                validate_token("audit.node_aliases source", old)?;
+                validate_token("audit.node_aliases target", current)?;
+                if old == current
+                    || seen.contains(old.as_str())
+                    || !seen.contains(current.as_str())
+                    || audit.node_aliases.contains_key(current)
+                {
+                    return Err(Error::invalid_config(
+                        "audit.node_aliases",
+                        "alias source must be retired and target must be an active configured node; chains are forbidden",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
