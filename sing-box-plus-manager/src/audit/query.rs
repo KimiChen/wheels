@@ -309,6 +309,22 @@ pub async fn access(
     node: Option<&str>,
     offset: time::UtcOffset,
 ) -> Result<Answer> {
+    access_with_aliases(store, root, subject, range, now_ms, node, offset, &BTreeMap::new()).await
+}
+
+/// Project explicit retired names before applying the unchanged runtime and
+/// ownership checks. Never rewrite the source audit evidence on disk.
+#[allow(clippy::too_many_arguments)]
+pub async fn access_with_aliases(
+    store: &Store,
+    root: &Path,
+    subject: i64,
+    range: Range,
+    now_ms: i64,
+    node: Option<&str>,
+    offset: time::UtcOffset,
+    aliases: &BTreeMap<String, String>,
+) -> Result<Answer> {
     let identities = candidate_identities(store, subject).await?;
     // 前缀是 `access-<b64url>.jsonl`，匹配方式是 `starts_with`——于是它同时命中
     // 活动文件与它的全部归档（`…​.jsonl.<定宽时间戳>`）。
@@ -335,6 +351,17 @@ pub async fn access(
 
     if scanned.readable_nodes == 0 {
         return Ok(empty(range, "unavailable", offset));
+    }
+
+    for record in &mut scanned.records {
+        if let Some(current) = aliases.get(&record.node) {
+            record.node.clone_from(current);
+        }
+    }
+    for gap in &mut scanned.gaps {
+        if let Some(current) = aliases.get(&gap.node_id) {
+            gap.node_id.clone_from(current);
+        }
     }
 
     // **裁剪在聚合之前**（C35）。

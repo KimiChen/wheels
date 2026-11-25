@@ -71,7 +71,11 @@ async fn main() -> anyhow::Result<()> {
         std::sync::Arc::new(Vec::new()),
         None,
         None,
-        Some(proxy_manager::config::AuditConfig { dir: audit_dir, interval_secs: 600 }),
+        Some(proxy_manager::config::AuditConfig {
+            dir: audit_dir,
+            interval_secs: 600,
+            node_aliases: Default::default(),
+        }),
         None,
         time::macros::offset!(+8),
         listener,

@@ -65,6 +65,10 @@ pub struct AuditConfig {
     /// 而活动文件是按偏移增量读的，所以延迟由这个值决定，不由轮转决定。
     #[serde(default = "default_audit_interval_secs")]
     pub interval_secs: u32,
+    /// Explicit names from completed ledger migrations. Applied only to the
+    /// in-memory audit projection; original JSONL files remain unchanged.
+    #[serde(default)]
+    pub node_aliases: std::collections::BTreeMap<String, String>,
 }
 
 fn default_audit_interval_secs() -> u32 {

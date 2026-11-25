@@ -19,6 +19,43 @@ const NODE: &str = "node-example-01";
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 const GEN: &str = "00000000000000000001";
 
+#[tokio::test]
+async fn explicit_rename_preserves_history_without_rewriting_or_bypassing_ownership() {
+    use proxy_manager::audit::query::{access_with_aliases, Range};
+    let api = Api::new().await;
+    let alice = api.user("alias-alice", Role::User, "local").await;
+    let bob = api.user("alias-bob", Role::User, "local").await;
+    wire_identity(&api, alice.user_id, "ss-entry", "id-01").await;
+    let ts = now_ms() - 60_000;
+    let raw = line_on("retired-example", "id-01", "ss-entry", "history.example.com", 1, ts, 10, 20);
+    let unknown =
+        line_on("unrelated-example", "id-01", "ss-entry", "unrelated.example.com", 2, ts, 10, 20);
+    let invalid_runtime = raw.replace(RUN, "ffffffffffffffffffffffffffffffff");
+    api.seed_audit(NODE, "id-01", &[raw.clone(), unknown, invalid_runtime]);
+    let path = api.audit_dir.join(NODE).join(proxy_manager_wire::audit::active_file_name("id-01"));
+    let before = std::fs::read(&path).unwrap();
+    let aliases = [("retired-example".to_owned(), NODE.to_owned())].into_iter().collect();
+    let read = |user| {
+        access_with_aliases(
+            &api.store,
+            &api.audit_dir,
+            user,
+            Range::Week,
+            ts + 1000,
+            Some(NODE),
+            time::UtcOffset::UTC,
+            &aliases,
+        )
+    };
+    let answer = read(alice.user_id).await.unwrap();
+    assert_eq!(answer.nodes, vec![NODE]);
+    assert_eq!(answer.rows.len(), 1);
+    assert_eq!(answer.rows[0].count, 1);
+    assert_eq!(answer.rows[0].host, "history.example.com");
+    assert!(read(bob.user_id).await.unwrap().rows.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
 /// 指定节点的一行。`line` 是它在默认节点上的特例。
 #[allow(clippy::too_many_arguments)]
 fn line_on(
