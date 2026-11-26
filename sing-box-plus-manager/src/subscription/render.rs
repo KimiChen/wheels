@@ -1,6 +1,6 @@
 //! 将本地内嵌模板与当前账号的入口、凭据及代理组组合成 Clash / Mihomo YAML。
 //!
-//! 基础设置和完整规则快照随二进制发布，客户端不下载规则或地理数据文件。
+//! 基础设置与规则快照随二进制发布；地理数据库由客户端按配置更新。
 //! 节点、凭据、代理组和个人自定义规则仍由主控的当前配置与账号权限生成。
 
 use crate::config::{Credentials, Transport};
@@ -77,6 +77,13 @@ pub fn clash_yaml(
              # 受管节点不受影响。请到控制台改掉冲突的那一条，再重新拉一次订阅。\n"
         ));
     }
+    // JSON 字符串也是合法 YAML 标量，保留引号、反斜线与控制字符。
+    out.push_str("secret: ");
+    out.push_str(
+        &serde_json::to_string(&config.client_controller_secret)
+            .expect("string serialization cannot fail"),
+    );
+    out.push('\n');
     out.push_str(HEAD);
 
     out.push_str("\nproxies:\n");

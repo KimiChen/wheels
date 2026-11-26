@@ -5,7 +5,6 @@ bind-address: 127.0.0.1
 mode: rule
 log-level: info
 external-controller: 127.0.0.1:9090
-secret: ''
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
@@ -66,4 +65,12 @@ dns:
     - https://223.5.5.5/dns-query
     - https://1.1.1.1/dns-query
   fake-ip-filter-mode: rule
-geo-auto-update: false
+
+# 地理数据库按客户端设置定期更新；业务规则集合仍内嵌。
+geo-auto-update: true
+geo-update-interval: 24
+geodata-mode: true
+geox-url:
+  geoip: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+  geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+  mmdb: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb"

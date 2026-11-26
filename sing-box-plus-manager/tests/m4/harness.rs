@@ -216,6 +216,7 @@ impl Api {
             std::fs::set_permissions(&creds, std::os::unix::fs::PermissionsExt::from_mode(0o600))
                 .unwrap();
             proxy_manager::config::SubscriptionConfig {
+                client_controller_secret: String::new(),
                 public_base_url: "https://pm.example.com".into(),
                 credentials_path: creds,
                 // 两种到达方式，共用同一批端口与凭据——与生产同形。
