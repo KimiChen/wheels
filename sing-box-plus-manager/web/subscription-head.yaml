@@ -42,29 +42,29 @@ dns:
   listen: 0.0.0.0:53
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  # 域名列表兼容 OpenClash 合并的黑名单模式，规则集仍使用内嵌数据。
+  fake-ip-filter-mode: blacklist
   fake-ip-filter:
-    - RULE-SET,geo-cn,real-ip
-    - DOMAIN-WILDCARD,*.lan,real-ip
-    - DOMAIN-WILDCARD,*.local,real-ip
-    - DOMAIN,localhost.direct,real-ip
-    - DOMAIN-WILDCARD,*.localhost.direct,real-ip
-    - DOMAIN-WILDCARD,*.pick.art,real-ip
-    - DOMAIN-WILDCARD,*.paoyou.com,real-ip
-    - DOMAIN-WILDCARD,*.paoyou.work,real-ip
-    - DOMAIN-WILDCARD,*.kimi.pub,real-ip
-    - DOMAIN-WILDCARD,*.bbb.cm,real-ip
-    - DOMAIN-WILDCARD,*.ipssl.cc,real-ip
-    - DOMAIN,dns.msftncsi.com,real-ip
-    - DOMAIN,www.msftncsi.com,real-ip
-    - DOMAIN,www.msftconnecttest.com,real-ip
-    - MATCH,fake-ip
+    - rule-set:geo-cn
+    - '*.lan'
+    - '*.local'
+    - localhost.direct
+    - '*.localhost.direct'
+    - '*.pick.art'
+    - '*.paoyou.com'
+    - '*.paoyou.work'
+    - '*.kimi.pub'
+    - '*.bbb.cm'
+    - '*.ipssl.cc'
+    - dns.msftncsi.com
+    - www.msftncsi.com
+    - www.msftconnecttest.com
   nameserver:
     - https://223.5.5.5/dns-query
     - https://1.1.1.1/dns-query
   proxy-server-nameserver:
     - https://223.5.5.5/dns-query
     - https://1.1.1.1/dns-query
-  fake-ip-filter-mode: rule
 
 # 地理数据库按客户端设置定期更新；业务规则集合仍内嵌。
 geo-auto-update: true
