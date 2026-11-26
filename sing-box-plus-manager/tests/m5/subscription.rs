@@ -1744,20 +1744,19 @@ async fn 订阅用量查询失败不返回伪造零用量头() {
     assert!(!body.contains("proxies:"), "统计失败时不发一份带虚假用量的成功订阅");
 }
 
-/// 配置必须自包含：没有远程代理源，也不能隐式下载地理数据库。
+/// 业务规则内嵌、节点动态生成，地理数据库更新由客户端配置控制。
 #[test]
-fn 内嵌模板不依赖远程文件或预置代理节点() {
+fn 内嵌业务规则不依赖远程规则源或预置代理节点() {
     let head = include_str!("../../web/subscription-head.yaml");
     let rules = include_str!("../../web/subscription-rules.yaml");
     for forbidden in [
         "proxy-providers:",
-        "geox-url:",
         "type: http",
         "type: file",
         "GEOSITE,",
         "GEOIP,",
         "IP-ASN,",
-        "geosite:",
+        "geosite:cn",
     ] {
         assert!(
             !head.contains(forbidden) && !rules.contains(forbidden),
@@ -1765,7 +1764,11 @@ fn 内嵌模板不依赖远程文件或预置代理节点() {
         );
     }
     assert!(!head.lines().any(|line| line == "proxies:" || line == "proxy-groups:"));
-    assert!(head.contains("geo-auto-update: false"));
+    assert!(head.contains("geo-auto-update: true"));
+    assert!(head.contains("geo-update-interval: 24"));
+    assert!(head.contains("geodata-mode: true"));
+    assert!(head.contains("geox-url:"));
+    assert!(!head.lines().any(|line| line.starts_with("secret:")));
     assert!(head.contains("RULE-SET,geo-cn,real-ip"));
     assert_eq!(rules.matches("type: inline").count(), 9);
     assert!(rules.contains("RULE-SET,geoip-cn,DIRECT"));
@@ -1790,4 +1793,31 @@ fn 分类规则保持专用服务优先且自定义规则仍在最前() {
     ];
     let positions: Vec<_> = order.iter().map(|rule| yaml.find(rule).expect(rule)).collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// 密钥由私有部署配置注入，缺省保持兼容；特殊字符不能改变 YAML 结构。
+#[test]
+fn 客户端控制器密钥从配置注入且安全转义() {
+    let mut config = fixture_config();
+    assert!(config.client_controller_secret.is_empty());
+    config.client_controller_secret = "fixture-secret-\"quoted\"\\slash\nnext-line".into();
+    let credentials = proxy_manager::config::Credentials {
+        method: "2022-blake3-aes-128-gcm".into(),
+        ipsk: "aXBzaw==".into(),
+        upsk: [("slot-01".to_string(), "dXBzaw==".to_string())].into_iter().collect(),
+        uuid: Default::default(),
+    };
+    let yaml = proxy_manager::subscription::render::clash_yaml(
+        &config,
+        ss_source(&config),
+        &credentials,
+        "slot-01",
+        "Lan-alice",
+        &std::collections::BTreeSet::from(["n"]),
+        CustomNodes::NONE,
+    );
+    let values: Vec<_> = yaml.lines().filter_map(|line| line.strip_prefix("secret: ")).collect();
+    assert_eq!(values.len(), 1);
+    assert_eq!(serde_json::from_str::<String>(values[0]).unwrap(), config.client_controller_secret);
+    assert!(!include_str!("../../web/subscription-head.yaml").contains("fixture-secret"));
 }

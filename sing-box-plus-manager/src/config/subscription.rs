@@ -29,6 +29,11 @@ pub struct SubscriptionConfig {
     /// 凭据文件。0600，属主是主控服务账号。
     pub credentials_path: PathBuf,
 
+    /// 客户端外部控制器的 API 密钥；仅由部署私有配置提供，不嵌入模板。
+    /// 未配置时保持原有的空密钥行为。
+    #[serde(default)]
+    pub client_controller_secret: String,
+
     /// 入口的**来源**：同一批端口有几种到达方式。
     ///
     /// 这批入口是入口机上的 NAT 转发（`fib daddr type local`），
