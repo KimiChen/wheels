@@ -1,20 +1,17 @@
-# Clash Verge (Mihomo) 个性化订阅模板；凭据仅在服务端响应阶段注入。
-
+# Clash / Mihomo 基础设置；节点和凭据由主控按账号生成。
 mixed-port: 7890
 allow-lan: false
 bind-address: 127.0.0.1
 mode: rule
 log-level: info
 external-controller: 127.0.0.1:9090
-secret: ""
+secret: ''
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: strict
-
 profile:
   store-selected: true
   store-fake-ip: true
-
 sniffer:
   enable: true
   sniff:
@@ -27,27 +24,12 @@ sniffer:
       ports:
         - 443
         - 8443
+      override-destination: true
     QUIC:
       ports:
         - 443
         - 8443
-
-# GeoIP/GeoSite 数据源 (GitHub)
-# GeoIP MetaCubeX(202 KiB) 是 lite 版，只保留少量常用分类，比如 CN、JP、GOOGLE、CLOUDFLARE、NETFLIX、TELEGRAM 等.
-# GeoIP Loyalsoldier(19.7 MiB) 是完整国家/地区库，包含 US、HK、TW、DE、FR 等大量国家码，但是体积大了接近 100 倍。
-# GeoSite MetaCubeX(4.01 MiB) CATEGORY-ADS-ALL 只有约 900 条。
-# GeoSite Loyalsoldier(9.93 MiB) 的 CATEGORY-ADS-ALL 巨大，约 16.6 万条。
-
-geo-auto-update: true
-geo-update-interval: 24
-geodata-mode: true
-geox-url:
-  geoip: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip-lite.dat"
-  geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
-  mmdb: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country-lite.mmdb"
-  # geoip: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
-  # geosite: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
-
+      override-destination: true
 tun:
   enable: true
   stack: system
@@ -56,28 +38,32 @@ tun:
   dns-hijack:
     - any:53
     - tcp://any:53
-
-# DNS
 dns:
   enable: true
   listen: 0.0.0.0:53
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter:
-    - "geosite:cn"
-    - "*.lan"
-    - "*.local"
-    - "*.paoyou.*"
-    - "*.kimi.pub"
-    - "dns.msftncsi.com"
-    - "www.msftncsi.com"
-    - "www.msftconnecttest.com"
+    - RULE-SET,geo-cn,real-ip
+    - DOMAIN-WILDCARD,*.lan,real-ip
+    - DOMAIN-WILDCARD,*.local,real-ip
+    - DOMAIN,localhost.direct,real-ip
+    - DOMAIN-WILDCARD,*.localhost.direct,real-ip
+    - DOMAIN-WILDCARD,*.pick.art,real-ip
+    - DOMAIN-WILDCARD,*.paoyou.com,real-ip
+    - DOMAIN-WILDCARD,*.paoyou.work,real-ip
+    - DOMAIN-WILDCARD,*.kimi.pub,real-ip
+    - DOMAIN-WILDCARD,*.bbb.cm,real-ip
+    - DOMAIN-WILDCARD,*.ipssl.cc,real-ip
+    - DOMAIN,dns.msftncsi.com,real-ip
+    - DOMAIN,www.msftncsi.com,real-ip
+    - DOMAIN,www.msftconnecttest.com,real-ip
+    - MATCH,fake-ip
   nameserver:
-    # SVCB (64) / HTTPS (65) 可能携带 HTTP/3 提示；不向客户端返回这两类记录。
-    - "https://223.5.5.5/dns-query#disable-qtype-64=true&disable-qtype-65=true"
-    - "https://1.1.1.1/dns-query#disable-qtype-64=true&disable-qtype-65=true"
+    - https://223.5.5.5/dns-query
+    - https://1.1.1.1/dns-query
   proxy-server-nameserver:
-    - "https://223.5.5.5/dns-query#disable-qtype-64=true&disable-qtype-65=true"
-    - "https://1.1.1.1/dns-query#disable-qtype-64=true&disable-qtype-65=true"
-
-# 固定代理
+    - https://223.5.5.5/dns-query
+    - https://1.1.1.1/dns-query
+  fake-ip-filter-mode: rule
+geo-auto-update: false
