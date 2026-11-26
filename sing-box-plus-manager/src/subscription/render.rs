@@ -1,24 +1,12 @@
-//! 把一个人的身份 + 入口清单渲染成客户端能吃的订阅（README §4.7）。
+//! 将本地内嵌模板与当前账号的入口、凭据及代理组组合成 Clash / Mihomo YAML。
 //!
-//! 出的是 **Clash / mihomo YAML**，而且**模板直接取自旧站**
-//! （`operations` 仓 `docs/paoyouProxy/proxy.paoyou.work/resources/subscription/base.yaml`）。
-//!
-//! 为什么搬旧的而不是自己写一份最小配置：那 290 行规则是**积累出来的**——
-//! 海外 AI 的域名清单、国内直连的判据、TUN 与 DNS 的那一套参数，
-//! 每一条背后都是一次「为什么这个网站走错了路」。重写一份「先能用」的，
-//! 等于把这些全扔掉，然后在接下来几个月里一条一条重新踩回来。
-//!
-//! 搬过来的是 **head**（mixed-port / TUN / DNS / sniffer / geodata）与
-//! **rules**（三个组的分流规则），逐字节不动。
-//! **换掉的只有 `proxies:` 与 `proxy-groups:`**：前者按这个人的凭据与入口生成，
-//! 后者按配置里的组定义生成——旧模板里那 8 个节点名指向的是旧 SS 那套端口
-//! （64902-64905、19999、64911-64913），与新拓扑对不上，照抄会得到一份
-//! 引用了不存在节点的配置，而 Clash 对此的报错是「订阅格式错误」。
+//! 基础设置和完整规则快照随二进制发布，客户端不下载规则或地理数据文件。
+//! 节点、凭据、代理组和个人自定义规则仍由主控的当前配置与账号权限生成。
 
 use crate::config::{Credentials, Transport};
 use crate::subscription::custom::CustomNodes;
 
-/// 旧站模板的两半，构建时嵌入。**逐字节不动。**
+/// 本地模板在构建时嵌入，规则集合只使用 inline payload。
 const HEAD: &str = include_str!("../../web/subscription-head.yaml");
 const RULES: &str = include_str!("../../web/subscription-rules.yaml");
 

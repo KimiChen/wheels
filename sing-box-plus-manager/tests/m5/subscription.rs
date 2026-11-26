@@ -94,9 +94,9 @@ async fn 用token取得到自己的节点() {
     assert!(body.contains("rules:"), "实际：{body}");
     assert_eq!(body.matches("type: ss").count(), 2, "两条入口两个节点：{body}");
     assert!(body.contains("2022-blake3-aes-128-gcm"));
-    // 组与规则来自**旧站模板**，逐字节搬过来的。
-    assert!(body.contains(r#"name: "手动选择""#), "代理组应当来自旧模板：{body}");
-    assert!(body.contains("海外AI"), "旧站那 290 行规则要在：{body}");
+    // 内嵌规则与主控当前节点、代理组组合，节点凭据由账号决定。
+    assert!(body.contains(r#"name: "手动选择""#), "代理组应当来自主控配置：{body}");
+    assert!(body.contains("RULE-SET,claude,Claude"), "内嵌分类规则要在：{body}");
     assert!(body.contains("tun:") && body.contains("dns:"), "head 也要搬过来：{body}");
     // **密码必须加引号**：base64 含 + / =，而 = 开头在 YAML 里有特殊含义。
     assert!(body.contains(r#"password: ""#), "密码没加引号：{body}");
@@ -1519,7 +1519,7 @@ async fn 自定义规则排在内建规则之前() {
     let yaml = render_rules(&rules);
 
     let mine = yaml.find("DOMAIN-SUFFIX,anthropic.com,Rules-alice").expect("自定义规则该在");
-    let builtin = yaml.find("DOMAIN-SUFFIX,anthropic.com,海外AI").expect("内建那条也该在");
+    let builtin = yaml.find("RULE-SET,claude,Claude").expect("内建分类规则也该在");
     assert!(mine < builtin, "自定义规则必须排在内建之前，否则永远不生效");
 
     // 而且要在 `rules:` 之后——插错位置会让它落进 proxy-groups 段里。
@@ -1742,4 +1742,52 @@ async fn 订阅用量查询失败不返回伪造零用量头() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(!headers.contains_key("subscription-userinfo"));
     assert!(!body.contains("proxies:"), "统计失败时不发一份带虚假用量的成功订阅");
+}
+
+/// 配置必须自包含：没有远程代理源，也不能隐式下载地理数据库。
+#[test]
+fn 内嵌模板不依赖远程文件或预置代理节点() {
+    let head = include_str!("../../web/subscription-head.yaml");
+    let rules = include_str!("../../web/subscription-rules.yaml");
+    for forbidden in [
+        "proxy-providers:",
+        "geox-url:",
+        "type: http",
+        "type: file",
+        "GEOSITE,",
+        "GEOIP,",
+        "IP-ASN,",
+        "geosite:",
+    ] {
+        assert!(
+            !head.contains(forbidden) && !rules.contains(forbidden),
+            "发现外部依赖：{forbidden}"
+        );
+    }
+    assert!(!head.lines().any(|line| line == "proxies:" || line == "proxy-groups:"));
+    assert!(head.contains("geo-auto-update: false"));
+    assert!(head.contains("RULE-SET,geo-cn,real-ip"));
+    assert_eq!(rules.matches("type: inline").count(), 9);
+    assert!(rules.contains("RULE-SET,geoip-cn,DIRECT"));
+    assert!(rules.contains("MATCH,手动选择"));
+}
+
+/// 分类优先级决定同一域名同时出现在多个集合时使用哪个代理组。
+#[test]
+fn 分类规则保持专用服务优先且自定义规则仍在最前() {
+    let yaml = render_rules(&[normalize(RuleKind::DomainSuffix, "anthropic.com").unwrap()]);
+    let order = [
+        "DOMAIN-SUFFIX,anthropic.com,Rules-alice",
+        "RULE-SET,claude,Claude",
+        "RULE-SET,chatgpt,ChatGPT",
+        "RULE-SET,google,Google",
+        "RULE-SET,tiktok,Tiktok",
+        "RULE-SET,ai,AI",
+        "RULE-SET,special,Special",
+        "RULE-SET,geo-private,DIRECT",
+        "RULE-SET,geo-cn,DIRECT",
+        "MATCH,手动选择",
+    ];
+    let positions: Vec<_> = order.iter().map(|rule| yaml.find(rule).expect(rule)).collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
 }
