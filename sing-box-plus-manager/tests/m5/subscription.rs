@@ -1769,7 +1769,7 @@ fn 内嵌业务规则不依赖远程规则源或预置代理节点() {
     assert!(head.contains("geodata-mode: true"));
     assert!(head.contains("geox-url:"));
     assert!(!head.lines().any(|line| line.starts_with("secret:")));
-    assert!(head.contains("RULE-SET,geo-cn,real-ip"));
+    assert!(head.contains("rule-set:geo-cn"));
     assert_eq!(rules.matches("type: inline").count(), 9);
     assert!(rules.contains("RULE-SET,geoip-cn,DIRECT"));
     assert!(rules.contains("MATCH,手动选择"));
@@ -1820,4 +1820,30 @@ fn 客户端控制器密钥从配置注入且安全转义() {
     assert_eq!(values.len(), 1);
     assert_eq!(serde_json::from_str::<String>(values[0]).unwrap(), config.client_controller_secret);
     assert!(!include_str!("../../web/subscription-head.yaml").contains("fixture-secret"));
+}
+
+/// OpenClash 可覆盖过滤模式，域名列表不能混入会被误判为域名的规则三元组。
+#[test]
+fn dns过滤列表兼容openclash黑名单合并() {
+    let head = include_str!("../../web/subscription-head.yaml");
+    assert!(head.contains("fake-ip-filter-mode: blacklist"));
+    let filters =
+        head.split_once("  fake-ip-filter:\n").unwrap().1.split_once("  nameserver:\n").unwrap().0;
+    let entries: Vec<_> = filters
+        .lines()
+        .map(|line| line.trim().strip_prefix("- ").unwrap().trim_matches('\''))
+        .collect();
+    assert!(entries.contains(&"rule-set:geo-cn"));
+    assert!(entries.contains(&"*.lan"));
+    assert!(entries.contains(&"*.local"));
+    for entry in entries {
+        assert!(!entry.contains(','), "域名过滤项不能使用规则三元组: {entry}");
+        if entry.starts_with("rule-set:") {
+            continue;
+        }
+        for label in entry.split('.') {
+            assert!(!label.is_empty(), "域名包含空标签: {entry}");
+            assert!(!label.contains('*') || label == "*", "通配符必须占据完整标签: {entry}");
+        }
+    }
 }
