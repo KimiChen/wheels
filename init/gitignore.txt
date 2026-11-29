@@ -1,0 +1,70 @@
+# Everything private or local that is not in git lives in local/ (see local/README.md): signing
+# material, API keys, prep notes, released packages, Claude's project memory.
+/local/
+
+# Local agent instructions, kept out of the repository.
+AGENTS.md
+CLAUDE.md
+
+# Signing material and keys must never be committed, wherever they end up. Adjust to the project.
+material/
+*.p12
+*.cer
+*.p7b
+*.csr
+*.pem
+*.key
+
+# System files
+.DS_Store
+._*
+.AppleDouble/
+Thumbs.db
+desktop.ini
+
+# Editors, IDEs and coding agents
+.idea/
+.vscode/
+.zed/
+.fleet/
+.codex/
+.claude/
+.cursor/
+.windsurf/
+.aider*
+*.swp
+*.swo
+*~
+
+# Temporary files and logs
+*.log
+*.tmp
+tmp/
+temp/
+
+# Environment and secret configuration (the example file stays in git)
+.env
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+dist/
+coverage/
+.pnpm-store/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Java / Gradle
+.gradle/
+build/
+out/
+*.class
+
+# Merge leftovers
+*.bak
+*.orig
+*.rej
