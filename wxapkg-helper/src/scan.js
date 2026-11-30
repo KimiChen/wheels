@@ -24,7 +24,8 @@ export async function scanWxapkg(options = {}) {
   const filters = normalizeScanFilters(options);
   const packages = [];
   const rootErrors = [];
-  const state = { visitedDirs: 0 };
+  const scanErrors = [];
+  const state = { visitedDirs: 0, packagePaths: new Set(), scanErrors };
 
   for (const root of roots) {
     try {
@@ -32,16 +33,16 @@ export async function scanWxapkg(options = {}) {
 
       if (stats.isFile()) {
         if (isWxapkgFile(root)) {
-          packages.push(await packageFromFile(root));
+          await addPackage(root, packages, state);
         }
         continue;
       }
 
       if (stats.isDirectory()) {
-        await walkDir(root, 0, maxDepth, packages, state);
+        await walkDir(root, 0, maxDepth, packages, state, root);
       }
     } catch (error) {
-      rootErrors.push({ root, message: error.message });
+      rootErrors.push({ root, code: error.code, message: error.message });
     }
   }
 
@@ -52,6 +53,7 @@ export async function scanWxapkg(options = {}) {
   return {
     roots,
     rootErrors,
+    scanErrors,
     visitedDirs: state.visitedDirs,
     packages,
     candidates,
@@ -105,7 +107,7 @@ export async function inspectWxapkgTarget(target) {
   return buildCandidate(fullPath, packages);
 }
 
-async function walkDir(dir, depth, maxDepth, packages, state) {
+async function walkDir(dir, depth, maxDepth, packages, state, root) {
   if (depth > maxDepth) {
     return;
   }
@@ -115,7 +117,8 @@ async function walkDir(dir, depth, maxDepth, packages, state) {
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    state.scanErrors.push({ root, path: dir, code: error.code, message: error.message });
     return;
   }
 
@@ -124,16 +127,19 @@ async function walkDir(dir, depth, maxDepth, packages, state) {
 
     if (entry.isDirectory()) {
       if (!shouldSkipDir(entry.name)) {
-        await walkDir(fullPath, depth + 1, maxDepth, packages, state);
+        await walkDir(fullPath, depth + 1, maxDepth, packages, state, root);
       }
       continue;
     }
 
     if (entry.isFile() && isWxapkgFile(entry.name)) {
       try {
-        packages.push(await packageFromFile(fullPath));
-      } catch {
-        // The file may disappear while WeChat is updating its cache.
+        await addPackage(fullPath, packages, state);
+      } catch (error) {
+        // A package may disappear while WeChat is updating its cache.
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+          state.scanErrors.push({ root, path: fullPath, code: error.code, message: error.message });
+        }
       }
     }
   }
@@ -141,6 +147,17 @@ async function walkDir(dir, depth, maxDepth, packages, state) {
 
 function shouldSkipDir(dirName) {
   return IGNORED_DIRS.has(dirName);
+}
+
+async function addPackage(filePath, packages, state) {
+  const fullPath = normalizePath(filePath);
+  const key = process.platform === 'win32' ? fullPath.toLowerCase() : fullPath;
+  if (state.packagePaths.has(key)) {
+    return;
+  }
+
+  packages.push(await packageFromFile(fullPath));
+  state.packagePaths.add(key);
 }
 
 async function packageFromFile(filePath) {

@@ -40,6 +40,8 @@ npm run scan
 node ./bin/wxapkg-helper.js scan --root "/path/to/wechat/cache"
 ```
 
+`--root` 可以重复传入；指定后只扫描这些目录。每个根目录分别应用 `--max-depth`，重叠目录中同一个规范化包路径只计数一次。
+
 按游戏标识 ID（appid）或修改时间过滤，并可选控制展示数量：
 
 ```bash
@@ -61,6 +63,13 @@ JSON 的每个候选目录会包含 `identity` 字段，常用字段包括：
 - `name` / `nameSource`：从候选目录、有限层级的祖先目录，以及识别到的 appid 目录浅层 metadata 中提取疑似名称；不会直接把 `app_data`、`radium` 等通用缓存路径段当作名称。
 - `displayName`：识别到的游戏名称；找不到名称时为 `null`。
 - `pathHint`、`latestMtimeMs`、`latestPackage`：辅助判断目标是否匹配的路径和修改时间线索。
+
+JSON 还包含扫描错误信息：
+
+- `rootErrors`：无法访问的扫描根目录，保留 `root`、`message` 字段，并提供错误码 `code`。
+- `scanErrors`：目录读取失败或包文件信息读取失败，每条包含所属根目录 `root`、出错路径 `path`、错误码 `code` 和说明 `message`；扫描期间包被移除等临时变化不会记为包读取错误。
+
+遇到权限不足时，命令行会提示检查目录读取权限。存在扫描错误时，已经找到的包仍会显示，但结果可能不完整。
 
 ## 直接反解指定路径
 
@@ -136,18 +145,24 @@ Windows 常见方向包括：
 - `%APPDATA%/Tencent/xwechat`
 - `%APPDATA%/Tencent/WeChat`
 - `%LOCALAPPDATA%/Tencent/WeChat`
-- `%USERPROFILE%/Documents/WeChat Files/Applet`
 - `%USERPROFILE%/Documents/WeChat Files`
+
+`WeChat Files` 的扫描包含其 `Applet` 子目录；`xwechat` 的扫描包含 `radium/Applet` 和 `radium/users`。
 
 macOS 常见方向包括：
 
 - `~/Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat`
 - `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users`
+- `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/Applet`
+- `~/Library/Containers/com.tencent.xinWeChat/Data/.wxapplet/packages`
+- `~/Library/Group Containers/5A4RE8SF68.com.tencent.xinWeChat/Library/Caches/xinWeChat`
 - `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files`
 - `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/WeChat Files`
 - `~/Library/Containers/com.tencent.WeChat/Data/Library/Application Support`
 - `~/Library/Application Support/com.tencent.xinWeChat`
 - `~/Library/Application Support/WeChat`
+
+`radium/users` 覆盖用户目录下的 `applet/packages` 和 `playable` 缓存。其他版本的 `radium/Applet`、`.wxapplet/packages` 和 Group Containers 缓存位置分别参考 [wedecode 的路径问题记录](https://github.com/biggerstar/wedecode/issues/61)及 [mac_wxapkg_decrypt 的版本说明](https://github.com/TinyNiko/mac_wxapkg_decrypt)。
 
 Linux 常见方向包括：
 

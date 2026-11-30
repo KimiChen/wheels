@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 补齐 macOS 的 `radium/Applet`、`.wxapplet/packages` 和 Group Containers 微信缓存目录，保留 `radium/users` 的小程序及小游戏缓存扫描。
+- 移除 Windows 重叠的默认扫描根目录，并对同一个规范化包路径去重，避免包数量和大小被重复统计。
+- 显示目录读取及包文件信息读取错误，权限不足时给出提示；JSON 新增 `scanErrors`，并为 `rootErrors` 增加错误码。
+
 ## 0.2.0 - 2026-07-11
 
 - 移除对 `wedecode` 命令和 npm 包的运行时依赖，改为项目内置离线反编译引擎。
