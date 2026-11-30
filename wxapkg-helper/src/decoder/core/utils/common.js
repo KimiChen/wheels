@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- * Adapted from wedecode v0.10.6 (commit 9bf626224511a42f77e4b682756472e06953854e).
+ * Adapted from wedecode main (commit 13d08f86be07b56fcc2cef1d3333b9d806c038c6).
  */
 
 import path from "node:path";
@@ -201,7 +201,7 @@ export function getParameterNames(fn) {
  * 判断是否是wx 的 appid
  * */
 export function isWxAppid(str) {
-    const reg = /^wx[0-9a-f]{16}$/i;
+    const reg = /^wx[0-9a-f]{14,16}$/i;
     str = str.trim();
-    return str.length === 18 && reg.test(str);
+    return str.length >= 16 && str.length <= 18 && reg.test(str);
 }

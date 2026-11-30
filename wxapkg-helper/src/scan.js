@@ -251,7 +251,7 @@ function normalizeAppid(appid) {
   }
 
   const value = String(appid).trim().toLowerCase();
-  if (!/^wx[0-9a-f]{16}$/i.test(value)) {
+  if (!/^wx[0-9a-f]{14,16}$/i.test(value)) {
     throw new Error(`无效 appid：${appid}`);
   }
 

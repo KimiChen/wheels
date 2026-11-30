@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const APPID_PATTERN = /^wx[0-9a-f]{16}$/i;
-const APPID_SCAN_PATTERN = /wx[0-9a-f]{16}/ig;
+const APPID_PATTERN = /^wx[0-9a-f]{14,16}$/i;
+const APPID_SCAN_PATTERN = /(?<![a-z0-9])wx[0-9a-f]{14,16}(?![a-z0-9])/ig;
 const MAX_METADATA_FILE_SIZE = 256 * 1024;
 const MAX_METADATA_ANCESTORS = 8;
 const MAX_METADATA_SCAN_DEPTH = 4;

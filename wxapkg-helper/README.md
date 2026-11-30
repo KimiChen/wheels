@@ -107,6 +107,8 @@ node ./bin/wxapkg-helper.js decode "/path/to/pkg-dir" --list-packages
 - `--dry-run`：只打印内置引擎的执行计划和包清单。
 - `--yes`：跳过确认。
 
+AppID/WXID 接受 `wx` 后接 14～16 位十六进制字符，校验时忽略大小写并去除首尾空白。路径及 metadata 识别、`--appid` 过滤、`--wxid` 解密和反编译核心使用相同的长度范围；解密时保留输入 ID 的大小写。
+
 如果通过交互式扫描选择候选目录且没有显式传 `--out`，默认输出目录会优先使用识别到的小游戏名称，其次使用游戏标识 ID/appid，最后才回退到路径片段。
 
 安全提示：
@@ -122,7 +124,7 @@ node ./bin/wxapkg-helper.js decode "/path/to/pkg-dir" --list-packages
 
 ## 内置引擎与隔离
 
-离线反编译核心基于 [`wedecode v0.10.6`](https://github.com/biggerstar/wedecode/tree/v0.10.6) 源码移植和修改，固定对应提交 `9bf626224511a42f77e4b682756472e06953854e`。本项目不包含上游 CLI、UI、workspace 服务器、更新检查或小程序信息联网查询。
+内置引擎在本机完成解密、解包和源码恢复，并通过独立进程隔离代码分析。离线反编译核心基于 [`wedecode`](https://github.com/biggerstar/wedecode) 改编，第三方来源与修改说明见 `THIRD_PARTY_NOTICES.md`。
 
 解密和解包由父进程通过严格格式解析器完成。完整反编译需要分析部分包内编译后 JavaScript，该步骤在独立 Node.js worker 中运行，并设置总超时和内存上限。worker 强制启用 Node 权限模型，只允许读取内置引擎、依赖、已解包目录、输入包和经过检查的自定义 polyfill，不授予文件写入、网络、子进程或嵌套 worker 权限。
 
@@ -172,7 +174,7 @@ Linux 常见方向包括：
 
 ## 说明
 
-除单独标注的 Babel runtime helper 使用 MIT 许可证外，本项目与上游 `wedecode` 均使用 `GPL-3.0-or-later` 许可证。移植范围、上游版本和修改说明见 `THIRD_PARTY_NOTICES.md`、`LICENSES/BABEL-MIT.txt` 与 `src/decoder/core/SOURCE.md`。
+除单独标注的 Babel runtime helper 使用 MIT 许可证外，本项目与 `wedecode` 均使用 `GPL-3.0-or-later` 许可证。第三方来源、移植范围和修改说明见 `THIRD_PARTY_NOTICES.md`、`LICENSES/BABEL-MIT.txt` 与 `src/decoder/core/SOURCE.md`。
 
 变更记录见 `CHANGELOG.md`，开发与提交检查见 `DEVELOPMENT.md`，许可证见 `LICENSE`。
 

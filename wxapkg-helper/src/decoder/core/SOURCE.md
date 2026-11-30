@@ -3,8 +3,8 @@
 SPDX-License-Identifier: GPL-3.0-or-later
 
 This directory is adapted from the offline decompilation core in
-[`biggerstar/wedecode`](https://github.com/biggerstar/wedecode), tag `v0.10.6`,
-commit `9bf626224511a42f77e4b682756472e06953854e`.
+[`biggerstar/wedecode`](https://github.com/biggerstar/wedecode), source revision
+[`13d08f86be07b56fcc2cef1d3333b9d806c038c6`](https://github.com/biggerstar/wedecode/commit/13d08f86be07b56fcc2cef1d3333b9d806c038c6).
 
 The port removes TypeScript-only syntax and the upstream path aliases, and
 uses explicit ESM `.js` imports. It excludes the wedecode CLI, UI, workspace,
