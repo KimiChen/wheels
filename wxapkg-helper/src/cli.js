@@ -165,6 +165,9 @@ async function selectTargetFromScan(options) {
   printScanResults(result);
 
   if (result.candidates.length === 0) {
+    if (result.scanErrors.length > 0 || result.rootErrors.some((error) => error.code === 'EACCES' || error.code === 'EPERM')) {
+      throw new Error('部分缓存路径读取失败。请先处理上方读取错误，或用 --root 指定可读取的缓存目录。');
+    }
     throw new Error('没有找到可反解的 wxapkg 候选目录。请先打开目标小游戏让微信缓存包，或用 --root 指定缓存目录。');
   }
 

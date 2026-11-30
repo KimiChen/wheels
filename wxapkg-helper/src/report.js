@@ -146,6 +146,19 @@ export function printRoots(roots, rootErrors) {
 
 export function printScanResults(result) {
   printRoots(result.roots, result.rootErrors);
+  const scanErrors = result.scanErrors ?? [];
+  if (scanErrors.length > 0) {
+    console.log('\n读取失败（扫描结果可能不完整）：');
+    for (const error of scanErrors) {
+      console.log(`  - ${shortenPath(error.path)} (${error.code ?? 'UNKNOWN'}: ${error.message})`);
+    }
+  }
+
+  const permissionDenied = [...result.rootErrors, ...scanErrors]
+    .some((error) => error.code === 'EACCES' || error.code === 'EPERM');
+  if (permissionDenied) {
+    console.log('\n请检查目录读取权限；macOS 上可检查运行终端的隐私与安全性权限设置。');
+  }
   console.log(`\n扫描完成：访问 ${result.visitedDirs} 个目录，发现 ${result.packages.length} 个 wxapkg。`);
 
   const filters = formatScanFilters(result);
@@ -154,6 +167,10 @@ export function printScanResults(result) {
   }
 
   if (result.candidates.length === 0) {
+    if (scanErrors.length > 0 || permissionDenied) {
+      console.log('未在已成功读取的目录中找到可用候选。请先处理上方读取错误，再重新扫描。');
+      return;
+    }
     console.log('没有找到可用候选目录。可以用 --include-public-lib 显示只有 publicLib.wxapkg 的目录。');
     return;
   }
@@ -206,6 +223,7 @@ export function toJsonSafeResult(result) {
   return {
     roots: result.roots,
     rootErrors: result.rootErrors,
+    scanErrors: result.scanErrors ?? [],
     visitedDirs: result.visitedDirs,
     packages: result.packages,
     candidates: result.candidates,

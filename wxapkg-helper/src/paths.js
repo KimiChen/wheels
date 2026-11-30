@@ -38,8 +38,7 @@ export function uniquePaths(paths) {
   return result;
 }
 
-export function getDefaultSearchRoots(env = process.env, platform = process.platform) {
-  const home = os.homedir();
+export function getDefaultSearchRoots(env = process.env, platform = process.platform, home = os.homedir()) {
   const roots = [];
 
   if (platform === 'win32') {
@@ -47,13 +46,15 @@ export function getDefaultSearchRoots(env = process.env, platform = process.plat
       env.APPDATA && path.join(env.APPDATA, 'Tencent', 'xwechat'),
       env.APPDATA && path.join(env.APPDATA, 'Tencent', 'WeChat'),
       env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Tencent', 'WeChat'),
-      env.USERPROFILE && path.join(env.USERPROFILE, 'Documents', 'WeChat Files', 'Applet'),
       env.USERPROFILE && path.join(env.USERPROFILE, 'Documents', 'WeChat Files')
     );
   } else if (platform === 'darwin') {
     roots.push(
       path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Library', 'Application Support', 'com.tencent.xinWeChat'),
       path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'app_data', 'radium', 'users'),
+      path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'app_data', 'radium', 'Applet'),
+      path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', '.wxapplet', 'packages'),
+      path.join(home, 'Library', 'Group Containers', '5A4RE8SF68.com.tencent.xinWeChat', 'Library', 'Caches', 'xinWeChat'),
       path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'xwechat_files'),
       path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'WeChat Files'),
       path.join(home, 'Library', 'Containers', 'com.tencent.WeChat', 'Data', 'Library', 'Application Support'),
