@@ -8,7 +8,7 @@ export const V1MMWX_MAGIC = Buffer.from('V1MMWX', 'ascii');
 
 const AES_BLOCK_LENGTH = 1024;
 const DECRYPTED_PREFIX_LENGTH = 1023;
-const WXID_PATTERN = /^wx[0-9a-f]{16}$/i;
+const WXID_PATTERN = /^wx[0-9a-f]{14,16}$/i;
 
 export function needsDecryption(input) {
   const buffer = toBuffer(input);
@@ -92,7 +92,7 @@ export function decryptWxapkg(wxid, input) {
 
 export function validateWxid(wxid) {
   if (typeof wxid !== 'string' || !WXID_PATTERN.test(wxid.trim())) {
-    throw new WxapkgDecryptionError('wxid must match wx followed by 16 hexadecimal characters', {
+    throw new WxapkgDecryptionError('wxid must match wx followed by 14 to 16 hexadecimal characters', {
       code: 'ERR_WXAPKG_WXID',
       details: { wxid: typeof wxid === 'string' ? wxid : null }
     });

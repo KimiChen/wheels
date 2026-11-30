@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
- * Adapted from wedecode v0.10.6 (commit 9bf626224511a42f77e4b682756472e06953854e).
+ * Adapted from wedecode main (commit 13d08f86be07b56fcc2cef1d3333b9d806c038c6).
  */
 
 import { createVM } from "./create-vm.js";
@@ -177,7 +177,7 @@ function restoreSingle(ops, withScope = false) {
                     }
                     break;
                 }
-            case 4: // unkown-arrayStart? 将操作符下 数组 拼接数组成字符串形式
+            case 4: // unknown-arrayStart? 将操作符下 数组 拼接数组成字符串形式
                 ans = restoreNext(ops[1], true);
                 break;
             case 5: // merge-array

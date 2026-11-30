@@ -7,8 +7,7 @@ Except for the separately licensed Babel helper listed below,
 
 - Project: `biggerstar/wedecode`
 - Source: https://github.com/biggerstar/wedecode
-- Version: `v0.10.6`
-- Commit: `9bf626224511a42f77e4b682756472e06953854e`
+- Source revision: `13d08f86be07b56fcc2cef1d3333b9d806c038c6`
 - License: `GPL-3.0-or-later`
 
 The surrounding project is distributed under the same `GPL-3.0-or-later`
