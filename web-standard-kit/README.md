@@ -1,10 +1,10 @@
-# Web Admin Kit
+# Web Standard Kit
 
 按 [shadcn-admin](https://github.com/satnaing/shadcn-admin) 的页面结构与交互整理的后台模板，零依赖、零构建：每个功能一个 HTML 页面，共用 `style.css` / `script.js` / `icons.svg` 三个文件，复制即用。
 
-配色沿用 shadcn 的中性色，主色保留 web-standard-kit 的靛蓝：浅色 `#4F46E5`，深色 `#808BF9`。
+配色沿用 shadcn 的中性色，主色是靛蓝：浅色 `#4F46E5`，深色 `#808BF9`。
 
-web-standard-kit 的内容（标准组件、数据中台参考、社区论坛参考）也按本套件的写法重做了一遍，作为「参考」分组放在这里；原 `web-standard-kit/` 目录保持不变，依赖它的项目不受影响。
+本套件取代了旧版 web-standard-kit（单页 `default.html` 加 `wsk-` 组件）。旧版的标准组件、数据中台参考、社区论坛参考都按新写法重做，放在「参考」分组里。新旧两版前缀都是 `wsk-`，但类名、令牌和脚本契约不兼容，迁移前先看[与旧版的关系](#与旧版的关系)。
 
 ## 快速开始
 
@@ -21,8 +21,8 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | 文件 | 说明 |
 | --- | --- |
 | `*.html` | 41 个页面，平铺在同一目录，相对链接在每个文件里完全一致 |
-| `style.css` | 全部样式，置于单个 `@layer wak` 低优先级层；顶部 `:root` 集中定义令牌 |
-| `script.js` | 零依赖脚本，全部监听器绑在 `document` 上，导出 `wak.mount()` / `wak.toast()` / `wak.setPref()` |
+| `style.css` | 全部样式，置于单个 `@layer wsk` 低优先级层；顶部 `:root` 集中定义令牌 |
+| `script.js` | 零依赖脚本，全部监听器绑在 `document` 上，导出 `wsk.mount()` / `wsk.toast()` / `wsk.setPref()` |
 | `icons.svg` | 图标雪碧图（取自 Lucide）与外观设置里的示意图 |
 
 ## 页面
@@ -41,9 +41,9 @@ python3 -m http.server 8000 --bind 127.0.0.1
 
 演示数据（任务、用户、应用、聊天、数据资产、主题）都写在 HTML 里，增删改只在页面内生效，刷新即还原。
 
-「参考」三组取自 web-standard-kit，与原版的对应关系：
+「参考」三组取自旧版，对应关系：
 
-| web-standard-kit | 这里 |
+| 旧版视图 | 新版页面 |
 | --- | --- |
 | 标准组件视图的 8 节 | 组件 7 页（「系统状态」并入「反馈与状态」） |
 | 数据中台参考视图的 7 节 | 数据中台 6 页；「认证入口」不单独成页，接入规范页直接链到 `sign-in.html` / `sign-up.html` |
@@ -62,9 +62,9 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | `settings-nav` | 设置页标题与分区导航 | 设置 5 页 |
 
 ```html
-<!-- wak:shared sidebar start -->
+<!-- wsk:shared sidebar start -->
 …
-<!-- wak:shared sidebar end -->
+<!-- wsk:shared sidebar end -->
 ```
 
 块外的内容属于各页自己：`<title>`、`<body data-page="…">`（当前导航项由脚本按它高亮）和 `<main>`。
@@ -74,7 +74,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 ```bash
 NAME=sidebar SRC=manage.html perl -0777 -i -pe '
   BEGIN {
-    $re = qr/<!-- wak:shared \Q$ENV{NAME}\E start -->.*?<!-- wak:shared \Q$ENV{NAME}\E end -->/s;
+    $re = qr/<!-- wsk:shared \Q$ENV{NAME}\E start -->.*?<!-- wsk:shared \Q$ENV{NAME}\E end -->/s;
     open my $f, "<", $ENV{SRC} or die "$ENV{SRC}: $!\n";
     local $/; ($blk) = <$f> =~ /($re)/ or die "$ENV{SRC} 里没有共享块 $ENV{NAME}\n";
   }
@@ -107,10 +107,10 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 - shadcn 的 `--accent` 是**中性**的悬停底色，不是品牌色；品牌色只有 `--primary`。
 - 深色主色 `#808BF9` 与浅色 `#4F46E5` 同色相（oklch 277°）。它配白字对比度不足，所以深色下 `--primary-foreground` 取深色，对比度 6.7:1。
 - 主题由 `color-scheme` 决定：没有 `data-theme` 时跟随系统，所以**禁用 JavaScript 时深色仍然生效**。
-- 方位一律用逻辑属性（`inline-start` / `inline-end`），从右到左排版不需要另写一套；有方向含义的图标加 `.wak-flip` 自动镜像。
+- 方位一律用逻辑属性（`inline-start` / `inline-end`），从右到左排版不需要另写一套；有方向含义的图标加 `.wsk-flip` 自动镜像。
 - 焦点不用主色：`--ring` 取中性灰蓝（与 `--muted-foreground` 同值，对白底 4.8:1），输入类控件（输入框、下拉、文本域、验证码、输入组、聊天输入）聚焦只加深边框、不加光圈，高对比模式下补系统高亮描边；按钮、复选框、开关、分段只在键盘聚焦时显示淡光圈；主色留给主按钮、勾选状态、当前导航和链接。
-- 不为参考页另加令牌：板块、头像的类别色 `.wak-hue-1` … `4` 取自图表色，文字色由类别色与前景色混出；代码语法色 `.wak-tok-keyword|string|number|name|comment` 复用主色、状态色与 `--muted-foreground`。
-- `.wak-prose` 放在容器上，里面的标题、列表、引用、表格、行内代码与代码块自动取令牌，适合直接承接 Markdown 渲染结果；代码块（`.wak-prose pre`、`.wak-code`）始终从左到右排。
+- 不为参考页另加令牌：板块、头像的类别色 `.wsk-hue-1` … `4` 取自图表色，文字色由类别色与前景色混出；代码语法色 `.wsk-tok-keyword|string|number|name|comment` 复用主色、状态色与 `--muted-foreground`。
+- `.wsk-prose` 放在容器上，里面的标题、列表、引用、表格、行内代码与代码块自动取令牌，适合直接承接 Markdown 渲染结果；代码块（`.wsk-prose pre`、`.wsk-code`）始终从左到右排。
 
 ## 外观设置
 
@@ -118,12 +118,12 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 
 | 设置 | `<html>` 属性 | 存储键 | 取值（首项为默认） |
 | --- | --- | --- | --- |
-| 主题 | `data-theme` | `wak-theme` | 跟随系统（无属性） / `light` / `dark` |
-| 侧栏样式 | `data-sidebar-variant` | `wak-variant` | `inset` / `floating` / `sidebar` |
-| 折叠方式 | `data-collapsible` | `wak-collapsible` | `icon` / `offcanvas` |
-| 侧栏状态 | `data-sidebar-state` | `wak-sidebar` | `expanded` / `collapsed` |
-| 方向 | `dir` | `wak-dir` | `ltr` / `rtl` |
-| 字体 | `data-font` | `wak-font` | 系统字体（无属性） / `inter` / `manrope`，只用本机已安装的字体 |
+| 主题 | `data-theme` | `wsk-theme` | 跟随系统（无属性） / `light` / `dark` |
+| 侧栏样式 | `data-sidebar-variant` | `wsk-variant` | `inset` / `floating` / `sidebar` |
+| 折叠方式 | `data-collapsible` | `wsk-collapsible` | `icon` / `offcanvas` |
+| 侧栏状态 | `data-sidebar-state` | `wsk-sidebar` | `expanded` / `collapsed` |
+| 方向 | `dir` | `wsk-dir` | `ltr` / `rtl` |
+| 字体 | `data-font` | `wsk-font` | 系统字体（无属性） / `inter` / `manrope`，只用本机已安装的字体 |
 
 抽屉里的「布局」是两个属性的组合：默认 = `icon` + `expanded`，紧凑 = `icon` + `collapsed`，全宽 = `offcanvas` + `collapsed`。侧栏开关与 `⌘B` / `Ctrl+B` 只切换侧栏状态。
 
@@ -134,19 +134,19 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 - **弹层**（下拉菜单、筛选、视图切换）是原生 `popover`，用 `popovertarget` 开关、点外部或按 Esc 关闭，无需脚本；脚本只负责把它摆到触发按钮旁边。同一个弹层可以由多个按钮触发（表格每行的「⋯」共用一个行菜单）。
 - **对话框与抽屉**是原生 `<dialog>` + `showModal()`。
 - **侧栏折叠组**是原生 `<details>`；移动端侧栏本身也是一个 `popover`，从起始边滑出。
-- **表单校验**用原生约束（`required`、`type`、`minlength`、`pattern`），脚本只把错误换成中文提示写进 `.wak-field-error`。
+- **表单校验**用原生约束（`required`、`type`、`minlength`、`pattern`），脚本只把错误换成中文提示写进 `.wsk-field-error`。
 - **验证码输入**是一个原生输入框，等宽字距加分格背景，零脚本。
 
 | 功能 | 契约 |
 | --- | --- |
 | 外观 | `input[data-pref="theme\|variant\|layout\|dir"]`、`[data-set-theme]`、`[data-prefs-reset]`、表单初值 `[data-pref-sync]` |
-| 侧栏 | `#wak-sidebar[popover]`、开关 `[data-sidebar-trigger]`、导航项 `[data-nav="<页面标识>"]` |
+| 侧栏 | `#wsk-sidebar[popover]`、开关 `[data-sidebar-trigger]`、导航项 `[data-nav="<页面标识>"]` |
 | 对话框 | `[data-dialog-open="<id>"]`（可选 `data-dialog-mode="create\|edit"`、`data-bulk`）、`[data-dialog-close]`；按模式显示 `[data-mode-create]` / `[data-mode-edit]` |
 | 删除确认 | `[data-confirm-text]`（`data-one` / `data-many` 模板）、`[data-confirm-delete]`（可选 `data-done`） |
-| 命令面板 | `#wak-command`，`⌘K` / `Ctrl+K` 或 `[data-command-open]` 打开 |
+| 命令面板 | `#wsk-command`，`⌘K` / `Ctrl+K` 或 `[data-command-open]` 打开 |
 | 表单 | `form[data-form]`（可选 `data-redirect`、`data-success`）、`[data-match="<字段名>"]`、`[data-min-checked]`、`[data-password-toggle]`、`[data-add-field="<列表 id>"]` |
 | 页签 | `[role="tablist"]` > `[role="tab"][aria-controls]` + `[role="tabpanel"]` |
-| 轻提示 | `[data-toast]`（可选 `data-toast-variant="success\|info\|warning\|danger"`、`data-toast-desc`），或脚本 `wak.toast(title, { description, variant, data })` |
+| 轻提示 | `[data-toast]`（可选 `data-toast-variant="success\|info\|warning\|danger"`、`data-toast-desc`），或脚本 `wsk.toast(title, { description, variant, data })` |
 | 聊天 | `[data-chat-target]` ↔ `[data-chat-pane]`、`[data-chat-back]`、`form[data-chat-form]` |
 | 投票 | `[data-vote]` 组里的 `button[data-vote-step="1\|-1"][aria-pressed]` 互斥切换，`[data-vote-count]` 随之增减 |
 | 本页目录 | `nav[data-scrollspy]` 里的锚点链接，滚动时给当前一节加 `aria-current="location"` |
@@ -174,8 +174,36 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 页面片段被替换后（htmx、Turbo 等），调用一次即可补做初始渲染，幂等：
 
 ```js
-document.body.addEventListener("htmx:afterSwap", (event) => wak.mount(event.target));
+document.body.addEventListener("htmx:afterSwap", (event) => wsk.mount(event.target));
 ```
+
+## 与旧版的关系
+
+旧版最后一版在本仓库提交 `6d41d58`，文件可用 `git show 6d41d58:web-standard-kit/<文件名>` 取回。sing-box-plus-manager、frp-plus、web-site 各自保存了旧版副本，不读本目录，新版怎么改都不影响它们。
+
+旧版页面不能直接换上新版的 `style.css` / `script.js`：前缀相同，但写错的类名不会报错，只会悄悄没有样式。主要差别：
+
+- **令牌**：旧版自定的 128 个令牌（`--canvas`、`--surface`、`--accent` 等）换成 shadcn 体系（`--background`、`--card`、`--primary` 等）。
+- **脚本**：入口仍是 `wsk.mount(root)`，但 `data-*` 契约重写了，例如排序由旧版的 `[data-sort]` 改为集合里的 `[data-sort-key]`。主题偏好的存储键由 `web-standard-kit-theme` 改为 `wsk-theme`。
+- **同名类不等于同一个组件**：`wsk-alert`、`wsk-badge`、`wsk-field`、`wsk-section`、`wsk-table`、`wsk-page-head` 等两版都有，结构和样式都不同，要逐个核对。
+
+常用组件的对应：
+
+| 旧版 | 新版 |
+| --- | --- |
+| `wsk-button`，修饰 `wsk-secondary` / `wsk-quiet` / `wsk-danger` | `wsk-btn`，修饰 `wsk-btn-secondary` / `wsk-btn-ghost` / `wsk-btn-destructive` |
+| `wsk-icon-button` | `wsk-btn wsk-btn-ghost wsk-btn-icon` |
+| `wsk-panel`、`wsk-panel-title` | `wsk-card`、`wsk-card-title` |
+| `wsk-metric` | `wsk-stat`，数值用 `wsk-stat-value` |
+| `wsk-control` | `wsk-input` |
+| `wsk-help` | `wsk-field-desc` |
+| `wsk-topbar` | `wsk-header` |
+| `wsk-page` | `wsk-main` |
+| `wsk-skip-link` | `wsk-skip` |
+| `wsk-toast-region` | `wsk-toaster`，或直接调 `wsk.toast()` |
+| 徽章状态修饰 `wsk-success` / `wsk-warning` / `wsk-danger` | `wsk-tone-success` / `wsk-tone-warning` / `wsk-tone-danger` |
+| 内联雪碧图 `wsk-icon-sprite` | 外部 `icons.svg` |
+| 间距工具类 `wsk-mt-*` | 无，用 `wsk-stack` 等布局类自带的间距 |
 
 ## 浏览器支持
 

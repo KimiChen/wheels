@@ -2,8 +2,8 @@
 <html lang="zh-CN" dir="ltr">
   <head>
     <meta charset="UTF-8" />
-    <title>禁止访问 · Web Admin Kit</title>
-    <!-- wak:shared head start -->
+    <title>禁止访问 · Web Standard Kit</title>
+    <!-- wsk:shared head start -->
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <script>
@@ -14,7 +14,7 @@
         const attrs = { theme: "data-theme", variant: "data-sidebar-variant", collapsible: "data-collapsible", sidebar: "data-sidebar-state", dir: "dir", font: "data-font" };
         try {
           for (const [key, attr] of Object.entries(attrs)) {
-            const value = localStorage.getItem(`wak-${key}`);
+            const value = localStorage.getItem(`wsk-${key}`);
             if (value) html.setAttribute(attr, value);
           }
         } catch {}
@@ -22,14 +22,14 @@
     </script>
     <link rel="stylesheet" href="style.css" />
     <script src="script.js" defer></script>
-    <!-- wak:shared head end -->
+    <!-- wsk:shared head end -->
   </head>
-  <body class="wak-bare" data-page="error-403">
-    <div class="wak-error">
-      <h1 class="wak-error-code">403</h1>
-      <p class="wak-error-title">禁止访问</p>
-      <p class="wak-error-desc">你没有查看此资源<br />所需的权限。</p>
-      <div class="wak-error-actions"><a class="wak-btn wak-btn-outline" href="manage.html" data-history-back>返回上一页</a><a class="wak-btn" href="manage.html">返回首页</a></div>
+  <body class="wsk-bare" data-page="error-403">
+    <div class="wsk-error">
+      <h1 class="wsk-error-code">403</h1>
+      <p class="wsk-error-title">禁止访问</p>
+      <p class="wsk-error-desc">你没有查看此资源<br />所需的权限。</p>
+      <div class="wsk-error-actions"><a class="wsk-btn wsk-btn-outline" href="manage.html" data-history-back>返回上一页</a><a class="wsk-btn" href="manage.html">返回首页</a></div>
     </div>
   </body>
 </html>

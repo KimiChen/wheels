@@ -1,7 +1,7 @@
-// Web Admin Kit —— 零依赖脚本。
+// Web Standard Kit —— 零依赖脚本。
 //
 // 所有监听器都绑在 document 上，靠 data-* 契约匹配元素，不持有任何元素引用；
-// 页面片段被替换后（htmx、Turbo 等），调用 wak.mount(root) 补做初始渲染即可，幂等。
+// 页面片段被替换后（htmx、Turbo 等），调用 wsk.mount(root) 补做初始渲染即可，幂等。
 //
 // 能交给浏览器的都交给浏览器：弹层的开关是原生 popover + popovertarget，
 // 对话框是原生 <dialog>，侧栏折叠组是原生 <details>。脚本只负责：
@@ -32,7 +32,7 @@ function on(type, selector, handler, options) {
 
 const mobileQuery = matchMedia("(max-width: 767px)");
 const icon = (name) =>
-  `<svg class="wak-icon" aria-hidden="true"><use href="icons.svg#i-${name}"/></svg>`;
+  `<svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-${name}"/></svg>`;
 const format = (template = "", values = {}) =>
   template.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? "");
 const compare = (a, b) =>
@@ -40,12 +40,12 @@ const compare = (a, b) =>
 
 const store = {
   get(key) {
-    try { return localStorage.getItem(`wak-${key}`); } catch { return null; }
+    try { return localStorage.getItem(`wsk-${key}`); } catch { return null; }
   },
   set(key, value) {
     try {
-      if (value == null) localStorage.removeItem(`wak-${key}`);
-      else localStorage.setItem(`wak-${key}`, value);
+      if (value == null) localStorage.removeItem(`wsk-${key}`);
+      else localStorage.setItem(`wsk-${key}`, value);
     } catch {}
   },
 };
@@ -122,7 +122,7 @@ on("click", "[data-prefs-reset]", () => {
  * ---------------------------------------------------------------- */
 function toggleSidebar() {
   if (mobileQuery.matches) {
-    $("#wak-sidebar")?.togglePopover();
+    $("#wsk-sidebar")?.togglePopover();
     return;
   }
   setPref("sidebar", getPref("sidebar") === "collapsed" ? "expanded" : "collapsed");
@@ -135,7 +135,7 @@ on("click", "[data-sidebar-trigger]", (event) => {
 });
 
 // 图标栏状态下点折叠组：先展开侧栏再打开该组
-on("click", ".wak-sb-collapsible > summary", (event, summary) => {
+on("click", ".wsk-sb-collapsible > summary", (event, summary) => {
   if (mobileQuery.matches || getPref("sidebar") !== "collapsed") return;
   event.preventDefault();
   setPref("sidebar", "expanded");
@@ -143,7 +143,7 @@ on("click", ".wak-sb-collapsible > summary", (event, summary) => {
 });
 
 mobileQuery.addEventListener("change", () => {
-  const sidebar = $("#wak-sidebar");
+  const sidebar = $("#wsk-sidebar");
   if (!mobileQuery.matches && sidebar?.matches(":popover-open")) sidebar.hidePopover();
 });
 
@@ -170,7 +170,7 @@ on("change", "[data-nav-select]", (_, select) => {
 
 addEventListener(
   "scroll",
-  () => $(".wak-header")?.toggleAttribute("data-scrolled", scrollY > 10),
+  () => $(".wsk-header")?.toggleAttribute("data-scrolled", scrollY > 10),
   { passive: true },
 );
 
@@ -244,7 +244,7 @@ document.addEventListener(
   "toggle",
   (event) => {
     const pop = event.target;
-    if (!(pop instanceof HTMLElement) || !pop.classList.contains("wak-pop")) return;
+    if (!(pop instanceof HTMLElement) || !pop.classList.contains("wsk-pop")) return;
     if (event.newState !== "open") {
       delete pop.dataset.placed;
       return;
@@ -256,12 +256,12 @@ document.addEventListener(
   true,
 );
 
-const replaceOpen = () => $$(".wak-pop[data-placed]").forEach(place);
+const replaceOpen = () => $$(".wsk-pop[data-placed]").forEach(place);
 addEventListener("resize", replaceOpen);
 addEventListener("scroll", replaceOpen, { capture: true, passive: true });
 
 // 菜单：方向键 / Home / End 在项之间移动，选中后关闭
-on("keydown", ".wak-pop[role='menu']", (event, menu) => {
+on("keydown", ".wsk-pop[role='menu']", (event, menu) => {
   const items = menuItems(menu);
   const index = items.indexOf(document.activeElement);
   const next = {
@@ -275,9 +275,9 @@ on("keydown", ".wak-pop[role='menu']", (event, menu) => {
   next.focus();
 });
 
-on("click", ".wak-pop [role^='menuitem']", (_, item) => {
+on("click", ".wsk-pop [role^='menuitem']", (_, item) => {
   if (item.closest("[data-keep-open]")) return;
-  item.closest(".wak-pop")?.hidePopover();
+  item.closest(".wsk-pop")?.hidePopover();
 });
 
 /* ------------------------------------------------------------------
@@ -287,7 +287,7 @@ on("click", ".wak-pop [role^='menuitem']", (_, item) => {
 const dialogContext = new WeakMap();
 
 function rowFor(opener) {
-  const pop = opener.closest(".wak-pop");
+  const pop = opener.closest(".wsk-pop");
   return (pop ? invokers.get(pop) : opener)?.closest("[data-row]") ?? null;
 }
 
@@ -303,7 +303,7 @@ function fillForm(form, values) {
 function resetForm(form) {
   form.reset();
   for (const el of $$("[aria-invalid]", form)) el.removeAttribute("aria-invalid");
-  for (const el of $$(".wak-field-error", form)) el.textContent = "";
+  for (const el of $$(".wsk-field-error", form)) el.textContent = "";
 }
 
 function openDialog(dialog, opener) {
@@ -341,7 +341,7 @@ on("click", "[data-dialog-open]", (event, opener) => {
 
 on("click", "[data-dialog-close]", (_, button) => button.closest("dialog")?.close());
 
-on("click", "dialog.wak-dialog", (event, dialog) => {
+on("click", "dialog.wsk-dialog", (event, dialog) => {
   if (event.target !== dialog) return;
   const r = dialog.getBoundingClientRect();
   const inside =
@@ -364,29 +364,29 @@ on("click", "[data-confirm-delete]", (_, button) => {
 const TOAST_ICONS = { success: "circle-check", info: "info", warning: "triangle-alert", danger: "circle-alert" };
 
 function toast(title, { description = "", variant = "success", data } = {}) {
-  let region = $(".wak-toaster");
+  let region = $(".wsk-toaster");
   if (!region) {
     region = document.createElement("section");
-    region.className = "wak-toaster";
+    region.className = "wsk-toaster";
     region.popover = "manual";
     region.setAttribute("aria-live", "polite");
     region.setAttribute("aria-label", "通知");
     document.body.append(region);
   }
   const item = document.createElement("div");
-  item.className = "wak-toast";
+  item.className = "wsk-toast";
   item.dataset.variant = variant;
   item.setAttribute("role", "status");
   item.innerHTML = icon(TOAST_ICONS[variant] || "info");
   const body = document.createElement("div");
-  body.className = "wak-grow";
+  body.className = "wsk-grow";
   const heading = document.createElement("div");
-  heading.className = "wak-toast-title";
+  heading.className = "wsk-toast-title";
   heading.textContent = title;
   body.append(heading);
   if (description) {
     const desc = document.createElement("div");
-    desc.className = "wak-toast-desc";
+    desc.className = "wsk-toast-desc";
     desc.textContent = description;
     body.append(desc);
   }
@@ -410,7 +410,7 @@ on("click", "[data-toast]", (_, el) =>
 );
 
 /* ------------------------------------------------------------------
- * 表单：原生约束校验 + 中文提示，错误写进同一 .wak-field 里的 .wak-field-error
+ * 表单：原生约束校验 + 中文提示，错误写进同一 .wsk-field 里的 .wsk-field-error
  * 有脚本时才加 novalidate，无脚本时仍由浏览器校验
  * ---------------------------------------------------------------- */
 const MESSAGES = {
@@ -438,7 +438,7 @@ function validateField(el) {
   const valid = el.checkValidity();
   if (valid) el.removeAttribute("aria-invalid");
   else el.setAttribute("aria-invalid", "true");
-  const error = el.closest(".wak-field")?.querySelector(".wak-field-error");
+  const error = el.closest(".wsk-field")?.querySelector(".wsk-field-error");
   if (error) {
     const key = Object.keys(MESSAGES).find((name) => el.validity[name]);
     error.textContent = valid ? "" : MESSAGES[key]?.(el) ?? el.validationMessage;
@@ -641,14 +641,14 @@ function pageNumbers(page, pages) {
   return items.map((n) => {
     if (n === "…") {
       const gap = document.createElement("span");
-      gap.className = "wak-pager-gap";
+      gap.className = "wsk-pager-gap";
       gap.setAttribute("aria-hidden", "true");
       gap.textContent = "…";
       return gap;
     }
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "wak-btn wak-btn-ghost wak-btn-icon";
+    button.className = "wsk-btn wsk-btn-ghost wsk-btn-icon";
     button.dataset.pageTo = n;
     button.textContent = n;
     button.setAttribute("aria-label", `第 ${n} 页`);
@@ -767,7 +767,7 @@ on("click", "[data-toggle-connect]", (_, button) => {
   const row = button.closest("[data-row]");
   const connected = row.dataset.connected !== "true";
   row.dataset.connected = String(connected);
-  button.classList.toggle("wak-btn-connected", connected);
+  button.classList.toggle("wsk-btn-connected", connected);
   button.textContent = connected ? "已连接" : "连接";
   toast(`${connected ? "已连接" : "已断开"}「${row.dataset.name}」`, { variant: "info" });
   refresh(button, false);
@@ -779,7 +779,7 @@ on("click", "[data-toggle-connect]", (_, button) => {
 let commandId = 0;
 
 function setCommandActive(dialog, item) {
-  for (const el of $$(".wak-command-item[aria-selected='true']", dialog)) el.setAttribute("aria-selected", "false");
+  for (const el of $$(".wsk-command-item[aria-selected='true']", dialog)) el.setAttribute("aria-selected", "false");
   const input = $("input", dialog);
   if (!item) {
     input.removeAttribute("aria-activedescendant");
@@ -793,9 +793,9 @@ function setCommandActive(dialog, item) {
 function filterCommand(dialog, query) {
   const q = query.trim().toLowerCase();
   let first = null;
-  for (const group of $$(".wak-command-group", dialog)) {
+  for (const group of $$(".wsk-command-group", dialog)) {
     let any = false;
-    for (const item of $$(".wak-command-item", group)) {
+    for (const item of $$(".wsk-command-item", group)) {
       const haystack = `${item.textContent} ${item.dataset.keywords || ""}`.toLowerCase();
       item.hidden = Boolean(q) && !haystack.includes(q);
       if (!item.hidden) {
@@ -805,12 +805,12 @@ function filterCommand(dialog, query) {
     }
     group.hidden = !any;
   }
-  $(".wak-command-empty", dialog).hidden = Boolean(first);
+  $(".wsk-command-empty", dialog).hidden = Boolean(first);
   setCommandActive(dialog, first);
 }
 
 function openCommand() {
-  const dialog = $("#wak-command");
+  const dialog = $("#wsk-command");
   if (!dialog || dialog.open) return;
   const input = $("input", dialog);
   input.value = "";
@@ -823,13 +823,13 @@ on("click", "[data-command-open]", (event) => {
   event.preventDefault();
   openCommand();
 });
-on("input", "#wak-command input", (_, input) => filterCommand(input.closest("dialog"), input.value));
-on("pointermove", ".wak-command-item", (_, item) => {
+on("input", "#wsk-command input", (_, input) => filterCommand(input.closest("dialog"), input.value));
+on("pointermove", ".wsk-command-item", (_, item) => {
   if (item.getAttribute("aria-selected") !== "true") setCommandActive(item.closest("dialog"), item);
 });
-on("keydown", "#wak-command", (event, dialog) => {
-  const items = $$(".wak-command-item", dialog).filter((item) => !item.hidden && !item.closest("[hidden]"));
-  const active = $(".wak-command-item[aria-selected='true']", dialog);
+on("keydown", "#wsk-command", (event, dialog) => {
+  const items = $$(".wsk-command-item", dialog).filter((item) => !item.hidden && !item.closest("[hidden]"));
+  const active = $(".wsk-command-item[aria-selected='true']", dialog);
   const index = items.indexOf(active);
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
@@ -840,13 +840,13 @@ on("keydown", "#wak-command", (event, dialog) => {
     active.click();
   }
 });
-on("click", ".wak-command-item", (_, item) => item.closest("dialog")?.close());
+on("click", ".wsk-command-item", (_, item) => item.closest("dialog")?.close());
 
 /* ------------------------------------------------------------------
  * 聊天：切换会话、移动端返回列表、发送消息
  * ---------------------------------------------------------------- */
 on("click", "[data-chat-target]", (_, button) => {
-  const chat = button.closest(".wak-chat");
+  const chat = button.closest(".wsk-chat");
   for (const item of $$("[data-chat-target]", chat)) {
     item.setAttribute("aria-current", String(item === button));
   }
@@ -855,18 +855,18 @@ on("click", "[data-chat-target]", (_, button) => {
   }
   chat.setAttribute("data-open", "");
 });
-on("click", "[data-chat-back]", (_, button) => button.closest(".wak-chat")?.removeAttribute("data-open"));
+on("click", "[data-chat-back]", (_, button) => button.closest(".wsk-chat")?.removeAttribute("data-open"));
 on("submit", "form[data-chat-form]", (event, form) => {
   event.preventDefault();
   const input = $("input", form);
   const text = input.value.trim();
   if (!text) return;
   const bubble = document.createElement("div");
-  bubble.className = "wak-bubble wak-bubble-me";
+  bubble.className = "wsk-bubble wsk-bubble-me";
   const time = document.createElement("time");
   time.textContent = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
   bubble.append(text, time);
-  form.closest("[data-chat-pane]").querySelector(".wak-chat-messages").append(bubble);
+  form.closest("[data-chat-pane]").querySelector(".wsk-chat-messages").append(bubble);
   input.value = "";
 });
 
@@ -887,10 +887,10 @@ on("click", "[data-team]", (_, item) => {
 document.addEventListener("keydown", (event) => {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
   const key = event.key.toLowerCase();
-  if (key === "k" && $("#wak-command")) {
+  if (key === "k" && $("#wsk-command")) {
     event.preventDefault();
     openCommand();
-  } else if (key === "b" && $(".wak-sidebar")) {
+  } else if (key === "b" && $(".wsk-sidebar")) {
     event.preventDefault();
     toggleSidebar();
   }
@@ -950,7 +950,7 @@ document.addEventListener(
 function mount(scope = document) {
   for (const form of within("form[data-form]", scope)) form.noValidate = true;
   markCurrent(scope);
-  for (const item of within(".wak-command-item", scope)) item.id ||= `wak-command-${++commandId}`;
+  for (const item of within(".wsk-command-item", scope)) item.id ||= `wsk-command-${++commandId}`;
   for (const collection of within("[data-collection]", scope)) {
     rowsOf(collection).forEach((row, i) => {
       row.dataset.index ??= i;
@@ -961,5 +961,5 @@ function mount(scope = document) {
   spy(scope);
 }
 
-window.wak = { mount, toast, setPref };
+window.wsk = { mount, toast, setPref };
 mount();

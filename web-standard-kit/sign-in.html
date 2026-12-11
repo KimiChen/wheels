@@ -2,8 +2,8 @@
 <html lang="zh-CN" dir="ltr">
   <head>
     <meta charset="UTF-8" />
-    <title>登录 · Web Admin Kit</title>
-    <!-- wak:shared head start -->
+    <title>登录 · Web Standard Kit</title>
+    <!-- wsk:shared head start -->
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <script>
@@ -14,7 +14,7 @@
         const attrs = { theme: "data-theme", variant: "data-sidebar-variant", collapsible: "data-collapsible", sidebar: "data-sidebar-state", dir: "dir", font: "data-font" };
         try {
           for (const [key, attr] of Object.entries(attrs)) {
-            const value = localStorage.getItem(`wak-${key}`);
+            const value = localStorage.getItem(`wsk-${key}`);
             if (value) html.setAttribute(attr, value);
           }
         } catch {}
@@ -22,38 +22,38 @@
     </script>
     <link rel="stylesheet" href="style.css" />
     <script src="script.js" defer></script>
-    <!-- wak:shared head end -->
+    <!-- wsk:shared head end -->
   </head>
-  <body class="wak-bare" data-page="sign-in">
-    <main class="wak-auth" id="main">
-      <div class="wak-auth-inner">
-        <div class="wak-auth-brand"><svg class="wak-icon" aria-hidden="true"><use href="icons.svg#i-command"/></svg><span>Web Admin Kit</span></div>
-        <div class="wak-card">
-          <div class="wak-card-header">
-            <h1 class="wak-card-title wak-card-title-lg">登录</h1>
-            <p class="wak-card-desc">输入邮箱和密码登录账户。还没有账户？<a class="wak-link" href="sign-up.html">注册</a></p>
+  <body class="wsk-bare" data-page="sign-in">
+    <main class="wsk-auth" id="main">
+      <div class="wsk-auth-inner">
+        <div class="wsk-auth-brand"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-command"/></svg><span>Web Standard Kit</span></div>
+        <div class="wsk-card">
+          <div class="wsk-card-header">
+            <h1 class="wsk-card-title wsk-card-title-lg">登录</h1>
+            <p class="wsk-card-desc">输入邮箱和密码登录账户。还没有账户？<a class="wsk-link" href="sign-up.html">注册</a></p>
           </div>
-          <div class="wak-card-content">
-            <form class="wak-form" style="--gap:0.75rem" data-form data-redirect="manage.html">
-              <div class="wak-field">
-                <label class="wak-label" for="email">邮箱</label>
-                <input class="wak-input" id="email" name="email" type="email" placeholder="name@example.com" autocomplete="email" required />
-                <p class="wak-field-error" aria-live="polite"></p>
+          <div class="wsk-card-content">
+            <form class="wsk-form" style="--gap:0.75rem" data-form data-redirect="manage.html">
+              <div class="wsk-field">
+                <label class="wsk-label" for="email">邮箱</label>
+                <input class="wsk-input" id="email" name="email" type="email" placeholder="name@example.com" autocomplete="email" required />
+                <p class="wsk-field-error" aria-live="polite"></p>
               </div>
-              <div class="wak-field">
-                <div class="wak-row wak-between"><label class="wak-label" for="password">密码</label><a class="wak-muted wak-text-sm" style="text-decoration:underline;text-underline-offset:4px" href="forgot-password.html">忘记密码？</a></div>
-                <div class="wak-password"><input class="wak-input" id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required minlength="7" /><button class="wak-password-toggle" type="button" data-password-toggle aria-pressed="false" aria-label="显示密码" data-js-only><svg class="wak-icon" data-hidden aria-hidden="true"><use href="icons.svg#i-eye"/></svg><svg class="wak-icon" data-shown aria-hidden="true"><use href="icons.svg#i-eye-off"/></svg></button></div>
-                <p class="wak-field-error" aria-live="polite"></p>
+              <div class="wsk-field">
+                <div class="wsk-row wsk-between"><label class="wsk-label" for="password">密码</label><a class="wsk-muted wsk-text-sm" style="text-decoration:underline;text-underline-offset:4px" href="forgot-password.html">忘记密码？</a></div>
+                <div class="wsk-password"><input class="wsk-input" id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required minlength="7" /><button class="wsk-password-toggle" type="button" data-password-toggle aria-pressed="false" aria-label="显示密码" data-js-only><svg class="wsk-icon" data-hidden aria-hidden="true"><use href="icons.svg#i-eye"/></svg><svg class="wsk-icon" data-shown aria-hidden="true"><use href="icons.svg#i-eye-off"/></svg></button></div>
+                <p class="wsk-field-error" aria-live="polite"></p>
               </div>
-              <button class="wak-btn wak-btn-block" style="margin-top:0.5rem" type="submit"><svg class="wak-icon wak-flip" aria-hidden="true"><use href="icons.svg#i-log-in"/></svg>登录</button>
-              <div class="wak-divider">或使用以下方式继续</div>
+              <button class="wsk-btn wsk-btn-block" style="margin-top:0.5rem" type="submit"><svg class="wsk-icon wsk-flip" aria-hidden="true"><use href="icons.svg#i-log-in"/></svg>登录</button>
+              <div class="wsk-divider">或使用以下方式继续</div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
-                <button class="wak-btn wak-btn-outline" type="button" data-toast="单点登录（演示）" data-toast-variant="info"><svg class="wak-icon" aria-hidden="true"><use href="icons.svg#i-key"/></svg>单点登录</button>
-                <button class="wak-btn wak-btn-outline" type="button" data-toast="扫码登录（演示）" data-toast-variant="info"><svg class="wak-icon" aria-hidden="true"><use href="icons.svg#i-qr-code"/></svg>扫码登录</button>
+                <button class="wsk-btn wsk-btn-outline" type="button" data-toast="单点登录（演示）" data-toast-variant="info"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-key"/></svg>单点登录</button>
+                <button class="wsk-btn wsk-btn-outline" type="button" data-toast="扫码登录（演示）" data-toast-variant="info"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-qr-code"/></svg>扫码登录</button>
               </div>
             </form>
           </div>
-          <div class="wak-card-footer"><p class="wak-auth-terms" style="padding:0;text-align:start">点击登录即表示你同意我们的<a class="wak-link" href="#terms">服务条款</a>和<a class="wak-link" href="#privacy">隐私政策</a>。</p></div>
+          <div class="wsk-card-footer"><p class="wsk-auth-terms" style="padding:0;text-align:start">点击登录即表示你同意我们的<a class="wsk-link" href="#terms">服务条款</a>和<a class="wsk-link" href="#privacy">隐私政策</a>。</p></div>
         </div>
       </div>
     </main>

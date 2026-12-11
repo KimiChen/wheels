@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-  <!-- 用法：<svg class="wak-icon"><use href="icons.svg#i-名字"/></svg>；ill-* 为外观设置里的示意图。 -->
+  <!-- 用法：<svg class="wsk-icon"><use href="icons.svg#i-名字"/></svg>；ill-* 为外观设置里的示意图。 -->
   <!--
     i-* 图标路径取自 Lucide（https://lucide.dev），其许可如下：
 
