@@ -1,10 +1,12 @@
 # Web Standard Kit
 
-按 [shadcn-admin](https://github.com/satnaing/shadcn-admin) 的页面结构与交互整理的后台模板，零依赖、零构建：每个功能一个 HTML 页面，共用 `style.css` / `script.js` / `icons.svg` 三个文件，复制即用。
+按 [shadcn-admin](https://github.com/satnaing/shadcn-admin) 的页面结构与交互整理的网页组件与页面套件，零依赖、零构建：每个功能一个 HTML 页面，共用 `style.css` / `script.js` / `icons.svg` 三个文件，复制即用。
+
+页面有两种外壳：带侧栏的**后台模板**，和顶栏导航、居中版心的**站点页面**（标准组件、数据中台参考、社区论坛参考）。两者用同一套组件和令牌。
 
 配色沿用 shadcn 的中性色，主色是靛蓝：浅色 `#4F46E5`，深色 `#808BF9`。
 
-本套件取代了旧版 web-standard-kit（单页 `default.html` 加 `wsk-` 组件）。旧版的标准组件、数据中台参考、社区论坛参考都按新写法重做，放在「参考」分组里。新旧两版前缀都是 `wsk-`，但类名、令牌和脚本契约不兼容，迁移前先看[与旧版的关系](#与旧版的关系)。
+本套件取代了旧版 web-standard-kit（单页 `default.html` 加 `wsk-` 组件）。站点页面沿用旧版「顶栏切换三个视图」的结构，内容按新写法重做。新旧两版前缀都是 `wsk-`，但类名、令牌和脚本契约不兼容，迁移前先看[与旧版的关系](#与旧版的关系)。
 
 ## 快速开始
 
@@ -12,7 +14,7 @@
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-启动后访问 <http://127.0.0.1:8000/manage.html>（仪表盘）。
+启动后访问 <http://127.0.0.1:8000/default.html>（标准组件）或 <http://127.0.0.1:8000/manage.html>（后台仪表盘）。
 
 图标是外部雪碧图（`<use href="icons.svg#…">`），Chrome 不允许 `file://` 页面引用外部 SVG，所以请用 http 服务打开，直接双击 HTML 会缺图标。
 
@@ -20,7 +22,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 
 | 文件 | 说明 |
 | --- | --- |
-| `*.html` | 41 个页面，平铺在同一目录，相对链接在每个文件里完全一致 |
+| `*.html` | 30 个页面，平铺在同一目录，相对链接在每个文件里完全一致 |
 | `style.css` | 全部样式，置于单个 `@layer wsk` 低优先级层；顶部 `:root` 集中定义令牌 |
 | `script.js` | 零依赖脚本，全部监听器绑在 `document` 上，导出 `wsk.mount()` / `wsk.toast()` / `wsk.setPref()` |
 | `icons.svg` | 图标雪碧图（取自 Lucide）与外观设置里的示意图 |
@@ -34,20 +36,26 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | 错误（带侧栏） | `errors-unauthorized.html`、`errors-forbidden.html`、`errors-not-found.html`、`errors-internal-server-error.html`、`errors-maintenance-error.html` |
 | 错误（独立） | `401.html`、`403.html`、`404.html`、`500.html`、`503.html`，不含侧栏，可直接配给 Web 服务器做错误页 |
 | 设置 | `settings.html` 个人资料、`settings-account.html` 账户、`settings-appearance.html` 外观、`settings-notifications.html` 通知、`settings-display.html` 显示 |
-| 其他 | `help-center.html` 帮助中心（即将推出） |
-| 参考 · 组件 | `components-actions.html` 操作、`components-forms.html` 表单、`components-navigation.html` 导航、`components-feedback.html` 反馈与状态、`components-table.html` 数据表格、`components-community.html` 社区组件、`components-prose.html` 正文排版 |
-| 参考 · 数据中台 | `platform.html` 总览、`platform-catalog.html` 数据目录、`platform-governance.html` 数据治理、`platform-exchange.html` 交换任务、`platform-services.html` 服务编排、`platform-onboarding.html` 接入规范 |
-| 参考 · 社区 | `forum.html` 主题列表、`forum-post.html` 主题详情 |
+| 其他 | `help-center.html` 帮助中心（即将推出）；侧栏另有「标准组件」入口，通往站点页面 |
+| 站点 | `default.html` 标准组件（操作、表单、导航、反馈与状态、数据表格、社区组件、正文排版 7 节，顶部有组件目录）、`reference.html` 数据中台参考（总览加数据目录、数据治理、交换任务、服务编排、接入规范 5 节，左侧文档式导航）、`forum.html` 社区论坛参考、`forum-post.html` 主题详情 |
 
 演示数据（任务、用户、应用、聊天、数据资产、主题）都写在 HTML 里，增删改只在页面内生效，刷新即还原。
 
-「参考」三组取自旧版，对应关系：
+站点页面取自旧版，对应关系：
 
 | 旧版视图 | 新版页面 |
 | --- | --- |
-| 标准组件视图的 8 节 | 组件 7 页（「系统状态」并入「反馈与状态」） |
-| 数据中台参考视图的 7 节 | 数据中台 6 页；「认证入口」不单独成页，接入规范页直接链到 `sign-in.html` / `sign-up.html` |
+| 标准组件视图的 8 节 | `default.html` 的 7 节（「系统状态」并入「反馈与状态」） |
+| 数据中台参考视图的 7 节 | `reference.html`；「认证入口」是接入规范里的一小节，直接链到 `sign-in.html` / `sign-up.html` |
 | 社区论坛参考、帖子正文两个视图 | `forum.html`、`forum-post.html` |
+
+## 站点外壳
+
+站点页面在 `<body class="wsk-site">` 上换掉后台外壳：没有侧栏，顶栏 `.wsk-site-header` 放品牌、三个视图切换和「后台模板」入口，`<main class="wsk-site-main">` 居中、最宽 78rem，底部 `.wsk-site-footer`。灰底白卡、顶栏的淡主色渐变都由现有令牌混出，没有另加令牌。
+
+- 视图切换是普通链接，当前项由脚本按 `data-nav` 标出；一个链接可以对应多个页面，例如 `data-nav="forum forum-post"`。
+- 长页面分节用 `<section class="wsk-section wsk-site-section">`：节标题左侧有主色竖条，右侧放英文小标签 `.wsk-kicker` 或状态徽章，标题下可加 `.wsk-section-desc`。
+- 文档式布局用 `.wsk-docs`（`.wsk-docs-aside` 加 `.wsk-docs-content`）：宽屏是 13.5rem 吸顶左导航，窄屏收成横向滚动条；导航放在 `nav.wsk-docs-nav[data-scrollspy]` 里，滚动时自动高亮当前一节。
 
 ## 共享块与批量替换
 
@@ -56,9 +64,11 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | 块名 | 内容 | 所在页面 |
 | --- | --- | --- |
 | `head` | viewport、首帧外观脚本、样式与脚本引用 | 全部 |
-| `sidebar` | 侧栏：团队切换、导航、账户菜单 | 带侧栏的 31 页 |
-| `header` | 顶栏：侧栏开关、仪表盘分区导航、搜索、主题、外观设置、账户菜单 | 带侧栏的 31 页 |
-| `overlays` | 命令面板、外观设置抽屉、退出登录确认 | 带侧栏的 31 页 |
+| `sidebar` | 侧栏：团队切换、导航、账户菜单 | 带侧栏的 16 页 |
+| `header` | 顶栏：侧栏开关、仪表盘分区导航、搜索、主题、外观设置、账户菜单 | 带侧栏的 16 页 |
+| `overlays` | 命令面板、外观设置抽屉、退出登录确认 | 带侧栏的 16 页 |
+| `site-header` | 站点顶栏：品牌、视图切换、后台模板入口、主题 | 站点 4 页 |
+| `site-footer` | 站点页脚：版权、备案号占位、项目地址 | 站点 4 页 |
 | `settings-nav` | 设置页标题与分区导航 | 设置 5 页 |
 
 ```html
@@ -109,7 +119,7 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 - 主题由 `color-scheme` 决定：没有 `data-theme` 时跟随系统，所以**禁用 JavaScript 时深色仍然生效**。
 - 方位一律用逻辑属性（`inline-start` / `inline-end`），从右到左排版不需要另写一套；有方向含义的图标加 `.wsk-flip` 自动镜像。
 - 焦点不用主色：`--ring` 取中性灰蓝（与 `--muted-foreground` 同值，对白底 4.8:1），输入类控件（输入框、下拉、文本域、验证码、输入组、聊天输入）聚焦只加深边框、不加光圈，高对比模式下补系统高亮描边；按钮、复选框、开关、分段只在键盘聚焦时显示淡光圈；主色留给主按钮、勾选状态、当前导航和链接。
-- 不为参考页另加令牌：板块、头像的类别色 `.wsk-hue-1` … `4` 取自图表色，文字色由类别色与前景色混出；代码语法色 `.wsk-tok-keyword|string|number|name|comment` 复用主色、状态色与 `--muted-foreground`。
+- 不为站点页面另加令牌：板块、头像的类别色 `.wsk-hue-1` … `4` 取自图表色，文字色由类别色与前景色混出；代码语法色 `.wsk-tok-keyword|string|number|name|comment` 复用主色、状态色与 `--muted-foreground`。
 - `.wsk-prose` 放在容器上，里面的标题、列表、引用、表格、行内代码与代码块自动取令牌，适合直接承接 Markdown 渲染结果；代码块（`.wsk-prose pre`、`.wsk-code`）始终从左到右排。
 
 ## 外观设置
@@ -140,7 +150,7 @@ NAME=sidebar SRC=manage.html perl -0777 -i -pe '
 | 功能 | 契约 |
 | --- | --- |
 | 外观 | `input[data-pref="theme\|variant\|layout\|dir"]`、`[data-set-theme]`、`[data-prefs-reset]`、表单初值 `[data-pref-sync]` |
-| 侧栏 | `#wsk-sidebar[popover]`、开关 `[data-sidebar-trigger]`、导航项 `[data-nav="<页面标识>"]` |
+| 侧栏 | `#wsk-sidebar[popover]`、开关 `[data-sidebar-trigger]`、导航项 `[data-nav="<页面标识>"]`（可写多个，空格分隔；站点顶栏同样适用） |
 | 对话框 | `[data-dialog-open="<id>"]`（可选 `data-dialog-mode="create\|edit"`、`data-bulk`）、`[data-dialog-close]`；按模式显示 `[data-mode-create]` / `[data-mode-edit]` |
 | 删除确认 | `[data-confirm-text]`（`data-one` / `data-many` 模板）、`[data-confirm-delete]`（可选 `data-done`） |
 | 命令面板 | `#wsk-command`，`⌘K` / `Ctrl+K` 或 `[data-command-open]` 打开 |
@@ -197,8 +207,8 @@ document.body.addEventListener("htmx:afterSwap", (event) => wsk.mount(event.targ
 | `wsk-metric` | `wsk-stat`，数值用 `wsk-stat-value` |
 | `wsk-control` | `wsk-input` |
 | `wsk-help` | `wsk-field-desc` |
-| `wsk-topbar` | `wsk-header` |
-| `wsk-page` | `wsk-main` |
+| `wsk-topbar` | 站点页面用 `wsk-site-header`，后台用 `wsk-header` |
+| `wsk-page` | 站点页面用 `wsk-site-main`，后台用 `wsk-main` |
 | `wsk-skip-link` | `wsk-skip` |
 | `wsk-toast-region` | `wsk-toaster`，或直接调 `wsk.toast()` |
 | 徽章状态修饰 `wsk-success` / `wsk-warning` / `wsk-danger` | `wsk-tone-success` / `wsk-tone-warning` / `wsk-tone-danger` |

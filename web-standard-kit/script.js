@@ -147,15 +147,16 @@ mobileQuery.addEventListener("change", () => {
   if (!mobileQuery.matches && sidebar?.matches(":popover-open")) sidebar.hidePopover();
 });
 
-/** 按 <body data-page> 标出当前导航项，并展开其所在折叠组 */
+/** 按 <body data-page> 标出当前导航项，并展开其所在折叠组；data-nav 可写多个页面名，空格分隔 */
 function markCurrent(scope = document) {
   const page = document.body.dataset.page;
   for (const link of within("[data-nav]", scope)) {
+    const current = link.dataset.nav.split(" ").includes(page);
     if (link.tagName === "OPTION") {
-      link.selected = link.dataset.nav === page;
+      link.selected = current;
       continue;
     }
-    if (link.dataset.nav === page) {
+    if (current) {
       link.setAttribute("aria-current", "page");
       link.closest("details")?.setAttribute("open", "");
     } else {

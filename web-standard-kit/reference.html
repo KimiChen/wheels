@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>数据中台参考 · Web Standard Kit</title>
+    <!-- wsk:shared head start -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 首帧前应用已保存的外观设置；没保存过的项不写属性，样式表按默认值渲染（主题跟随系统）
+      (() => {
+        const html = document.documentElement;
+        html.dataset.js = "true";
+        const attrs = { theme: "data-theme", variant: "data-sidebar-variant", collapsible: "data-collapsible", sidebar: "data-sidebar-state", dir: "dir", font: "data-font" };
+        try {
+          for (const [key, attr] of Object.entries(attrs)) {
+            const value = localStorage.getItem(`wsk-${key}`);
+            if (value) html.setAttribute(attr, value);
+          }
+        } catch {}
+      })();
+    </script>
+    <link rel="stylesheet" href="style.css" />
+    <script src="script.js" defer></script>
+    <!-- wsk:shared head end -->
+  </head>
+  <body class="wsk-site" data-page="reference">
+    <a class="wsk-skip" href="#main">跳到主要内容</a>
+    <!-- wsk:shared site-header start -->
+    <header class="wsk-site-header">
+      <div class="wsk-site-bar">
+        <a class="wsk-site-brand" href="default.html"><span class="wsk-site-mark" aria-hidden="true">WS</span><span class="wsk-strong">Web Standard Kit</span></a>
+        <nav class="wsk-site-nav" aria-label="站点导航">
+          <a href="default.html" data-nav="default">标准组件</a>
+          <a href="reference.html" data-nav="reference">数据中台参考</a>
+          <a href="forum.html" data-nav="forum forum-post">社区论坛参考</a>
+        </nav>
+        <div class="wsk-header-actions">
+          <a class="wsk-btn wsk-btn-ghost wsk-btn-sm" href="manage.html" aria-label="后台模板" title="后台模板"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-layout-dashboard"/></svg><span class="wsk-hide-mobile">后台模板</span></a>
+          <button class="wsk-btn wsk-btn-ghost wsk-btn-icon wsk-btn-round" type="button" popovertarget="wsk-theme-menu" aria-label="切换主题"><span class="wsk-theme-icon"><svg class="wsk-icon wsk-theme-sun" aria-hidden="true"><use href="icons.svg#i-sun"/></svg><svg class="wsk-icon wsk-theme-moon" aria-hidden="true"><use href="icons.svg#i-moon"/></svg></span></button>
+          <div class="wsk-pop" id="wsk-theme-menu" popover role="menu" aria-label="主题" data-align="end">
+            <button class="wsk-menu-item" role="menuitemradio" aria-checked="false" type="button" data-set-theme="light">浅色<svg class="wsk-icon wsk-menu-check" aria-hidden="true"><use href="icons.svg#i-check"/></svg></button>
+            <button class="wsk-menu-item" role="menuitemradio" aria-checked="false" type="button" data-set-theme="dark">深色<svg class="wsk-icon wsk-menu-check" aria-hidden="true"><use href="icons.svg#i-check"/></svg></button>
+            <button class="wsk-menu-item" role="menuitemradio" aria-checked="false" type="button" data-set-theme="system">跟随系统<svg class="wsk-icon wsk-menu-check" aria-hidden="true"><use href="icons.svg#i-check"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <!-- wsk:shared site-header end -->
+    <main class="wsk-site-main" id="main" tabindex="-1">
+      <div class="wsk-docs">
+        <aside class="wsk-docs-aside">
+          <nav class="wsk-docs-nav" aria-label="数据中台参考导航" data-scrollspy>
+            <div class="wsk-docs-brand"><strong>企业数据中台</strong><span>DATA FABRIC</span></div>
+            <a href="#overview">总览</a>
+            <a href="#catalog">数据目录</a>
+            <a href="#governance">数据治理</a>
+            <a href="#exchange">交换任务</a>
+            <a href="#services">服务编排</a>
+            <a href="#onboarding">接入规范</a>
+            <a href="#onboarding-auth">认证入口</a>
+          </nav>
+        </aside>
+        <div class="wsk-docs-content">
+          <div class="wsk-site-hero">
+            <div class="wsk-stack" style="--gap:0.75rem">
+              <h1 class="wsk-site-title">企业数据中台</h1>
+              <p class="wsk-site-lead">统一沉淀数据资产、服务、规则与运行状态。</p>
+            </div>
+            <span class="wsk-badge wsk-tone-success">统一认证已启用</span>
+          </div>
+          <section class="wsk-section wsk-site-section" id="overview" aria-labelledby="overview-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="overview-title">平台总览</h2>
+              </div>
+              <span class="wsk-kicker">OVERVIEW</span>
+            </div>
+            <div class="wsk-grid-stats">
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">已登记数据资产</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-library"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">1,248</div><p class="wsk-text-xs wsk-muted">覆盖 18 个业务域</p></div>
+              </div>
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">数据服务</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-server"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">86</div><p class="wsk-text-xs wsk-muted">统一目录与权限</p></div>
+              </div>
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">质量规则</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-shield-check"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">312</div><p class="wsk-text-xs wsk-muted">自动稽核与追溯</p></div>
+              </div>
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">服务调用</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-activity"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">18.6K</div><p class="wsk-text-xs wsk-muted">今日业务系统访问</p></div>
+              </div>
+            </div>
+            <div class="wsk-grid-2">
+              <div class="wsk-card">
+                <div class="wsk-card-header wsk-row"><div class="wsk-stack" style="--gap:0.375rem">
+                  <h3 class="wsk-card-title">数据资产概览</h3>
+                  <p class="wsk-card-desc">近 30 天</p>
+                </div><span class="wsk-badge wsk-tone-success">今日异常 0 项</span></div>
+                <div class="wsk-card-content">
+                  <div class="wsk-minis">
+                    <div class="wsk-mini"><span class="wsk-muted wsk-text-xs">交换批次</span><strong>724</strong><span class="wsk-muted wsk-text-xs">今日已完成</span></div>
+                    <div class="wsk-mini"><span class="wsk-muted wsk-text-xs">实时通道</span><strong>36</strong><span class="wsk-muted wsk-text-xs">CDC 运行中</span></div>
+                    <div class="wsk-mini"><span class="wsk-muted wsk-text-xs">数据血缘</span><strong>1,904</strong><span class="wsk-muted wsk-text-xs">字段级链路</span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="wsk-card">
+                <div class="wsk-card-header">
+                  <h3 class="wsk-card-title">平台运行态</h3>
+                  <p class="wsk-card-desc">核心链路的服务等级</p>
+                </div>
+                <div class="wsk-card-content">
+                  <ul class="wsk-kv">
+                    <li><div><p class="wsk-strong">数据新鲜度</p><p class="wsk-muted wsk-text-xs">按 SLA 达标</p></div><span class="wsk-kv-value">96.8%</span></li>
+                    <li><div><p class="wsk-strong">平均同步延迟</p><p class="wsk-muted wsk-text-xs">实时链路</p></div><span class="wsk-kv-value">2.4s</span></li>
+                    <li><div><p class="wsk-strong">可用性</p><p class="wsk-muted wsk-text-xs">核心服务</p></div><span class="wsk-kv-value">99.95%</span></li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section class="wsk-section wsk-site-section" id="catalog" aria-labelledby="catalog-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="catalog-title">数据目录</h2>
+                <p class="wsk-section-desc">按主题域登记的数据资产与同步策略。</p>
+              </div>
+              <span class="wsk-badge wsk-badge-outline">24 小时运行</span>
+            </div>
+            <div class="wsk-stack" data-collection>
+              <div class="wsk-toolbar">
+                <div class="wsk-toolbar-filters">
+                  <input class="wsk-input wsk-input-sm" type="search" placeholder="筛选主题域或数据源…" aria-label="筛选主题域或数据源" data-filter-text />
+                  <div class="wsk-segmented wsk-segmented-sm" role="radiogroup" aria-label="等级">
+                    <label><input type="radio" name="level" value="" data-filter-select="level" checked />全部</label>
+                    <label><input type="radio" name="level" value="正常" data-filter-select="level" />正常</label>
+                    <label><input type="radio" name="level" value="重要" data-filter-select="level" />重要</label>
+                    <label><input type="radio" name="level" value="敏感" data-filter-select="level" />敏感</label>
+                  </div>
+                </div>
+              </div>
+              <div class="wsk-table-wrap">
+                <table class="wsk-table">
+                  <caption class="wsk-sr-only">数据中台资产目录</caption>
+                  <thead><tr><th data-col="name" aria-sort="none"><button class="wsk-sort" type="button" data-sort-key="name">主题域<svg class="wsk-icon wsk-sort-none" aria-hidden="true"><use href="icons.svg#i-arrow-up-down"/></svg><svg class="wsk-icon wsk-sort-asc" aria-hidden="true"><use href="icons.svg#i-arrow-up"/></svg><svg class="wsk-icon wsk-sort-desc" aria-hidden="true"><use href="icons.svg#i-arrow-down"/></svg></button></th><th>数据源</th><th>数据量</th><th>同步策略</th><th>状态</th></tr></thead>
+                  <tbody>
+                    <tr data-row data-name="客户主数据" data-level="正常">
+                      <th scope="row" class="wsk-strong">客户主数据</th><td>CRM / 会员中心</td><td class="wsk-mono">18.2M 行</td><td>CDC 实时</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                    </tr>
+                    <tr data-row data-name="交易明细" data-level="正常">
+                      <th scope="row" class="wsk-strong">交易明细</th><td>交易库 / 明细库</td><td class="wsk-mono">42.6M 行</td><td>准实时</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                    </tr>
+                    <tr data-row data-name="库存与供应链" data-level="正常">
+                      <th scope="row" class="wsk-strong">库存与供应链</th><td>ERP / WMS</td><td class="wsk-mono">7.4M 行</td><td>15 分钟</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                    </tr>
+                    <tr data-row data-name="经营指标" data-level="重要">
+                      <th scope="row" class="wsk-strong">经营指标</th><td>财务 / BI</td><td class="wsk-mono">864 张宽表</td><td>小时级</td><td><span class="wsk-badge wsk-tone-info">重要</span></td>
+                    </tr>
+                    <tr data-row data-name="风控标签" data-level="敏感">
+                      <th scope="row" class="wsk-strong">风控标签</th><td>规则引擎 / 日志</td><td class="wsk-mono">2,318 标签</td><td>事件驱动</td><td><span class="wsk-badge wsk-tone-warning">敏感</span></td>
+                    </tr>
+                    <tr class="wsk-table-empty" data-empty hidden><td colspan="5">没有匹配的主题域。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+          <section class="wsk-section wsk-site-section" id="governance" aria-labelledby="governance-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="governance-title">数据治理</h2>
+                <p class="wsk-section-desc">质量、血缘与权限三条线，按同一套流程闭环。</p>
+              </div>
+              <span class="wsk-badge wsk-tone-success">通过率 99.6%</span>
+            </div>
+            <div class="wsk-grid-3">
+              <div class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-app-logo"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-shield-check"/></svg></span><h3 class="wsk-card-title" style="margin-top:0.5rem">质量规则</h3><p class="wsk-card-desc">完整性、唯一性、及时性和值域范围自动校验。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-strong">通过率 99.6%</span></div>
+              </div>
+              <div class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-app-logo"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-network"/></svg></span><h3 class="wsk-card-title" style="margin-top:0.5rem">血缘追踪</h3><p class="wsk-card-desc">表级与字段级链路支持影响分析和变更评审。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-strong">1,904 条链路</span></div>
+              </div>
+              <div class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-app-logo"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-lock"/></svg></span><h3 class="wsk-card-title" style="margin-top:0.5rem">分级权限</h3><p class="wsk-card-desc">按主题域、敏感等级和组织角色配置访问策略。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-strong">18 个业务域覆盖</span></div>
+              </div>
+            </div>
+            <section class="wsk-section" aria-labelledby="governance-flow">
+              <div class="wsk-section-head"><h3 class="wsk-section-title" id="governance-flow">治理流程</h3></div>
+              <ol class="wsk-steps" aria-label="治理流程">
+                <li class="wsk-step"><h4 class="wsk-step-title">规则定义</h4><p class="wsk-step-desc">配置质量规则、敏感等级和负责人。</p></li>
+                <li class="wsk-step"><h4 class="wsk-step-title">自动稽核</h4><p class="wsk-step-desc">按调度周期执行校验并记录结果。</p></li>
+                <li class="wsk-step"><h4 class="wsk-step-title">异常派发</h4><p class="wsk-step-desc">异常进入责任人待办并保留轨迹。</p></li>
+                <li class="wsk-step"><h4 class="wsk-step-title">复核发布</h4><p class="wsk-step-desc">复核通过后同步目录与服务等级。</p></li>
+              </ol>
+            </section>
+          </section>
+          <section class="wsk-section wsk-site-section" id="exchange" aria-labelledby="exchange-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="exchange-title">交换任务</h2>
+                <p class="wsk-section-desc">实时、准实时与批量任务的运行状态。</p>
+              </div>
+              <span class="wsk-badge wsk-tone-success">今日 724 批次</span>
+            </div>
+            <div class="wsk-grid-3">
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">实时通道</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-arrow-left-right"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">36</div><p class="wsk-text-xs wsk-muted">CDC 运行中</p></div>
+              </div>
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">调度成功率</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-circle-check"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">99.8%</div><p class="wsk-text-xs wsk-muted">近 24 小时</p></div>
+              </div>
+              <div class="wsk-card wsk-stat">
+                <div class="wsk-card-header wsk-row"><h4 class="wsk-card-title">平均同步延迟</h4><svg class="wsk-icon wsk-muted" aria-hidden="true"><use href="icons.svg#i-timer"/></svg></div>
+                <div class="wsk-card-content"><div class="wsk-stat-value">2.4s</div><p class="wsk-text-xs wsk-muted">核心实时链路</p></div>
+              </div>
+            </div>
+            <div class="wsk-stack" data-collection>
+              <div class="wsk-toolbar">
+                <div class="wsk-toolbar-filters">
+                  <input class="wsk-input wsk-input-sm" type="search" placeholder="筛选任务…" aria-label="筛选任务" data-filter-text="name" />
+                  <select class="wsk-select wsk-select-sm" style="width:9rem" id="exchange-type" name="type" data-filter-select="type" aria-label="任务类型"><option value="">全部类型</option><option value="CDC">CDC</option><option value="流批一体">流批一体</option><option value="批处理">批处理</option><option value="调度任务">调度任务</option></select>
+                </div>
+              </div>
+              <div class="wsk-table-wrap">
+                <table class="wsk-table">
+                  <caption class="wsk-sr-only">数据交换任务运行状态</caption>
+                  <thead><tr><th data-col="name" aria-sort="none"><button class="wsk-sort" type="button" data-sort-key="name">任务名称<svg class="wsk-icon wsk-sort-none" aria-hidden="true"><use href="icons.svg#i-arrow-up-down"/></svg><svg class="wsk-icon wsk-sort-asc" aria-hidden="true"><use href="icons.svg#i-arrow-up"/></svg><svg class="wsk-icon wsk-sort-desc" aria-hidden="true"><use href="icons.svg#i-arrow-down"/></svg></button></th><th>类型</th><th>周期</th><th>最近执行</th><th>处理量</th><th>状态</th><th><span class="wsk-sr-only">操作</span></th></tr></thead>
+                  <tbody>
+                    <tr data-row data-name="客户画像实时同步" data-type="CDC">
+                      <th scope="row" class="wsk-strong">客户画像实时同步</th><td>CDC</td><td>实时</td><td>2 分钟前</td><td class="wsk-mono">184K 行</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                      <td><button class="wsk-btn wsk-btn-ghost wsk-btn-icon wsk-btn-sm" type="button" popovertarget="exchange-row-menu" aria-label="打开客户画像实时同步的操作菜单"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-ellipsis"/></svg></button></td>
+                    </tr>
+                    <tr data-row data-name="交易明细准实时汇聚" data-type="流批一体">
+                      <th scope="row" class="wsk-strong">交易明细准实时汇聚</th><td>流批一体</td><td>5 分钟</td><td>1 分钟前</td><td class="wsk-mono">426K 行</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                      <td><button class="wsk-btn wsk-btn-ghost wsk-btn-icon wsk-btn-sm" type="button" popovertarget="exchange-row-menu" aria-label="打开交易明细准实时汇聚的操作菜单"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-ellipsis"/></svg></button></td>
+                    </tr>
+                    <tr data-row data-name="库存快照入仓" data-type="批处理">
+                      <th scope="row" class="wsk-strong">库存快照入仓</th><td>批处理</td><td>15 分钟</td><td>8 分钟前</td><td class="wsk-mono">76K 行</td><td><span class="wsk-badge wsk-tone-success">正常</span></td>
+                      <td><button class="wsk-btn wsk-btn-ghost wsk-btn-icon wsk-btn-sm" type="button" popovertarget="exchange-row-menu" aria-label="打开库存快照入仓的操作菜单"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-ellipsis"/></svg></button></td>
+                    </tr>
+                    <tr data-row data-name="经营指标日结" data-type="调度任务">
+                      <th scope="row" class="wsk-strong">经营指标日结</th><td>调度任务</td><td>每日</td><td>06:10</td><td class="wsk-mono">864 张表</td><td><span class="wsk-badge wsk-tone-warning">等待下次执行</span></td>
+                      <td><button class="wsk-btn wsk-btn-ghost wsk-btn-icon wsk-btn-sm" type="button" popovertarget="exchange-row-menu" aria-label="打开经营指标日结的操作菜单"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-ellipsis"/></svg></button></td>
+                    </tr>
+                    <tr class="wsk-table-empty" data-empty hidden><td colspan="7">没有匹配的任务。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="wsk-pop wsk-pop-w56" id="exchange-row-menu" popover role="menu" aria-label="任务操作" data-align="end">
+                <button class="wsk-menu-item" role="menuitem" type="button" data-row-toast="已触发「{name}」立即执行（演示）"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-refresh"/></svg>立即执行</button>
+                <button class="wsk-menu-item" role="menuitem" type="button" data-row-toast="已暂停「{name}」（演示）"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-timer"/></svg>暂停调度</button>
+                <button class="wsk-menu-item" role="menuitem" type="button" data-row-toast="正在打开「{name}」的运行日志（演示）"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-file-text"/></svg>运行日志</button>
+              </div>
+            </div>
+          </section>
+          <section class="wsk-section wsk-site-section" id="services" aria-labelledby="services-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="services-title">服务编排</h2>
+                <p class="wsk-section-desc">围绕主题封装标准数据服务，统一版本、权限与审计。</p>
+              </div>
+              <span class="wsk-badge wsk-badge-outline">86 个服务</span>
+            </div>
+            <div class="wsk-grid-2">
+              <article class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-mono wsk-muted wsk-text-xs">01</span><h3 class="wsk-card-title">统一查询服务</h3><p class="wsk-card-desc">为多源异构数据提供统一访问入口，屏蔽底层存储差异。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-badge wsk-badge-secondary">面向经营分析</span></div>
+              </article>
+              <article class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-mono wsk-muted wsk-text-xs">02</span><h3 class="wsk-card-title">指标口径服务</h3><p class="wsk-card-desc">统一计算口径、版本和发布流程，支持指标复用。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-badge wsk-badge-secondary">面向管理驾驶舱</span></div>
+              </article>
+              <article class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-mono wsk-muted wsk-text-xs">03</span><h3 class="wsk-card-title">主题数据服务</h3><p class="wsk-card-desc">围绕客户、交易、库存等主题封装标准数据接口。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-badge wsk-badge-secondary">面向业务系统</span></div>
+              </article>
+              <article class="wsk-card" style="--gap:1rem">
+                <div class="wsk-card-header"><span class="wsk-mono wsk-muted wsk-text-xs">04</span><h3 class="wsk-card-title">权限审计服务</h3><p class="wsk-card-desc">记录访问申请、授权、调用和导出行为。</p></div>
+                <div class="wsk-card-footer"><span class="wsk-badge wsk-badge-secondary">面向安全合规</span></div>
+              </article>
+            </div>
+            <div class="wsk-card">
+              <div class="wsk-card-header">
+                <h3 class="wsk-card-title">编排能力</h3>
+              </div>
+              <div class="wsk-card-content">
+                <ul class="wsk-row wsk-wrap"><li><span class="wsk-badge wsk-badge-outline">服务版本管理</span></li><li><span class="wsk-badge wsk-badge-outline">访问策略配置</span></li><li><span class="wsk-badge wsk-badge-outline">流量与调用审计</span></li><li><span class="wsk-badge wsk-badge-outline">跨域查询编排</span></li><li><span class="wsk-badge wsk-badge-outline">指标口径复用</span></li><li><span class="wsk-badge wsk-badge-outline">数据产品发布</span></li></ul>
+              </div>
+            </div>
+          </section>
+          <section class="wsk-section wsk-site-section" id="onboarding" aria-labelledby="onboarding-title">
+            <div class="wsk-section-head">
+              <div class="wsk-stack" style="--gap:0.375rem">
+                <h2 class="wsk-section-title" id="onboarding-title">接入规范</h2>
+                <p class="wsk-section-desc">接入方式、示例查询与接入流程。</p>
+              </div>
+              <span class="wsk-badge wsk-badge-outline">SQL / CDC / API</span>
+            </div>
+            <div class="wsk-grid-7">
+              <div class="wsk-card wsk-span-4">
+                <div class="wsk-card-header"><h3 class="wsk-card-title">查询示例</h3><p class="wsk-card-desc">只读取通过质量校验的当日数据。</p></div>
+                <div class="wsk-card-content">
+                  <pre class="wsk-code"><code><span class="wsk-tok-keyword">SELECT</span> customer_id, risk_level, updated_at
+<span class="wsk-tok-keyword">FROM</span> fabric.customer_profile
+<span class="wsk-tok-keyword">WHERE</span> biz_date = <span class="wsk-tok-keyword">CURRENT_DATE</span>
+  <span class="wsk-tok-keyword">AND</span> data_quality_status = <span class="wsk-tok-string">'PASS'</span>;</code></pre>
+                </div>
+              </div>
+              <div class="wsk-card wsk-span-3">
+                <div class="wsk-card-header">
+                  <h3 class="wsk-card-title">接入流程状态</h3>
+                  <p class="wsk-card-desc">最近任务</p>
+                </div>
+                <div class="wsk-card-content">
+                  <div class="wsk-stack" style="--gap:0.75rem">
+                    <div class="wsk-alert wsk-alert-success" role="status"><svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-circle-check"/></svg><p class="wsk-alert-title">暂无异常任务</p><p class="wsk-alert-desc">最近校验：10 分钟前</p></div>
+                    <ul class="wsk-kv">
+                      <li><div><p class="wsk-strong">进行中的接入</p><p class="wsk-muted wsk-text-xs">联调验证阶段</p></div><span class="wsk-kv-value">3</span></li>
+                      <li><div><p class="wsk-strong">本月已上线</p><p class="wsk-muted wsk-text-xs">含 CDC 与 API</p></div><span class="wsk-kv-value">12</span></li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <section class="wsk-section" aria-labelledby="onboarding-flow">
+              <div class="wsk-section-head"><h3 class="wsk-section-title" id="onboarding-flow">接入流程</h3></div>
+              <ol class="wsk-steps" aria-label="接入流程">
+                <li class="wsk-step" data-state="done"><h4 class="wsk-step-title">提交申请</h4><p class="wsk-step-desc">说明业务场景、数据范围和使用周期。</p></li>
+                <li class="wsk-step" data-state="done"><h4 class="wsk-step-title">权限评审</h4><p class="wsk-step-desc">按主题域负责人和数据等级完成审批。</p></li>
+                <li class="wsk-step" aria-current="step"><h4 class="wsk-step-title">联调验证</h4><p class="wsk-step-desc">验证字段映射、质量规则和同步策略。</p></li>
+                <li class="wsk-step" data-state="todo"><h4 class="wsk-step-title">上线运行</h4><p class="wsk-step-desc">接入监控、审计和变更管理流程。</p></li>
+              </ol>
+            </section>
+            <section class="wsk-section" aria-labelledby="onboarding-auth">
+              <div class="wsk-section-head"><h3 class="wsk-section-title" id="onboarding-auth">认证入口</h3></div>
+              <div class="wsk-grid-2">
+                <a class="wsk-card" href="sign-in.html" style="--gap:0.5rem">
+                  <div class="wsk-card-header"><span class="wsk-muted wsk-text-xs wsk-mono">DATA FABRIC</span><h4 class="wsk-card-title">数据中台登录<svg class="wsk-icon wsk-flip" aria-hidden="true"><use href="icons.svg#i-arrow-right"/></svg></h4><p class="wsk-card-desc">统一身份认证，用组织邮箱登录。</p></div>
+                </a>
+                <a class="wsk-card" href="sign-up.html" style="--gap:0.5rem">
+                  <div class="wsk-card-header"><span class="wsk-muted wsk-text-xs wsk-mono">ACCOUNT REQUEST</span><h4 class="wsk-card-title">申请数据中台账号<svg class="wsk-icon wsk-flip" aria-hidden="true"><use href="icons.svg#i-arrow-right"/></svg></h4><p class="wsk-card-desc">提交申请后由管理员审核开通。</p></div>
+                </a>
+              </div>
+            </section>
+          </section>
+        </div>
+      </div>
+    </main>
+    <!-- wsk:shared site-footer start -->
+    <footer class="wsk-site-footer">
+      <div class="wsk-site-bar">
+        <div class="wsk-row wsk-wrap">
+          <span>© 2026 Web Standard Kit</span>
+          <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备00000000号-1</a>
+        </div>
+        <a class="wsk-row" href="https://github.com/KimiChen/wheels/tree/main/web-standard-kit" target="_blank" rel="noopener noreferrer">项目地址<svg class="wsk-icon" aria-hidden="true"><use href="icons.svg#i-external-link"/></svg></a>
+      </div>
+    </footer>
+    <!-- wsk:shared site-footer end -->
+  </body>
+</html>
