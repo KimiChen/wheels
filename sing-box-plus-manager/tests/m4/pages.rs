@@ -104,8 +104,8 @@ async fn login_page_and_assets_need_no_session() {
         "/assets/api.js",
         "/assets/theme.js",
         "/assets/console.css",
-        "/web-standard-kit/style.css",
-        "/web-standard-kit/script.js",
+        "/assets/style.css",
+        "/assets/script.js",
     ] {
         let (status, body, _) = api.get_text(path, None).await;
         assert_eq!(status, StatusCode::OK, "{path} 应免认证可取");
@@ -134,7 +134,7 @@ async fn unknown_page_is_404_not_a_redirect_loop() {
 ///
 /// 指不到的后果不是报错，是**点了什么都不发生**——kit 那一行是
 /// `document.getElementById(...)?.showModal()`，问号把失败吞掉了
-/// （`web-standard-kit/script.js`）。一个按了没反应的按钮比一个没有的按钮
+/// （`assets/script.js`，web-standard-kit 副本）。一个按了没反应的按钮比一个没有的按钮
 /// 更让人困惑，而且不会有任何东西报出来。
 ///
 /// 2026-09-22 删原型遗留的吊销对话框时差点造出这个状态：对话框在 7 个页面里，
@@ -167,7 +167,7 @@ fn 对话框按钮都指向存在的对话框() {
 /// **每个排序按钮排的那个键，模板行上必须真的有。**
 ///
 /// kit 的 `[data-sort]` 处理器比的是 `row.dataset[key]`
-/// （`web-standard-kit/script.js`）。键不在行上时它取到 `undefined`，
+/// （`assets/script.js`，web-standard-kit 副本）。键不在行上时它取到 `undefined`，
 /// `?? ""` 之后所有行比较起来**全部相等**——于是按钮照常响应、
 /// `aria-sort` 照常切、图标照常变成箭头，只有顺序一动不动。
 ///

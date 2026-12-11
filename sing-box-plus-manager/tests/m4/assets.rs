@@ -181,7 +181,7 @@ fn 没配sso时那条说明必须真的显示得出来() {
 
     // 前提：kit 仍然把 `[hidden]` 写成 important，而且整份在 `@layer` 里。
     // 哪天不是了，上面那套绕法就不必要（但也无害）——先红一次，让人重看一遍。
-    let (kit, _) = web::asset("web-standard-kit/style.css").expect("kit 必须嵌入");
+    let (kit, _) = web::asset("assets/style.css").expect("kit 必须嵌入");
     assert!(kit.contains("@layer wsk"), "kit 不再用层叠层：请重看上面那套绕法还需不需要");
     let flat = kit.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("[hidden] { display: none !important; }"), "kit 的 [hidden] 规则变了");
@@ -315,25 +315,25 @@ fn nav_visibility_matches_server_side_table() {
     }
 }
 
-/// `web-standard-kit` 是同仓库的另一个子项目，这里**按摘要锁定**。
+/// `web-standard-kit` 的副本**按摘要锁定**：原样复制自本仓库提交 `6d41d58`，不允许就地修改。
 ///
 /// 与 M0 锁上游节点样例是同一条纪律（`docs/integration-contract.md` §2.3）：
-/// 被依赖的东西可以变，但**不能静默地变**。kit 改了样式或脚本 API，
-/// 这里先红，人再决定是跟还是钉住——而不是某天发现控制台的对话框不弹了。
+/// 被依赖的东西可以变，但**不能静默地变**。有人改了副本，或换版时漏了核对，
+/// 这里先红——而不是某天发现控制台的对话框不弹了。
 ///
-/// 锁红的处置：确认 kit 的改动无害后更新下面的摘要，并在提交信息里写清楚跟的是哪一版。
+/// 跟新版的做法：从新提交整份取出两个文件，更新下面的摘要和 README 里记的来源提交。
 #[test]
 fn kit_is_digest_locked() {
     // (路径, sha256, 字节数)。字节数是给人看的——摘要变了但大小几乎没变，
     // 通常意味着改的是内容而不是新增功能。
     const LOCKED: &[(&str, &str, usize)] = &[
         (
-            "web-standard-kit/style.css",
+            "assets/style.css",
             "48781d1d6fa6c41101319f71cfe60ed7c118fc74b9be9e15753b6d89316cfeaa",
             86620,
         ),
         (
-            "web-standard-kit/script.js",
+            "assets/script.js",
             "47e39907b283cbd862fee703aa147cd9e947efd6cb4c7db2acd3507b68e2beb0",
             27775,
         ),

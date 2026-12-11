@@ -3,10 +3,10 @@
 //! **静态资源在构建时嵌入，随二进制一起发**（§5：单二进制 + systemd，无构建步骤）。
 //! 这样部署就只有一个文件，不会出现「二进制升了、页面没升」这种半新半旧的状态。
 //!
-//! `web-standard-kit` 是同仓库的另一个子项目，这里按本项目自己的纪律处理：
-//! **构建时嵌入 + 摘要锁定**（`tests/m4/asset_lock.rs`）——
+//! `web-standard-kit` 用的是固定快照的副本（`web/assets/style.css`、`script.js`），
+//! 构建时不读兄弟目录，kit 那边怎么改都不影响这里；副本由
+//! `tests/m4/assets.rs::kit_is_digest_locked` 按摘要锁定——
 //! 与 M0 锁节点样例是同一条（`docs/integration-contract.md` §2.3）。
-//! kit 改了这边不会静默跟着变，锁会先红。
 //!
 //! **一页一个 URL。** 侧栏每条链接对应一个真实页面，不是 hash 路由——
 //! 这让**越权在服务端就能拦住**，而不是先把整个应用发过去再藏。
@@ -116,20 +116,15 @@ const VENDOR: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// `web-standard-kit`。
+/// `web-standard-kit` 的固定快照副本。
 ///
-/// 页面里写的是 `../../web-standard-kit/style.css`——从 `/overview.html` 解析出来
-/// 正好是 `/web-standard-kit/style.css`，而直接用 `file://` 打开时它指向兄弟目录。
-/// **同一个路径两边都成立**，所以页面一个字都不用改，原型预览也还能用。
+/// 原样复制自本仓库提交 `6d41d58` 的 `web-standard-kit/`，不在这里改；
+/// 单独列出来是为了让摘要锁只盯这两个文件。跟新版时整份替换并更新锁与 README。
 const KIT: &[(&str, &str, &str)] = &[
+    ("assets/style.css", include_str!("../../web/assets/style.css"), "text/css; charset=utf-8"),
     (
-        "web-standard-kit/style.css",
-        include_str!("../../../web-standard-kit/style.css"),
-        "text/css; charset=utf-8",
-    ),
-    (
-        "web-standard-kit/script.js",
-        include_str!("../../../web-standard-kit/script.js"),
+        "assets/script.js",
+        include_str!("../../web/assets/script.js"),
         "text/javascript; charset=utf-8",
     ),
 ];

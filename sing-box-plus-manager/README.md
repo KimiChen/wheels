@@ -4,7 +4,7 @@
 > `shadowsocks-rust-plus` 曾作为第二个 provider，已按 D3 去掉——它在协议、计量与配额上
 > 都是前者的子集；本文仍借鉴它的数据模型蓝图、packaging 权限分层与应用层 HMAC 实现
 >
-> 网页标准：本仓库 [`web-standard-kit`](../web-standard-kit/README.md)
+> 网页标准：本仓库 [`web-standard-kit`](../web-standard-kit/README.md)，用的是提交 `6d41d58` 的固定快照副本（见 §4.11）
 >
 > 契约来源：`sing-box-plus/README.md` §4.5 / §4.8 / §4.9 / §5，`sing-box-plus/docs/API.md`，
 > `sing-box-plus/docs/OPERATIONS.md`。**本文不重述节点侧规范，只写主控侧的义务与实现**；
@@ -1026,7 +1026,7 @@ hash 路由、`<dialog>` + `showModal`、WAI-ARIA 键盘模式、`prefers-reduce
 `initMenu` / `initDataTable` / `initDialog` 按固定 id 绑定、只支持单实例，控制台一页多表必然撞车，
 所以 M4 要先把它们改成多实例并回流。**这件事已经做完，而且做得比当时设想的更彻底**——
 kit 现在所有监听器一次性绑在 `document` 上，通过 `closest()` 匹配 `data-*` 契约，不持有元素引用
-（`web-standard-kit/script.js` 的 `mount()`）。同一页面多实例成立，片段替换后也不会产生死控件。
+（kit `script.js` 的 `mount()`，本项目副本在 `web/assets/script.js`）。同一页面多实例成立，片段替换后也不会产生死控件。
 
 本项目要做的只剩一件：**片段替换后调用 `wsk.mount(root)`** 让新节点完成初始渲染，
 省略参数即整个 document，幂等可重复调用。M4 不再有 kit 改造这一项。
@@ -1105,11 +1105,18 @@ python3 -m http.server 8173 --directory <仓库根>
 
 原型与正文的对应关系：
 
-- **样式与脚本相对引用同仓的 `web-standard-kit`**。M4 的做法是**构建时 `include_str!` 嵌入**
-  并按摘要锁定，而不是复制一份进 `assets/`——复制会产生第二个副本，
-  而两个副本里总有一个先过期。页面里写的 `../../web-standard-kit/style.css`
-  从 `/overview.html` 解析出来正好是 `/web-standard-kit/style.css`，
-  直接 `file://` 打开时又指向兄弟目录：**同一个路径两边都成立**，所以页面一个字都不用改。
+- **样式与脚本是 `web-standard-kit` 固定快照的副本**，与 `frp-plus` 的做法相同：
+  `web/assets/style.css`、`web/assets/script.js` 原样复制自本仓库提交
+  `6d41d588b3537b2d2460d73f999d958fd37eb00d` 的 `web-standard-kit/`，构建时与其他资源一起
+  `include_str!` 进二进制，不跨项目读取；kit 那边之后怎么改都不影响这里。
+  副本不允许就地修改，`tests/m4/assets.rs::kit_is_digest_locked` 按摘要锁定；
+  控制台自己的外观写在 `assets/console.css`。跟新版时整份替换两个文件，
+  同步更新摘要锁和这里记的来源提交。核对副本与来源一致：
+
+  ```bash
+  git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/style.css | cmp - sing-box-plus-manager/web/assets/style.css
+  git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js | cmp - sing-box-plus-manager/web/assets/script.js
+  ```
 - **一页一个文件**，外壳（顶栏 / 侧栏 / 页脚 / 对话框）在各页重复，因为原型没有构建步骤；
   M4 由服务端渲染一次，那份重复不存在。改外壳时要么全局替换，要么先写生成脚本。
 - **`assets/console.css` 包含控制台外观与原型角色显隐**；真实实现保留视觉样式，

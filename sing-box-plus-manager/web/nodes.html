@@ -9,8 +9,8 @@
   数据全部是假的。凡是字节口径的数字都写成十进制字符串（C3），
   页面只做格式化，不做数值运算。
 
-  样式与脚本暂时相对引用同仓的 web-standard-kit；M4 打包时按 §5 的口径
-  vendored 进 assets/ 随二进制发布。需经 HTTP 打开（相对路径），不要用 file://。
+  样式与脚本是 web-standard-kit 固定快照的副本（assets/style.css、assets/script.js，
+  来源见 README），随二进制发布。页面要调接口，需经 HTTP 打开，不要用 file://。
 -->
 <html lang="zh-CN">
   <head>
@@ -20,9 +20,9 @@
     <meta name="robots" content="noindex, nofollow" />
     <title>节点 · proxy-manager 控制台</title>
     <script src="assets/theme.js"></script>
-    <link rel="stylesheet" href="../../web-standard-kit/style.css" />
+    <link rel="stylesheet" href="assets/style.css" />
     <link rel="stylesheet" href="assets/console.css" />
-    <script src="../../web-standard-kit/script.js" defer></script>
+    <script src="assets/script.js" defer></script>
     <script src="assets/app.js" defer></script>
     <script src="assets/api.js" defer></script>
   </head>
