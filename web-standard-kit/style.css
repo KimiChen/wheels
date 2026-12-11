@@ -1817,19 +1817,19 @@
 
   /* ============================================================
    * 站点外壳：标准组件、数据中台参考、社区论坛用顶栏导航，不带侧栏
-   * 灰底白卡加居中版心，是网站而不是后台的观感；颜色全部由现有令牌混出
+   * 外观向后台看齐：白底、卡片细边框、文字导航，不另加装饰；颜色全部取现有令牌
    * ============================================================ */
   .wsk-site {
-    --site-width: 78rem;
+    --site-width: 80rem;
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
-    background: light-dark(color-mix(in oklch, var(--muted) 70%, var(--background)), var(--background));
+    background: var(--background);
   }
   .wsk-site-bar {
     display: flex;
     align-items: center;
-    gap: 0.75rem 1rem;
+    gap: 0.75rem 1.5rem;
     width: 100%;
     max-width: var(--site-width);
     margin-inline: auto;
@@ -1841,11 +1841,11 @@
     top: 0;
     z-index: 20;
     border-bottom: 1px solid var(--border);
-    background: linear-gradient(color-mix(in oklch, var(--primary) 5%, var(--background)), var(--background));
-    & .wsk-site-bar { flex-wrap: wrap; min-height: var(--header-height); padding-block: 0.625rem; }
-    & .wsk-header-actions { margin-inline-start: 0; }
+    background: color-mix(in oklch, var(--background) 85%, transparent);
+    backdrop-filter: blur(8px);
+    & .wsk-site-bar { flex-wrap: wrap; min-height: var(--header-height); }
   }
-  .wsk-site-brand { display: inline-flex; align-items: center; gap: 0.625rem; margin-inline-end: auto; font-size: 0.9375rem; }
+  .wsk-site-brand { display: inline-flex; align-items: center; gap: 0.625rem; font-size: 0.9375rem; }
   .wsk-site-mark {
     display: grid;
     place-items: center;
@@ -1857,109 +1857,66 @@
     font-size: 0.75rem;
     font-weight: 700;
   }
-  /* 视图切换：窄屏单独占一行并可横向滚动 */
+  /* 视图切换与后台顶栏的分区导航同款；窄屏单独占一行并可横向滚动 */
   .wsk-site-nav {
     display: flex;
     order: 3;
     width: 100%;
-    gap: 0.25rem;
-    padding: 0.1875rem;
+    gap: 1.25rem;
+    padding-block-end: 0.75rem;
     overflow-x: auto;
-    border-radius: var(--radius);
-    background: var(--muted);
-    @media (min-width: 768px) { order: 0; width: auto; }
+    @media (min-width: 768px) { order: 0; width: auto; padding-block-end: 0; }
     & a {
-      flex: 1 0 auto;
-      padding: 0.375rem 0.75rem;
-      border-radius: calc(var(--radius) - 4px);
       color: var(--muted-foreground);
       font-size: 0.875rem;
       font-weight: 500;
-      text-align: center;
       white-space: nowrap;
-      transition: color 0.15s, background-color 0.15s;
+      transition: color 0.15s;
       &:hover { color: var(--foreground); }
-      &[aria-current="page"] { background: var(--background); color: var(--foreground); box-shadow: var(--shadow-sm); }
+      &[aria-current="page"] { color: var(--primary); }
     }
   }
+  .wsk-site-header .wsk-header-actions { margin-inline-start: auto; }
   .wsk-site-main {
     display: grid;
     flex: 1;
-    gap: 2.5rem;
+    gap: 1.5rem;
     align-content: start;
     width: 100%;
     max-width: var(--site-width);
     margin-inline: auto;
-    padding: 2rem 1rem 4rem;
-    @media (min-width: 768px) { gap: 3rem; padding: 3rem 2rem 5rem; }
+    padding: 1.5rem 1rem 4rem;
+    @media (min-width: 768px) { padding: 2.5rem 2rem 5rem; }
     /* 窄屏顶栏是两行，锚点要多让一些 */
-    & [id] { scroll-margin-top: 7.5rem; @media (min-width: 768px) { scroll-margin-top: calc(var(--header-height) + 1.5rem); } }
+    & [id] { scroll-margin-top: 7rem; @media (min-width: 768px) { scroll-margin-top: calc(var(--header-height) + 1.5rem); } }
   }
-  .wsk-site-hero { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-  .wsk-site-title { font-size: clamp(2rem, 1.5rem + 2vw, 2.75rem); font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; }
-  .wsk-site-lead { max-width: 42rem; color: var(--muted-foreground); font-size: 1.0625rem; }
-  /* 论坛页沿用通用页头，在站点外壳里放大到与首屏标题一致 */
-  .wsk-site .wsk-page-title { font-size: clamp(2rem, 1.5rem + 2vw, 2.75rem); font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; }
-  .wsk-site .wsk-page-desc { font-size: 1.0625rem; }
-  .wsk-site-index {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 1.25rem;
-    padding: 0.75rem 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--card);
-    box-shadow: var(--shadow-xs);
-    & strong { color: var(--muted-foreground); font-size: 0.8125rem; font-weight: 500; }
-    & div { display: flex; flex-wrap: wrap; gap: 0.25rem; }
-    & a { padding: 0.25rem 0.625rem; border-radius: 999px; font-size: 0.875rem; &:hover { background: var(--accent); } }
+  .wsk-site-hero { display: grid; gap: 0.5rem; }
+  .wsk-section-intro { display: grid; gap: 0.25rem; }
+  .wsk-section-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+  /* 站点页标题只比后台页头大一级；论坛页沿用通用页头，取同一字号 */
+  .wsk-site-title, .wsk-site .wsk-page-title { font-size: 1.875rem; font-weight: 700; line-height: 2.25rem; letter-spacing: -0.025em; }
+  .wsk-site-lead { max-width: 48rem; color: var(--muted-foreground); font-size: 1.0625rem; }
+  .wsk-site-section {
+    gap: 1.25rem;
+    & .wsk-section-title { font-size: 1.25rem; letter-spacing: -0.0125em; }
   }
-  /* 节标题：左侧主色竖条，右侧英文小标签或状态徽章 */
-  .wsk-site-section > .wsk-section-head {
-    align-items: flex-start;
-    & .wsk-section-title {
-      display: flex;
-      align-items: center;
-      gap: 0.625rem;
-      font-size: 1.375rem;
-      &::before {
-        content: "";
-        flex-shrink: 0;
-        inline-size: 0.25rem;
-        block-size: 1.05em;
-        border-radius: 999px;
-        background: linear-gradient(var(--primary), color-mix(in oklch, var(--primary) 35%, var(--chart-2)));
-      }
-    }
-  }
+  /* 节与节之间用分隔线隔开，不加竖条等装饰 */
+  .wsk-site-section + .wsk-site-section { padding-top: 2.5rem; border-top: 1px solid var(--border); }
   .wsk-section-desc { color: var(--muted-foreground); font-size: 0.875rem; }
-  .wsk-kicker {
-    flex-shrink: 0;
-    padding: 0.125rem 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--card);
-    color: var(--muted-foreground);
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    letter-spacing: 0.08em;
-  }
   .wsk-tone-primary { background: color-mix(in oklch, var(--primary) 12%, transparent); color: var(--primary); border-color: color-mix(in oklch, var(--primary) 30%, transparent); }
   .wsk-site-footer {
     border-top: 1px solid var(--border);
-    background: var(--background);
     color: var(--muted-foreground);
     font-size: 0.8125rem;
-    & .wsk-site-bar { flex-wrap: wrap; justify-content: space-between; padding-block: 1.25rem; }
+    & .wsk-site-bar { flex-wrap: wrap; justify-content: space-between; padding-block: 1.5rem; }
     & a { gap: 0.25rem; &:hover { color: var(--foreground); } }
   }
 
-  /* —— 文档式左导航（数据中台参考）：宽屏吸顶成一列，窄屏收成横向滚动条 —— */
+  /* —— 文档式长页：宽屏是吸顶左目录，条目与后台侧栏项同款；窄屏收成横向滚动条 —— */
   /* 列宽用 minmax(0, …)：否则宽表格会把单列撑出视口 */
-  .wsk-docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; @media (min-width: 1024px) { grid-template-columns: 13.5rem minmax(0, 1fr); gap: 2.5rem; } }
+  .wsk-docs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; @media (min-width: 1024px) { grid-template-columns: 13rem minmax(0, 1fr); gap: 3rem; } }
   .wsk-docs-aside { align-self: stretch; }
-  .wsk-docs-content { display: grid; gap: 3rem; align-content: start; min-width: 0; }
+  .wsk-docs-content { display: grid; gap: 2.5rem; align-content: start; min-width: 0; }
   .wsk-docs-nav {
     display: flex;
     gap: 0.25rem;
@@ -1968,28 +1925,30 @@
     border-bottom: 1px solid var(--border);
     @media (min-width: 1024px) {
       position: sticky;
-      top: calc(var(--header-height) + 1.5rem);
+      top: calc(var(--header-height) + 2.5rem);
       flex-direction: column;
-      padding-inline-end: 1.25rem;
+      gap: 0.125rem;
+      padding: 0;
       overflow: visible;
       border-bottom: 0;
-      border-inline-end: 1px solid var(--border);
     }
     & a {
-      padding: 0.375rem 0.75rem;
+      display: flex;
+      align-items: center;
+      height: 2rem;
+      padding-inline: 0.625rem;
       border-radius: calc(var(--radius) - 2px);
       color: var(--muted-foreground);
       font-size: 0.875rem;
       white-space: nowrap;
       transition: color 0.15s, background-color 0.15s;
-      &:hover { background: var(--accent); color: var(--foreground); }
-      &[aria-current="location"] { background: color-mix(in oklch, var(--primary) 10%, transparent); color: var(--primary); font-weight: 500; }
+      &:hover { background: var(--accent); color: var(--accent-foreground); }
+      &[aria-current="location"] { background: var(--accent); color: var(--foreground); font-weight: 500; }
     }
   }
-  .wsk-docs-brand {
+  .wsk-docs-label {
     display: none;
-    @media (min-width: 1024px) { display: grid; gap: 0.125rem; padding: 0 0.75rem 1rem; }
-    & span { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 0.6875rem; letter-spacing: 0.12em; }
+    @media (min-width: 1024px) { display: flex; align-items: center; height: 2rem; padding-inline: 0.625rem; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
   }
 
   /* ============================================================

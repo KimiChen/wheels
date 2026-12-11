@@ -37,7 +37,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 | 错误（独立） | `401.html`、`403.html`、`404.html`、`500.html`、`503.html`，不含侧栏，可直接配给 Web 服务器做错误页 |
 | 设置 | `settings.html` 个人资料、`settings-account.html` 账户、`settings-appearance.html` 外观、`settings-notifications.html` 通知、`settings-display.html` 显示 |
 | 其他 | `help-center.html` 帮助中心（即将推出）；侧栏另有「标准组件」入口，通往站点页面 |
-| 站点 | `default.html` 标准组件（操作、表单、导航、反馈与状态、数据表格、社区组件、正文排版 7 节，顶部有组件目录）、`reference.html` 数据中台参考（总览加数据目录、数据治理、交换任务、服务编排、接入规范 5 节，左侧文档式导航）、`forum.html` 社区论坛参考、`forum-post.html` 主题详情 |
+| 站点 | `default.html` 标准组件（操作、表单、导航、反馈与状态、数据表格、社区组件、正文排版 7 节，左侧文档式导航）、`reference.html` 数据中台参考（总览加数据目录、数据治理、交换任务、服务编排、接入规范 5 节，左侧文档式导航）、`forum.html` 社区论坛参考、`forum-post.html` 主题详情 |
 
 演示数据（任务、用户、应用、聊天、数据资产、主题）都写在 HTML 里，增删改只在页面内生效，刷新即还原。
 
@@ -51,11 +51,12 @@ python3 -m http.server 8000 --bind 127.0.0.1
 
 ## 站点外壳
 
-站点页面在 `<body class="wsk-site">` 上换掉后台外壳：没有侧栏，顶栏 `.wsk-site-header` 放品牌、三个视图切换和「后台模板」入口，`<main class="wsk-site-main">` 居中、最宽 78rem，底部 `.wsk-site-footer`。灰底白卡、顶栏的淡主色渐变都由现有令牌混出，没有另加令牌。
+站点页面在 `<body class="wsk-site">` 上换掉后台外壳：没有侧栏，顶栏 `.wsk-site-header` 放品牌、三个视图切换和「后台模板」入口，`<main class="wsk-site-main">` 居中、最宽 80rem，底部 `.wsk-site-footer`。外观与后台一致：白底、卡片细边框，视图切换与后台顶栏的分区导航同款，不另加装饰和令牌。
 
 - 视图切换是普通链接，当前项由脚本按 `data-nav` 标出；一个链接可以对应多个页面，例如 `data-nav="forum forum-post"`。
-- 长页面分节用 `<section class="wsk-section wsk-site-section">`：节标题左侧有主色竖条，右侧放英文小标签 `.wsk-kicker` 或状态徽章，标题下可加 `.wsk-section-desc`。
-- 文档式布局用 `.wsk-docs`（`.wsk-docs-aside` 加 `.wsk-docs-content`）：宽屏是 13.5rem 吸顶左导航，窄屏收成横向滚动条；导航放在 `nav.wsk-docs-nav[data-scrollspy]` 里，滚动时自动高亮当前一节。
+- 页面标题用 `.wsk-site-hero`，里面的 `.wsk-site-title` 只比后台页头大一级；论坛页沿用通用页头 `.wsk-page-head`，字号与之相同。
+- 长页面分节用 `<section class="wsk-section wsk-site-section">`，节与节之间用分隔线隔开；节头 `.wsk-section-intro` 里放 `.wsk-section-heading`（标题加可选的状态徽章）和说明 `.wsk-section-desc`。
+- 文档式布局用 `.wsk-docs`（`.wsk-docs-aside` 加 `.wsk-docs-content`）：宽屏是 13rem 吸顶左导航，条目与后台侧栏项同款，窄屏收成横向滚动条；导航放在 `nav.wsk-docs-nav[data-scrollspy]` 里，滚动时自动高亮当前一节，分组小标题用 `.wsk-docs-label`。
 
 ## 共享块与批量替换
 
