@@ -2,8 +2,7 @@
 
 `scripts/frp.py` 是 Python 3.11+ 标准库 CLI；运行平台为 macOS/Linux，需要 Git、
 本机 Go 1.26.6+、Node.js 与 npm。输出包含 SQLite 节点存储、可选 TSDB 与 GitHub 管理登录。
-原生 frpc/frps 功能和
-Dashboard 保留；通过 `[telemetry]` / `[monitor]` 显式启用独立采集、探测、存储与网页。
+保留原生 frpc/frps 功能和 Dashboard。通过 `[telemetry]` / `[monitor]` 显式启用独立采集、探测、存储与网页。
 
 从 `frp-plus/` 运行：
 
@@ -73,7 +72,7 @@ dist/<本机OS>-<本机架构>/         --native 产物
 - 仅将 `agent/`、`monitor/`、`shared/`、`web/`、`overview/` 映射到
   `extension/frpmonitor/`；使用上游 `github.com/fatedier/frp` module。
   `frp-plus-overview` 从 `extension/frpmonitor/overview/cmd/frp-plus-overview` 构建，
-  不带 frpc/frps 构建标签，只依赖标准库和内嵌公开网页。
+  不带 frpc/frps 构建标签，复用标准库、共享公开数据类型和内嵌公开网页。
   扩展中的 symlink、`.env*`、依赖目录和嵌套 Go module 会被拒绝。
 - 原生 Dashboard 来自同一固定上游源码的 `web/frpc` 与 `web/frps`，使用该树
   的 `web/package-lock.json` 执行 `npm ci` 及两个 workspace 的 `npm run build`。
@@ -92,12 +91,7 @@ dist/<本机OS>-<本机架构>/         --native 产物
   多架构构建也可能只完成前一个目标；应以命令退出码和最终 JSON 为成功依据，
   不将失败后残留目录当作本轮成功产物。
 
-发布包只包含三个二进制、`BUILD.json`、`LICENSE`、`LICENSE.monitor-probe`、`THIRD_PARTY_NOTICES.md`、
-`upstream.lock`、SQLite/TSDB 依赖许可证 `licenses/`、`scripts/ops.py`、`scripts/local.py`、
-`monitor/control/schema.sql`、
-`packaging/README.md`、`packaging/nginx.conf.example`、`.env.example`、说明及包内 `SHA256SUMS`。许可证使用
-文件名白名单并保留来源目录；不会打包 `.env`、本地运行数据、
-上游临时树、npm 依赖目录或源码。`package` 失败时同样不能沿用残留发布包。
+发布包包含三个二进制、`BUILD.json`、锁文件、许可证、`PACKAGE_FILES` 列明的初始化和备份脚本、控制库 SQL、三地域配置与反代模板，以及校验清单。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
 
 ## 离线脚本测试
 
@@ -124,15 +118,15 @@ FRP 实际转发与重连验收另见 `tests/README.md`。
 | `FRP_GITHUB_CLIENT_ID` | GitHub OAuth App 的客户端 ID |
 | `FRP_GITHUB_CLIENT_SECRET_FILE` | 外部私有密钥文件路径 |
 | `FRP_GITHUB_CALLBACK_URL` | 管理入口 HTTPS callback |
-| `FRP_GITHUB_ADMIN_USERS` | 逗号分隔的 GitHub 个人账号用户名允许列表 |
+| `FRP_GITHUB_ADMIN_IDS` | 逗号分隔的 GitHub 数字账户 ID，最多 32 项 |
 
 OAuth 四项一起配置；全部留空时管理登录不可用，公开监控和节点上报仍可运行。
 工具只按 UTF-8 读取字面量，不执行 shell 或展开凭据。其他 `.env` 键不传入运行进程。
 读取时拒绝符号链接和特殊文件，打开后核验常规文件类型，最多读取 1 MiB。
 
 初始化在 `data/local/` 创建 `control.sqlite`，预置自增数字 ID 的本地节点、节点令牌
-摘要和可信 FRP 绑定；生成独立 FRP/节点 Token、TOML 与带回环 SAN 的 30 天自签证书。
-目录 0700，文件 0600；不覆盖已有目录，新建库使用 v5；现有 v4 由主控启动时升级。可用
+摘要；生成独立 FRP/节点 Token、TOML 与带回环 SAN 的 30 天自签证书。
+目录 0700，文件 0600；不覆盖已有目录，新建库使用 v13。有效 v4 至 v12 库在主控启动时封存并升级。可用
 `--directory data/another-demo` 新建安装；`--http` 显式选择回环明文开发。
 证书不加入系统信任，也不跳过 TLS 验证。
 
@@ -140,7 +134,7 @@ OAuth 四项一起配置；全部留空时管理登录不可用，公开监控�
 目录不是 SQLite 文件，不需要独立服务。
 `init --probes` 在 `settings.probe_json` 中生成本机 FRP 端口探测，同时明确授权该 agent
 访问私网/回环。后续探测修改由管理 API 写入控制库；目标和 Token 不进入公开网页。
-管理员访问 `/admin/` 后跳转 GitHub 登录，初始化不生成管理员登录令牌。
+管理员在 `/admin/` 选择 GitHub 登录。只有配置的数字 ID 可以登录，初始化不生成管理员令牌。
 
 `python3 scripts/local.py run` 先检查演示目录中 `local.crt` 的有效期，再使用 native `verify` 校验配置，最后启动当前平台
 `dist/<OS>-<ARCH>/` 的两个程序。自定义构建输出目录需直接使用相应二进制。

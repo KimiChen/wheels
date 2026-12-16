@@ -31,7 +31,7 @@ func testConfigurationRefresh(t *testing.T) *Service {
 			t.Error(err)
 		}
 	})
-	if _, err := db.CreateNode(context.Background(), control.DefaultNodeConfig("before"), tokenHash(strings.Repeat("a", 43)), nil); err != nil {
+	if _, err := db.CreateNode(context.Background(), control.DefaultNodeConfig("before"), tokenHash(strings.Repeat("a", 43))); err != nil {
 		t.Fatal(err)
 	}
 	// No listener or background refresh: the two phases can be interleaved
@@ -47,12 +47,11 @@ func testConfigurationRefresh(t *testing.T) *Service {
 
 func pendingConfigurationRead(t *testing.T, s *Service) configurationRead {
 	t.Helper()
-	read := configurationRead{configs: s.configs.Load(), tasks: s.tasks.Load(), groups: s.groups.Load()}
+	read := configurationRead{configs: s.configs.Load(), tasks: s.tasks.Load()}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	read.nodes, read.nodeErr = s.control.Nodes(ctx)
 	read.taskData, read.taskErr = s.control.ReadProbes(ctx)
-	read.groupData, read.groupErr = s.control.Groups(ctx)
 	if read.nodeErr != nil || read.taskErr != nil {
 		t.Fatalf("read pending configuration: %v, %v", read.nodeErr, read.taskErr)
 	}

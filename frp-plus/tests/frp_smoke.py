@@ -125,7 +125,7 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
         common = (f'auth.method = "token"\nauth.token = "{token}"\n'
                   'log.to = "console"\nlog.level = "info"\nlog.disablePrintColor = true\n')
         database, token_file = directory / "control.sqlite", directory / "agent.token"
-        local.control_database(database, node_name="Protocol test", token=monitor_token, server_id="protocol")
+        local.control_database(database, node_name="Protocol test", token=monitor_token)
         write_private(token_file, monitor_token + "\n")
         server_config, agent_config, visitor_config = [directory / name for name in ("frps.toml", "frpc.toml", "visitor.toml")]
         text = (f'bindAddr = "{LOOPBACK}"\nproxyBindAddr = "{LOOPBACK}"\nbindPort = {control_port}\n'

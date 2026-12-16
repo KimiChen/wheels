@@ -217,3 +217,35 @@ func TestHistoryRoutesAndStoreFailureIsolation(t *testing.T) {
 		<-s.queries
 	}
 }
+
+// Exercise the real long-lived writer. A newly authenticated connection also
+// receives the initial list, which alone would hide a missing refresh branch.
+func TestLiveProbeTaskReplacementAndCancellation(t *testing.T) {
+	cfg, token := p2Config(t)
+	cfg.HistoryDataPath = ""
+	s, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	putTasks(t, s, 2, "127.0.0.1:8080")
+	c := dialProbes(t, s, token)
+	for i, want := range []string{"127.0.0.1:8081", ""} {
+		version := uint64(i + 3)
+		putTasks(t, s, version, want)
+		c.SetReadDeadline(time.Now().Add(4 * time.Second))
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("probe revision %d not delivered: %v", version, err)
+		}
+		frame, err := shared.DecodeFrame(data)
+		if err != nil || frame.PingTasks == nil || frame.PingTasks.Version != version ||
+			frame.PingTasks.SessionID != "p2-session" || frame.PingTasks.Sequence != version-1 {
+			t.Fatalf("incorrect task revision %d", version)
+		}
+		tasks := frame.PingTasks.Tasks
+		if want == "" && len(tasks) != 0 || want != "" && (len(tasks) != 1 || tasks[0].Target != want) {
+			t.Fatalf("wrong tasks for revision %d", version)
+		}
+	}
+}

@@ -8,9 +8,11 @@ observations. SSL_CERT_FILE is restricted to disposable child processes.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import ExitStack
 import copy
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -23,9 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
-from frp_config_smoke import ControlFrames, Controller, authenticate_upgrade
 from frp_transport_smoke import require_payload
 from smoke import (Child, LOOPBACK, SmokeFailure, child_environment, echo_matches,
                    echo_server, interrupted, positive_timeout, reserve_port,
@@ -33,6 +33,103 @@ from smoke import (Child, LOOPBACK, SmokeFailure, child_environment, echo_matche
 
 CAPABILITY = "network.addresses.v1"
 ANSWERS = {4: "8.8.8.8", 6: "2606:4700:4700::1111"}
+
+
+MAX_FRAME = 256 * 1024
+MAX_HEADER = 16384
+
+
+def ws_frame(payload: bytes, opcode: int = 1) -> bytes:
+    if len(payload) > MAX_FRAME or (opcode >= 8 and len(payload) > 125):
+        raise SmokeFailure("controller outbound frame exceeded limit")
+    prefix = bytes([128 | opcode])
+    if len(payload) < 126:
+        return prefix + bytes([len(payload)]) + payload
+    if len(payload) < 65536:
+        return prefix + b"\x7e" + len(payload).to_bytes(2, "big") + payload
+    return prefix + b"\x7f" + len(payload).to_bytes(8, "big") + payload
+
+
+class ControlFrames:
+    """Bounded masked-client parser, including fragments and immediate ping/pong."""
+
+    def __init__(self, observe, control):
+        self.observe, self.control = observe, control
+        self.buffer = bytearray()
+        self.fragment = None
+
+    def feed(self, chunk: bytes) -> None:
+        # The socket reads at most 64 KiB; also bound direct/test callers.
+        if len(chunk) > MAX_FRAME + 14 or len(self.buffer) + len(chunk) > 2 * MAX_FRAME + 28:
+            raise SmokeFailure("controller receive buffer exceeded limit")
+        self.buffer.extend(chunk)
+        while len(self.buffer) >= 2:
+            first, second = self.buffer[:2]
+            opcode, final = first & 15, bool(first & 128)
+            if first & 112 or not second & 128 or opcode not in (0, 1, 8, 9, 10):
+                raise SmokeFailure("controller received invalid WebSocket framing")
+            length, offset = second & 127, 2
+            extra = 2 if length == 126 else 8 if length == 127 else 0
+            if len(self.buffer) < offset + extra:
+                return
+            if extra:
+                length = int.from_bytes(self.buffer[offset:offset + extra], "big")
+                offset += extra
+            if length > MAX_FRAME or (opcode >= 8 and (length > 125 or not final)):
+                raise SmokeFailure("controller inbound frame exceeded limit")
+            if len(self.buffer) < offset + 4 + length:
+                return
+            mask = self.buffer[offset:offset + 4]
+            offset += 4
+            payload = bytes(value ^ mask[index % 4] for index, value in enumerate(self.buffer[offset:offset + length]))
+            del self.buffer[:offset + length]
+            if opcode >= 8:
+                self.control(opcode, payload)
+                continue
+            if opcode == 1:
+                if self.fragment is not None:
+                    raise SmokeFailure("controller received overlapping messages")
+                self.fragment = bytearray()
+            elif self.fragment is None:
+                raise SmokeFailure("controller received orphan continuation")
+            self.fragment.extend(payload)
+            if len(self.fragment) > MAX_FRAME:
+                raise SmokeFailure("controller inbound message exceeded limit")
+            if final:
+                try:
+                    value = json.loads(self.fragment)
+                except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+                    raise SmokeFailure("controller received invalid JSON") from exc
+                self.fragment = None
+                self.observe(value)
+
+
+def authenticate_upgrade(raw: bytes, token: str) -> tuple[int, str]:
+    """Validate credentials before accepting test telemetry."""
+    if len(raw) > MAX_HEADER or not raw.endswith(b"\r\n\r\n"):
+        return 400, ""
+    try:
+        lines = raw.decode("ascii").split("\r\n")
+        if lines[0] != "GET /agent/v1/ws HTTP/1.1":
+            return 400, ""
+        headers = {}
+        for line in lines[1:-2]:
+            key, value = line.split(":", 1)
+            key = key.lower()
+            if key in headers:
+                return 400, ""
+            headers[key] = value.strip()
+        if not hmac.compare_digest(headers.get("authorization", ""), "Bearer " + token):
+            return 401, ""
+        key = headers.get("sec-websocket-key", "")
+        if (headers.get("upgrade", "").lower() != "websocket"
+                or "upgrade" not in [item.strip() for item in headers.get("connection", "").lower().split(",")]
+                or headers.get("sec-websocket-version") != "13"
+                or len(base64.b64decode(key, validate=True)) != 16):
+            return 400, ""
+        return 101, base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    except (ValueError, UnicodeError):
+        return 400, ""
 
 
 class TrustedChild(Child):
@@ -47,10 +144,32 @@ class TrustedChild(Child):
         self.reader.start()
 
 
-class Capture(Controller):
+class Capture:
+    """TLS peer for address and metrics notifications only."""
+
     def __init__(self, certificate, key, token):
         self.network, self.facts = None, None
-        super().__init__(certificate, key, token, hidden=(token,))
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(certificate, key)
+        self.token = token
+        self.lock = threading.Lock()
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind((LOOPBACK, 0))
+        self.listener.listen(4)
+        self.listener.settimeout(.2)
+        self.port = self.listener.getsockname()[1]
+        self.connection, self.session, self.fault = None, None, None
+        self.stopped, self.reports, self.sequence = False, 0, 0
+        self.thread = threading.Thread(target=self._accept, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stopped = True
+        self.listener.close()
+        self.thread.join(timeout=3)
+        if self.thread.is_alive():
+            raise SmokeFailure("address test peer did not stop")
 
     def _observe(self, frame, connection):
         if (not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0"
@@ -69,13 +188,12 @@ class Capture(Controller):
                 if self.session is not None or sequence != 1 or not {"metrics.v1", CAPABILITY} <= set(offered):
                     raise SmokeFailure("native address capability was not negotiated")
                 self.session, self.sequence = session, 1
-                self.sessions += 1
                 self.facts = copy.deepcopy(params.get("facts"))
                 reply = {"jsonrpc": "2.0", "id": frame["id"], "result": {
                     "schema": 1, "session_id": session,
                     "capabilities": [c for c in offered if c in ("metrics.v1", "frp.v1", CAPABILITY)],
                     "report_interval": 1}}
-                self._write(connection, json.dumps(reply).encode())
+                connection.sendall(ws_frame(json.dumps(reply).encode()))
                 return
             if session != self.session or sequence <= self.sequence:
                 raise SmokeFailure("address and metrics observations lost session or sequence ownership")
@@ -84,7 +202,6 @@ class Capture(Controller):
                 if not isinstance(params.get("metrics"), dict) or not isinstance(params.get("facts"), dict):
                     raise SmokeFailure("host observations disappeared during address queries")
                 self.reports += 1
-                self.last_report_at = time.monotonic()
                 self.facts = copy.deepcopy(params["facts"])
             elif method == "network.addresses":
                 value = params.get("snapshot")
@@ -125,7 +242,7 @@ class Capture(Controller):
 
                 def control(opcode, payload):
                     if opcode == 9:
-                        self._write(connection, payload, 10)
+                        connection.sendall(ws_frame(payload, 10))
                     elif opcode == 8:
                         raise ConnectionAbortedError()
 
@@ -154,7 +271,8 @@ class Capture(Controller):
 
     def observation(self):
         with self.lock:
-            self.snapshot()
+            if self.fault:
+                raise SmokeFailure(self.fault)
             return copy.deepcopy(self.network), copy.deepcopy(self.facts), self.reports
 
 
@@ -262,19 +380,17 @@ def run(agent, server, timeout):
         server_config = root / "server.toml"
         write_private(server_config, f'bindAddr = "{LOOPBACK}"\nproxyBindAddr = "{LOOPBACK}"\nbindPort = {control_port}\n'
             f'auth.token = {json.dumps(frp_token)}\nallowPorts = [{{single={remote_port}}}]\nlog.level = "error"\n')
-        managed = root / "managed"
-        managed.mkdir(mode=0o700)
-        store = managed / "store.json"
+        store_dir = root / "native"
+        store_dir.mkdir(mode=0o700)
+        store = store_dir / "store.json"
         original_store = (json.dumps({"proxies": [{"name": "address-smoke", "type": "tcp", "localIP": LOOPBACK,
             "localPort": echo_port, "remotePort": remote_port}], "visitors": []}, separators=(",", ":")) + "\n").encode()
         write_private(store, original_store.decode())
-        write_private(root / "installation.json", '{"format":2,"roles":["agent"],"managed":{"version":1,"root":"managed","store":"store.json"}}\n')
         config = root / "agent.toml"
         base = (f'serverAddr = "{LOOPBACK}"\nserverPort = {control_port}\nloginFailExit = false\n'
             f'auth.token = {json.dumps(frp_token)}\nlog.level = "error"\nstore.path = {json.dumps(str(store))}\n'
             f'[telemetry]\nenabled = true\nendpoint = "wss://127.0.0.1:{peer.port}/agent/v1/ws"\n'
-            f'tokenFile = {json.dumps(str(token_file))}\ncaFile = {json.dumps(str(certificate))}\nintervalSeconds = 1\n'
-            f'[telemetry.configManagement]\nenabled = true\nroot = {json.dumps(str(managed))}\n')
+            f'tokenFile = {json.dumps(str(token_file))}\ncaFile = {json.dumps(str(certificate))}\nintervalSeconds = 1\n')
 
         def launch(mode="enabled"):
             public = (f'\n[telemetry.publicIP]\nenabled = {str(mode == "enabled").lower()}\nintervalSeconds = 30\n'
@@ -295,16 +411,28 @@ def run(agent, server, timeout):
         frps = TrustedChild("address frps", [str(server), "-c", str(server_config)], root, certificate)
         stack.callback(frps.stop)
         active = launch()
-        wait_for("separate IPv4 and IPv6 exit observations", lambda: all(
-            peer.observation()[0] and peer.observation()[0][f"ipv{family}"]["state"] == "fresh"
-            and peer.observation()[0][f"ipv{family}"]["address"] == ANSWERS[family] for family in (4, 6)),
-            (active, frps), timeout)
+
+        def dual_stack_ready():
+            snapshot, _, _ = peer.observation()
+            return snapshot and all(
+                snapshot[f"ipv{family}"]["state"] == "fresh"
+                and snapshot[f"ipv{family}"]["address"] == ANSWERS[family] for family in (4, 6)
+            )
+
+        try:
+            wait_for("separate IPv4 and IPv6 exit observations", dual_stack_ready, (active, frps), timeout)
+        except SmokeFailure as exc:
+            if not all(fixture.counts().values()):
+                raise SmokeFailure(
+                    "both HTTPS listeners must receive traffic. Check the test guest's localhost "
+                    "aliases for 127.0.0.1 and ::1 in /etc/hosts and its temporary TLS trust"
+                ) from exc
+            raise
         first, facts, reports = peer.observation()
         if any(facts.get(f"ipv{family}", {}).get("value") == ANSWERS[family] for family in (4, 6)):
             raise SmokeFailure("exit discovery silently replaced local interface facts")
         if any(fixture.counts()[family] < 1 for family in (4, 6)):
             raise SmokeFailure("address families did not perform independent HTTPS queries")
-        identity = (managed / "identity.json").read_bytes()
         fixture.set_mode("error")
         wait_for("failed refresh with last-known address", lambda: all(
             peer.observation()[0][f"ipv{family}"]["state"] == "stale"
@@ -332,11 +460,9 @@ def run(agent, server, timeout):
             if fixture.counts() != before:
                 raise SmokeFailure("disabled discovery made an outbound query")
             active.stop()
-        if store.read_bytes() != original_store or (managed / "identity.json").read_bytes() != identity:
-            raise SmokeFailure("address configuration restart changed Store or service identity")
-        if list((managed / "operations").glob("*.json")) or (managed / "restore.json").exists():
-            raise SmokeFailure("address queries created a configuration journal or restore gate")
-        print("PASS verified TLS, separate address families, stale evidence, invalid/private rejection, disabled/nil no-query, live metrics and TCP payload, preserved managed Store/identity", flush=True)
+        if store.read_bytes() != original_store:
+            raise SmokeFailure("address configuration restart changed native Store")
+        print("PASS verified TLS, separate address families, stale evidence, invalid/private rejection, disabled/nil no-query, live metrics and TCP payload, preserved native Store", flush=True)
 
 
 def main(argv=None):

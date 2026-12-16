@@ -28,8 +28,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -47,7 +46,7 @@
         "path": "units/master-01.service",
         "sha256": "<SHA256>"
       },
-      "sqlite_schema": 6,
+      "sqlite_schema": 13,
       "failure_restore": {
         "original_directory": "/var/lib/frp-plus",
         "keep_current_as": "<private-same-filesystem-move-aside-directory>",
@@ -63,8 +62,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -98,8 +96,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -133,8 +130,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -168,8 +164,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -203,8 +198,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -238,8 +232,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -273,8 +266,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -308,8 +300,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -343,8 +334,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {
@@ -378,8 +368,7 @@
       "dependency_check": {
         "state": "not_checked",
         "references": [],
-        "store": "not_checked",
-        "active_operation_ids": []
+        "store": "not_checked"
       },
       "stopped": false,
       "archive": {

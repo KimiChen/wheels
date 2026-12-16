@@ -149,12 +149,6 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if s.handleTunnelAdmin(w, r, path) {
 		return
 	}
-	if s.handleAuditAdmin(w, r, path, session.Login) {
-		return
-	}
-	if s.handleConfigAdmin(w, r, path, session.Login) {
-		return
-	}
 	switch path {
 	case "session":
 		if r.Method != http.MethodGet {
@@ -190,27 +184,7 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet, http.MethodPost)
 	case "probes":
 		s.handleAdminProbes(w, r)
-	case "groups":
-		s.handleAdminGroups(w, r, "")
 	default:
-		if strings.HasPrefix(path, "nodes/") && strings.HasSuffix(path, "/frp-detail") {
-			id := strings.TrimSuffix(strings.TrimPrefix(path, "nodes/"), "/frp-detail")
-			if !validNodeID(id) {
-				http.NotFound(w, r)
-				return
-			}
-			s.handleFRPDetail(w, r, id)
-			return
-		}
-		if strings.HasPrefix(path, "groups/") {
-			id := strings.TrimPrefix(path, "groups/")
-			if !validNodeID(id) {
-				http.NotFound(w, r)
-				return
-			}
-			s.handleAdminGroups(w, r, id)
-			return
-		}
 		if strings.HasPrefix(path, "nodes/") {
 			s.mutateNode(w, r, strings.TrimPrefix(path, "nodes/"))
 			return
@@ -222,7 +196,6 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 type adminNode struct {
 	ID              string               `json:"id"`
 	Name            string               `json:"name"`
-	Groups          []NodeGroupRef       `json:"groups"`
 	Session         string               `json:"session"`
 	Freshness       string               `json:"freshness"`
 	LastSeen        *time.Time           `json:"last_seen"`
@@ -232,24 +205,18 @@ type adminNode struct {
 	FRPSummary      PublicFRP            `json:"frp_summary"`
 	Facts           *shared.BrowserFacts `json:"facts"`
 	Network         *adminNetwork        `json:"network"`
-	FRP             *shared.FRP          `json:"frp"`
-	FRPDetailState  string               `json:"frp_detail_state"`
-	FRPDetailAt     *time.Time           `json:"frp_detail_at"`
-	FRPBinding      *shared.FRPBinding   `json:"frp_binding"`
 	Settings        *nodeSettings        `json:"settings"`
 	Billing         *nodeBilling         `json:"billing"`
 	TrafficToday    *nodeToday           `json:"traffic_today"`
 	TrafficPlan     *nodePlan            `json:"traffic_plan"`
 }
 type adminSnapshot struct {
-	GeneratedAt      time.Time           `json:"generated_at"`
-	Nodes            []adminNode         `json:"nodes"`
-	CredentialsState string              `json:"credentials_state"`
-	ProbesState      string              `json:"probes_state"`
-	GroupsState      string              `json:"groups_state"`
-	Groups           []control.NodeGroup `json:"groups"`
-	FRP              Reconciliation      `json:"frp"`
-	NativeAccess     nativeAccess        `json:"native_access"`
+	ServerID         string                `json:"server_id"`
+	GeneratedAt      time.Time             `json:"generated_at"`
+	Nodes            []adminNode           `json:"nodes"`
+	CredentialsState string                `json:"credentials_state"`
+	ProbesState      string                `json:"probes_state"`
+	FRP              shared.ServerSnapshot `json:"frp"`
 }
 
 type adminEncodedSnapshot struct {
@@ -311,20 +278,13 @@ func (s *Service) adminSnapshot() adminSnapshot {
 func (s *Service) adminSnapshotLocked() adminSnapshot {
 	now := time.Now()
 	public := s.snapshotFor(now, true)
-	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready", ProbesState: "ready"}
-	out.NativeAccess = s.nativeAccessSnapshot()
-	out.Groups = []control.NodeGroup{}
-	out.GroupsState = "degraded"
-	if groups := s.groups.Load(); groups != nil && !groups.Failed {
-		out.Groups, out.GroupsState = groups.Groups, "ready"
-	}
+	out := adminSnapshot{ServerID: s.cfg.ServerID, GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready", ProbesState: "ready"}
 	if s.taskError.Load() {
 		out.ProbesState = "degraded"
 	}
 	if s.credentialError.Load() {
 		out.CredentialsState = "degraded"
 	}
-	reconcile := make([]ReconcileNode, 0, len(public.Nodes))
 	s.mu.Lock()
 	for _, p := range public.Nodes {
 		n := s.nodes[p.ID]
@@ -338,20 +298,17 @@ func (s *Service) adminSnapshotLocked() adminSnapshot {
 				facts = &b
 			}
 		}
-		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: facts, FRP: n.frp, FRPBinding: n.credential.FRPBinding, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
-		row.Groups = p.Groups
+		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: facts, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		row.Network = privateNetwork(n, now)
-		_, row.FRPDetailState, row.FRPDetailAt = privateDetail(n, now, p.IntervalSeconds)
 		if configs := s.configs.Load(); configs != nil {
 			if config := (*configs)[p.ID]; config != nil {
 				row.Settings = &nodeSettings{config.NodeConfig, config.ConfigRevision}
 			}
 		}
 		out.Nodes = append(out.Nodes, row)
-		reconcile = append(reconcile, ReconcileNode{ID: p.ID, Binding: n.credential.FRPBinding, Report: n.frp, Fresh: n.conn != nil && p.Freshness == "fresh"})
 	}
 	s.mu.Unlock()
-	out.FRP = Reconcile(s.currentServerSnapshot(now), reconcile)
+	out.FRP = s.currentServerSnapshot(now)
 	return out
 }
 func validName(name string) bool {
@@ -359,13 +316,12 @@ func validName(name string) bool {
 }
 func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Name       string             `json:"name"`
-		FRPBinding *shared.FRPBinding `json:"frp_binding,omitempty"`
+		Name string `json:"name"`
 	}
 	if !decodeAdmin(w, r, &input) {
 		return
 	}
-	if !validName(input.Name) || (input.FRPBinding != nil && input.FRPBinding.Validate() != nil) {
+	if !validName(input.Name) {
 		http.Error(w, "invalid node", 400)
 		return
 	}
@@ -379,7 +335,7 @@ func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 		defer s.configMu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		created, err := s.control.CreateNode(ctx, control.DefaultNodeConfig(input.Name), tokenHash(token), input.FRPBinding)
+		created, err := s.control.CreateNode(ctx, control.DefaultNodeConfig(input.Name), tokenHash(token))
 		if err != nil {
 			s.controlWriteError(err)
 			return nil, err
@@ -415,26 +371,13 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 		methods = []string{http.MethodDelete}
 	case "rotate":
 		methods = []string{http.MethodPost}
-	case "binding":
-		methods = []string{http.MethodPut, http.MethodDelete}
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	if !(action == "" && r.Method == http.MethodDelete || action == "rotate" && r.Method == http.MethodPost || action == "binding" && (r.Method == http.MethodPut || r.Method == http.MethodDelete)) {
+	if !(action == "" && r.Method == http.MethodDelete || action == "rotate" && r.Method == http.MethodPost) {
 		methodNotAllowed(w, methods...)
 		return
-	}
-	var binding *shared.FRPBinding
-	if action == "binding" && r.Method == http.MethodPut {
-		binding = &shared.FRPBinding{}
-		if !decodeAdmin(w, r, binding) {
-			return
-		}
-		if binding.Validate() != nil {
-			http.Error(w, "invalid binding", 400)
-			return
-		}
 	}
 	var token string
 	var err error
@@ -455,14 +398,6 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 			err = s.control.DeleteNode(ctx, id)
 		case "rotate":
 			err = s.control.RotateToken(ctx, id, tokenHash(token))
-		case "binding":
-			// Only the binding change needs the current revision for optimistic
-			// concurrency; delete and rotate carry no preconditions.
-			current, gerr := s.control.Get(ctx, id)
-			if gerr != nil {
-				return gerr
-			}
-			err = s.control.SetBinding(ctx, id, binding, current.ConfigRevision)
 		}
 		if err != nil {
 			s.controlWriteError(err)
@@ -607,8 +542,10 @@ func (s *Service) serverLoop() {
 				s.serverSnapshot.Store(&shared.ServerSnapshot{})
 			}
 		}()
-		v := s.serverProvider()
+		previous := s.serverSnapshot.Load()
+		v := summarizeServer(s.serverProvider(), previous)
 		s.serverSnapshot.Store(&v)
+		s.recordFRPSTotals(v, previous)
 	}
 	update()
 	ticker := time.NewTicker(time.Second)
@@ -635,6 +572,7 @@ func (s *Service) currentServerSnapshot(now time.Time) shared.ServerSnapshot {
 	age := now.Sub(copy.GeneratedAt)
 	if copy.GeneratedAt.IsZero() || age > 5*time.Second || age < -5*time.Second {
 		copy.State = "unavailable"
+		copy.Totals = shared.ServerTotals{}
 		copy.Clients = nil
 		copy.Proxies = nil
 	}

@@ -1,3 +1,11 @@
 {{define "admin/frp.html"}}
-<section data-admin-panel="frp" aria-labelledby="registry-title" hidden><div class="fa-page-heading"><div><h1 id="registry-title">FRP 注册表</h1><p>服务端登记的客户端与隧道，包括未安装监控的 frpc。</p></div></div><div id="server-registry"></div></section>
+<section data-admin-panel="frp" aria-labelledby="frp-title" hidden>
+  <div class="fa-page-heading">
+    <div><h1 id="frp-title">FRP 连接</h1><p id="frp-context">本地域 frps 实际登记的客户端与代理</p></div>
+    <button type="button" class="wsk-button wsk-secondary" data-refresh>刷新</button>
+  </div>
+  <nav id="frp-path" aria-label="连接层级" class="fp-path"></nav>
+  <div id="frp-live"></div>
+  <div id="frp-history"></div>
+</section>
 {{end}}

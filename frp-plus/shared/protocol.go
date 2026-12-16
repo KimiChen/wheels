@@ -164,19 +164,13 @@ type PingResult struct {
 // Frame contains exactly one supported message body.
 // ID is present only for hello, which requires a JSON-RPC response.
 type Frame struct {
-	ID             string
-	Method         string
-	Hello          *Hello
-	Report         *Report
-	FRPDetail      *FRPDetailReport
-	Tunnel         *TunnelReport
-	Network        *NetworkReport
-	ConfigCommand  *ConfigCommand
-	ConfigResult   *ConfigResult
-	RestoreCommand *RestoreCommand
-	RestoreResult  *RestoreResult
-	PingTasks      *PingTasks
-	PingResult     *PingResult
+	ID         string
+	Method     string
+	Hello      *Hello
+	Report     *Report
+	Network    *NetworkReport
+	PingTasks  *PingTasks
+	PingResult *PingResult
 }
 
 // DecodeFrame validates method frames for the v1 application profile of JSON-RPC
@@ -224,46 +218,10 @@ func DecodeFrame(data []byte) (*Frame, error) {
 		if err = decodeObject(wire.Params, f.Report); err == nil {
 			err = f.Report.Validate()
 		}
-	case "frp.detail":
-		f.FRPDetail = new(FRPDetailReport)
-		if err = decodeObject(wire.Params, f.FRPDetail); err == nil {
-			err = f.FRPDetail.Validate()
-		}
-	case "frp.tunnel":
-		f.Tunnel = new(TunnelReport)
-		if err = decodeObject(wire.Params, f.Tunnel); err == nil {
-			err = f.Tunnel.Validate()
-		}
 	case "network.addresses":
 		f.Network = new(NetworkReport)
 		if err = decodeObject(wire.Params, f.Network); err == nil {
 			err = f.Network.Validate()
-		}
-	case "config.command":
-		f.ConfigCommand = new(ConfigCommand)
-		if err = decodeObject(wire.Params, f.ConfigCommand); err == nil {
-			err = f.ConfigCommand.Validate()
-		}
-	case "config.result":
-		f.ConfigResult = new(ConfigResult)
-		if err = decodeObject(wire.Params, f.ConfigResult); err == nil {
-			err = f.ConfigResult.Validate()
-		}
-	case "config.restore.command":
-		if len(data) > MaxRestoreControlBytes {
-			return nil, errors.New("restore frame exceeds byte limit")
-		}
-		f.RestoreCommand = new(RestoreCommand)
-		if err = decodeObject(wire.Params, f.RestoreCommand); err == nil {
-			err = f.RestoreCommand.Validate()
-		}
-	case "config.restore.result":
-		if len(data) > MaxRestoreControlBytes {
-			return nil, errors.New("restore frame exceeds byte limit")
-		}
-		f.RestoreResult = new(RestoreResult)
-		if err = decodeObject(wire.Params, f.RestoreResult); err == nil {
-			err = f.RestoreResult.Validate()
 		}
 	case "ping.tasks":
 		f.PingTasks = new(PingTasks)

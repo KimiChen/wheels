@@ -31,7 +31,14 @@ BINARIES = (
 )
 BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
-BASELINE = "P4 SQLite node control, GitHub administration and optional embedded TSDB"
+PACKAGE_FILES = (
+    "scripts/ops.py", "scripts/ops_checkpoint.py", "scripts/ops_history.py",
+    "scripts/ops_server_checkpoint.py", "scripts/local.py", "monitor/control/schema.sql",
+    "packaging/README.md", "packaging/backup-set.example.json", "packaging/overview.example.json",
+    "packaging/nginx.conf.example", "packaging/nginx-overview.conf.example",
+    "packaging/nginx-vhost.conf.example", ".env.example",
+)
+BASELINE = "P4 native forwarding, private frps metrics, standalone host monitoring and regional overview"
 LOCK_KEYS = {"schema_version", "repository", "tag", "tag_object", "commit", "license"}
 NATIVE_TESTS = (
     "./pkg/config/...", "./pkg/msg/...", "./pkg/util/...", "./pkg/metrics/...",
@@ -370,7 +377,11 @@ class Pipeline:
         prepared = self.prepare()
         env = self.go_environment()
         run(["go", "test", "-mod=readonly", "-trimpath", "-buildvcs=false", *NATIVE_TESTS], cwd=self.source, env=env, capture=False)
-        return {"source_dir": prepared["source_dir"], "implementation": BASELINE, "tested": list(NATIVE_TESTS)}
+        # Unit tests for the offline maintenance command do not need the Vue
+        # dashboards. The build pipeline always embeds and verifies both apps.
+        run(["go", "test", "-mod=readonly", "-trimpath", "-buildvcs=false", "-tags", "noweb", "./cmd/frps"],
+            cwd=self.source, env=env, capture=False)
+        return {"source_dir": prepared["source_dir"], "implementation": BASELINE, "tested": [*NATIVE_TESTS, "./cmd/frps"]}
 
     def web_assets(self) -> dict:
         """Build and verify both native dashboards; never silently select the noweb build tag."""
@@ -501,10 +512,8 @@ class Pipeline:
                                       "frp-plus-overview is a separate read-only page merging the public data of several monitors.\n"
                                       "Operations and systemd instructions: packaging/README.md; tools require Python 3.11+.\n"
                                       "Build provenance and exact Go version: BUILD.json.\n").encode("utf-8")
-            for name in ("scripts/ops.py", "scripts/ops_checkpoint.py", "scripts/ops_history.py", "scripts/ops_server_checkpoint.py", "scripts/local.py", "packaging/README.md", "packaging/backup-set.example.json", "packaging/nginx.conf.example", ".env.example"):
+            for name in PACKAGE_FILES:
                 payload[name] = read_regular(self.root / name)
-            for schema in ("schema.sql", "audit_retention_schema.sql"):
-                payload["monitor/control/" + schema] = read_regular(self.root / "monitor/control" / schema)
             payload["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(payload.items())).encode("utf-8")
             basename = f"frp-plus-{self.lock['tag']}-{manifest['target'].replace('/', '-')}"
             path = self.output / (basename + ".tar.gz")

@@ -14,16 +14,14 @@ import (
 )
 
 func monitorTunnelObject() shared.TunnelObject {
-	return shared.TunnelObject{InstanceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Identity: shared.TunnelIdentity{ServerID: "example-server", User: "demo", RawClientID: nil, RawName: "private-tunnel-name", Kind: "visitor", Protocol: "stcp", Quality: "instance_only"}, State: shared.TunnelState{Status: "running", LocalState: "listening", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}, CreatedAtMS: time.Now().Add(-time.Second).UnixMilli(), OperationRelation: "none"}
+	return shared.TunnelObject{InstanceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Identity: shared.TunnelIdentity{ServerID: "example-server", User: "demo", RawClientID: nil, RawName: "private-tunnel-name", Kind: "proxy", Protocol: "stcp", Quality: "instance_only"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}, CreatedAtMS: time.Now().Add(-time.Second).UnixMilli()}
 }
-func TestTunnelAdminRealWSPrivateHistoryAuthenticationAndFreshness(t *testing.T) {
-	s, token, secret := testAdmin(t)
+func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T) {
+	s, _, secret := testAdmin(t)
 	cookie, session := login(t, s, secret)
-	ws := dialTunnel(t, s, token, "tunnel-admin")
 	o := monitorTunnelObject()
-	r := tunnelReport("tunnel-admin", 2)
-	r.Snapshot = shared.TunnelSnapshot{State: "ready", Source: "client", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", TimeBasis: "native", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
-	send(t, ws, "frp.tunnel", "", r)
+	snapshot := shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", TimeBasis: "native", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
+	s.serverTunnelSnapshot.Store(&snapshot)
 	var page control.TunnelPage
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -42,12 +40,12 @@ func TestTunnelAdminRealWSPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 			break
 		}
 		if time.Now().After(deadline) {
-			in := s.tunnelInputs()
-			if len(in) == 0 {
+			in := s.serverTunnelSnapshot.Load()
+			if in == nil {
 				t.Fatal("no accepted input")
 			}
-			_, e := s.control.IngestTunnels(context.Background(), control.TunnelBatch{NodeID: in[0].node, TokenSHA256: in[0].token, CollectorEpoch: s.tunnelHistory.collector, ReceivedAtMS: in[0].at.UnixMilli(), Snapshot: *in[0].snapshot})
-			t.Fatal("observer did not persist", e, in[0].snapshot.Validate())
+			_, e := s.control.IngestTunnels(context.Background(), control.TunnelBatch{CollectorEpoch: s.tunnelHistory.collector, ReceivedAtMS: in.CollectedAtMS, Snapshot: *in})
+			t.Fatal("observer did not persist", e, in.Validate())
 		}
 	}
 	for _, tt := range []struct {
@@ -92,33 +90,6 @@ func TestTunnelAdminRealWSPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 		t.Fatal(res.StatusCode)
 	}
 	res.Body.Close()
-	// A reconnect retains native identity/generation but leaves an explicit
-	// collector gap, even if the lifecycle ring did not change while offline.
-	ws2 := dialTunnel(t, s, token, "tunnel-reconnected")
-	r.SessionID = "tunnel-reconnected"
-	r.Sequence = 2
-	r.CollectedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	send(t, ws2, "frp.tunnel", "", r)
-	until := time.Now().Add(5 * time.Second)
-	for {
-		time.Sleep(75 * time.Millisecond)
-		p, e := s.control.ListTunnelEvents(context.Background(), id, control.TunnelFilter{}, "", 100)
-		if e != nil {
-			t.Fatal(e)
-		}
-		gaps := 0
-		for _, event := range p.Items {
-			if event.Code == "collector_gap" {
-				gaps++
-			}
-		}
-		if gaps >= 2 {
-			break
-		}
-		if time.Now().After(until) {
-			t.Fatal("reconnect missed collection gap")
-		}
-	}
 	for _, snapshot := range []any{s.snapshotFor(time.Now(), false), s.adminSnapshot()} {
 		data, _ := json.Marshal(snapshot)
 		if strings.Contains(string(data), o.Identity.RawName) || strings.Contains(string(data), o.InstanceID) {
@@ -126,10 +97,10 @@ func TestTunnelAdminRealWSPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 		}
 	}
 }
-func TestTunnelInputHashExcludesOnlyCountersAndNotABARevision(t *testing.T) {
+func TestTunnelInputHashExcludesOnlyCounters(t *testing.T) {
 	o := monitorTunnelObject()
-	v := shared.TunnelSnapshot{State: "ready", Source: "client", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
-	in := tunnelInput{revision: "1", snapshot: &v}
+	v := shared.TunnelSnapshot{State: "ready", Source: "server", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
+	in := &v
 	first := tunnelInputHash(in)
 	v.CollectedAtMS++
 	value := "7"
@@ -137,12 +108,7 @@ func TestTunnelInputHashExcludesOnlyCountersAndNotABARevision(t *testing.T) {
 	if tunnelInputHash(in) != first {
 		t.Fatal("ordinary counter causes database write")
 	}
-	in.revision = "3"
-	if tunnelInputHash(in) == first {
-		t.Fatal("rebind ABA hidden")
-	}
-	in.revision = "1"
-	v.Objects[0].State.LocalState = "error"
+	v.Objects[0].State.Status = "closed"
 	if tunnelInputHash(in) == first {
 		t.Fatal("state transition hidden")
 	}
@@ -197,5 +163,36 @@ func TestTunnelUnavailableServerProviderRecordsGapWithoutNativeTimestamp(t *test
 		if time.Now().After(deadline) {
 			t.Fatal("provider failure was silently omitted")
 		}
+	}
+}
+
+func TestFRPSAggregatesArePrivateReadOnlyAndScoped(t *testing.T) {
+	s, _, secret := testAdmin(t)
+	cookie, session := login(t, s, secret)
+	key := shared.ClientKey(s.cfg.ServerID, "demo", "edge", false)
+	for _, path := range []string{"frp/events", "frp/history", "tunnels"} {
+		url := "/api/admin/v1/" + path + "?client_key=" + key
+		expectStatus(t, adminRequest(t, s, "GET", url, "", nil, "", nil), 401)
+		expectStatus(t, adminRequest(t, s, "GET", url, "", cookie, "", http.Header{"Origin": []string{"https://other.invalid"}}), 403)
+		expectStatus(t, adminRequest(t, s, "GET", url, "", cookie, "", nil), 200)
+		for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+			expectStatus(t, adminRequest(t, s, method, url, "{}", cookie, session.CSRF, nil), 405)
+		}
+	}
+	for _, path := range []string{"frp/history?client_key=bad", "frp/history?window=30d", "frp/history?window=1h&window=6h",
+		"frp/history?client_key%2Cwindow=x", "frp/history?node_id=1", "frp/events?client_key=123", "frp/events?cursor=bad",
+		"frp/events?limit=-1", "tunnels?native_instance_id=123", "tunnels?node_id=1", "tunnels?kind=visitor"} {
+		expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/"+path, "", cookie, "", nil), 400)
+	}
+	res := adminRequest(t, s, "GET", "/api/admin/v1/frp/history?window=6h&client_key="+key, "", cookie, "", nil)
+	defer res.Body.Close()
+	var out struct {
+		ClientKey     string            `json:"client_key"`
+		MetricStorage tunnelStorage     `json:"metric_storage"`
+		Points        []json.RawMessage `json:"points"`
+	}
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&out) != nil || out.ClientKey != key ||
+		out.MetricStorage.State != "disabled" || out.Points == nil || len(out.Points) != 0 {
+		t.Fatalf("history when disabled: %d %+v", res.StatusCode, out)
 	}
 }

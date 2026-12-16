@@ -88,10 +88,9 @@ test("bounded reason labels and typed metadata do not expose arbitrary source or
   assert.equal(timeout.get("IPv4 查询方式 / 原因"), "未记录 / 查询超时");
 });
 
-test("directory searches valid shown and detail addresses with the same helper and group filters", () => {
-  const snapshot = {nodes: [node], groups: [{id: "1", name: "测试组", node_ids: ["1"]}]};
-  for (const query of ["8.8.8.8", "10.0.0.5", "FD00::5", "2606:4700:4700::1111", "172.16.0.8"]) assert.deepEqual(filterAdminNodes(snapshot, {query, group: "1"}).map(item => item.id), ["1"], query);
-  assert.deepEqual(filterAdminNodes(snapshot, {query: "8.8.8.8", group: "missing"}), []);
+test("directory searches valid shown and detail addresses with the same helper", () => {
+  const snapshot = {nodes: [node]};
+  for (const query of ["8.8.8.8", "10.0.0.5", "FD00::5", "2606:4700:4700::1111", "172.16.0.8"]) assert.deepEqual(filterAdminNodes(snapshot, {query}).map(item => item.id), ["1"], query);
   const altered = {...node, facts: {...node.facts, ipv4: {quality: "unavailable", value: "192.168.99.99"}}, network: {...node.network, ipv4: {state: "disabled", address: "9.9.9.9"}}};
   const search = adminAddressSearchText(altered);
   assert.equal(search.includes("192.168.99.99"), false); assert.equal(search.includes("9.9.9.9"), false);

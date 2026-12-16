@@ -22,14 +22,15 @@
     </div>
   </div></header>
   <main id="main" tabindex="-1">
-    <div class="wsk-page-head"><div><h1>地域主控</h1><p>汇总面板只读。节点、凭据、探测和 FRP 详情在各地域主控的管理页维护。</p></div></div>
+    <div class="wsk-page-head"><div><h1>地域主控</h1><p>汇总面板只读。节点、凭据和探测由各地域主控管理，转发规则在 frpc 端维护。</p></div></div>
     <div class="wsk-table-wrap"><table class="wsk-table">
-      <thead><tr><th scope="col">地域</th><th scope="col">数据状态</th><th scope="col">节点数</th><th scope="col">最近快照（UTC）</th><th scope="col">管理页</th></tr></thead>
+      <thead><tr><th scope="col">地域</th><th scope="col">数据状态</th><th scope="col">节点数</th><th scope="col">主控生成（UTC）</th><th scope="col">总览接收（UTC）</th><th scope="col">管理页</th></tr></thead>
       <tbody>
         {{range .Regions}}<tr>
           <th scope="row">{{.Name}}</th>
           <td><span class="wsk-badge {{.Tone}}">{{.Label}}</span></td>
           <td>{{.Nodes}}</td>
+          <td>{{.Generated}}</td>
           <td>{{.LastSnapshot}}</td>
           <td>{{if .AdminURL}}<a href="{{.AdminURL}}" rel="noopener noreferrer">打开管理页</a>{{else}}未配置{{end}}</td>
         </tr>{{end}}

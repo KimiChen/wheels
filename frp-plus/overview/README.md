@@ -1,25 +1,24 @@
 # Overview：多主控汇总面板
 
 `frp-plus-overview` 把多个地域主控（`frp-plus-server`）的公开数据合并成一个只读页面。
-页面、脚本和样式就是主控自带的公开网页，本程序不另写前端：它用主控的线上格式重新提供
-三个公开数据接口，浏览器看到的是一个节点更多的“主控”。
+页面、脚本和样式复用主控公开网页。总览仅接收地域允许公开的节点与字段。
 
 ```mermaid
 flowchart LR
-    S1[上海主控] -->|/events/public| O[frp-plus-overview]
-    S2[香港主控] -->|/events/public| O
-    S3[其他地域主控] -->|/events/public| O
+    S1[香港主控] -->|/events/public| O[frp-plus-overview]
+    S2[日本主控] -->|/events/public| O
+    S3[美国主控] -->|/events/public| O
     O -->|同源 API / SSE / 网页| B[浏览器]
     B -.->|节点历史| O -.->|按 ID 转发| S2
 ```
 
-各地域保持自治：设备、凭据、探测、FRP 对账与隧道历史仍在各自主控维护，本程序不保存
+各地域保持自治：设备、凭据、探测、FRP 登记表与隧道历史仍在各自主控维护，本程序不保存
 任何业务数据，没有数据库，也不接入 Agent。停止本程序只影响汇总页面。
 
 ## 配置
 
 单个 JSON 文件，字段沿用原生配置的 camelCase；未知字段、重复文档和越界值在启动前报错。
-本程序是同一 Go module 内的独立程序，只使用标准库和内嵌网页，不链接 FRP 的配置加载器，
+本程序是同一 Go module 内的独立程序，复用公开数据类型和内嵌网页，不链接 FRP 的配置加载器，
 因此不支持 TOML/YAML 和环境变量模板。
 
 ```json
@@ -27,10 +26,26 @@ flowchart LR
   "bindAddr": "127.0.0.1",
   "bindPort": 7402,
   "pushIntervalSeconds": 2,
-  "staleAfterSeconds": 10,
+  "staleAfterSeconds": 15,
   "regions": [
-    {"id": 1, "name": "上海", "endpoint": "https://sh.example.invalid", "adminURL": "https://sh.example.invalid/admin/"},
-    {"id": 3, "name": "香港", "endpoint": "https://hk.example.invalid", "adminURL": "https://hk.example.invalid/admin/"}
+    {
+      "id": 1,
+      "name": "香港",
+      "endpoint": "https://hk.example.invalid",
+      "adminURL": "https://hk.example.invalid/admin/"
+    },
+    {
+      "id": 2,
+      "name": "日本",
+      "endpoint": "https://jp.example.invalid",
+      "adminURL": "https://jp.example.invalid/admin/"
+    },
+    {
+      "id": 3,
+      "name": "美国",
+      "endpoint": "https://us.example.invalid",
+      "adminURL": "https://us.example.invalid/admin/"
+    }
   ]
 }
 ```
@@ -44,7 +59,7 @@ flowchart LR
 | `pushIntervalSeconds` | 2 | 向浏览器推送合并快照的周期，1–8 秒 |
 | `staleAfterSeconds` | 10 | 某主控超过该时间没有新快照即视为失联，5–300 秒，须大于推送周期 |
 | `regions` | 无 | 1–64 个地域主控 |
-| `regions[].id` | 无 | 1–999，不可重复。它是节点 ID 的前缀和分组 ID，**确定后不要改给其他地域** |
+| `regions[].id` | 无 | 1–999，不可重复。它是节点 ID 的前缀和地域筛选 ID，**确定后不要改给其他地域** |
 | `regions[].name` | 无 | 页面上的地域名，去除首尾空白后 1–128 字节、唯一、不含控制字符 |
 | `regions[].endpoint` | 无 | 主控公开入口的根地址，不带路径、凭据、查询或片段，不可重复 |
 | `regions[].caFile` | 空 | 主控使用私有 CA 时填写；填写后只信任该 CA，系统根证书不再参与校验 |
@@ -66,14 +81,12 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 ## 合并规则
 
 本程序对每个主控保持一条 `/events/public` 长连接，断开后按 1–30 秒指数退避重连。
-收到的每份快照先整体校验，再改写两处，其余字段原样透传，因此主控新增公开字段不需要
-同步升级本程序。
+每份快照先校验并按 [公开结构](../shared/public.go) 投影，再补充地域与全局 ID。未知字段会被丢弃。新增公开字段时需要同步升级总览。配置可从[发布模板](../packaging/overview.example.json)开始。
 
 - **节点 ID**：各主控的节点 ID 都从 1 开始，而浏览器要求 ID 是不重复的纯数字。
   全局 ID = `地域 id × 1,000,000,000 + 主控内 ID`，例如地域 3 的节点 42 为 `3000000042`，
   详情地址是 `/node/3000000042`。主控内 ID 达到 10 亿的快照会被拒绝。
-- **分组**：节点的 `groups` 被替换为所属地域 `[{"id":"3","name":"香港"}]`，页面上的分组筛选
-  即地域筛选。主控自己的分组不会出现在汇总页面。
+- 每个节点只带一个 `groups` 条目，如 `[{"id":"1","name":"香港"}]`，供地域筛选使用。地域主控没有本地分组。
 - **顺序**：按地域 `id` 升序，地域内保持主控给出的顺序。
 - **`generated_at`**：使用本程序的时钟。
 
@@ -90,7 +103,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 - 保留该主控最后一份有效快照，节点的 `session` 不变；
 - 原本 `fresh` 的节点改为 `stale`，页面按数据过期显示；
-- 分组名改为“香港（主控失联）”，一眼可见问题在主控而不在设备。
+- 地域名改为“香港（主控失联）”，一眼可见问题在主控而不在设备。
 
 主控恢复后自动还原。从未连通过的地域没有节点可显示，只能在下面的状态接口和 `/admin/`
 页面看到。本程序重启后不保留旧快照。
@@ -106,7 +119,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 | `GET /admin/` | 地域主控列表：状态、节点数、最近快照时间和管理页链接 |
 | 其余网页与静态资源 | 主控内嵌公开网页的原样输出 |
 
-历史接口对未配置的地域、形状不对的 ID 返回 404；主控不认识该节点时透传 404，主控繁忙
+历史接口在查询前后核对节点是否还在地域最新公开列表中。未公开、未配置的地域或形状不对的 ID 返回 404；主控不认识该节点时透传 404，主控繁忙
 透传 503，主控不可达或返回内容对不上请求的节点时为 502，超时为 504。`/api/admin/`
 一律 404，管理功能只在各主控上。
 
@@ -115,12 +128,14 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 ```json
 {
   "regions": [
-    {"id": 1, "name": "上海", "state": "live", "nodes": 12, "last_snapshot_at": "2026-01-02T03:04:05.678Z", "error": null},
-    {"id": 3, "name": "香港", "state": "stale", "nodes": 8, "last_snapshot_at": "2026-01-02T03:01:00.123Z", "error": "timeout"}
+    {"id": 1, "name": "香港", "state": "live", "nodes": 4, "source_generated_at": "2026-01-02T03:04:05.100Z", "last_snapshot_at": "2026-01-02T03:04:05.678Z", "error": null},
+    {"id": 3, "name": "美国", "state": "stale", "nodes": 4, "source_generated_at": "2026-01-02T03:01:00.000Z", "last_snapshot_at": "2026-01-02T03:01:00.123Z", "error": "timeout"}
   ],
   "generated_at": "2026-01-02T03:04:06.000Z"
 }
 ```
+
+`source_generated_at` 是主控生成时间，`last_snapshot_at` 是本机接收最后一份新快照的时间。同一地域重复或倒退的生成时间不会重置超时计时，也不会覆盖更新的节点可见性。源时间超前本机一分钟以上的快照被拒绝。各机应同步时钟，若源时间回拨则需等时间追上或修复源时钟。
 
 `state` 为 `connecting`（尚未收到有效快照）、`live` 或 `stale`。`error` 是最近一次连接结束的
 固定原因码，收到新的有效快照后清空：`connect_failed`、`bad_response`、`invalid_snapshot`、
@@ -133,8 +148,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
   本程序对每个主控占用 1 条 SSE 连接；所有访客的历史查询都从本机 IP 发往主控，共用主控
   nginx 对单一来源的限额。
 - **本程序侧**：页面没有登录。默认只监听回环，对外提供时在前面放 HTTPS 反代，并按需要
-  加来源白名单或统一登录。SSE 路径需关闭代理缓冲，可参照主控的
-  [nginx 模板](../packaging/nginx.conf.example) 中 `/events/public` 一段。
+  加来源白名单或统一登录。SSE 路径需关闭代理缓冲，见[汇总反代模板](../packaging/nginx-overview.conf.example)。
 - **数据量**：每次推送都是全量节点。节点达到数千时在反代上开启 gzip，并把
   `pushIntervalSeconds` 调到 5 左右。
 - **内容范围**：只有公开字段，不含 IP、主机名、Proxy 明细和隧道事件；这些在所属主控的
@@ -146,10 +160,10 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 目录由 Overlay 映射到固定 FRP 源码的 `extension/frpmonitor/overview`，随
 `scripts/frp.py build` 产出第三个二进制 `frp-plus-overview`，并进入发布包。
-它只依赖标准库和 `extension/frpmonitor/web`，不引入新的第三方依赖。
+它依赖标准库以及 `extension/frpmonitor/web` 和 `extension/frpmonitor/shared`，不引入新的第三方依赖。
 
 `scripts/frp.py test` 会运行本目录的 Go 测试。测试用本地 HTTP 服务模拟主控，覆盖配置
-校验、ID 映射、快照校验与透传、多地域合并、主控失联与恢复、无效快照保留旧值、
+校验、ID 映射、快照字段裁剪与重放保护、多地域合并、主控失联与恢复、无效快照保留旧值、
 从未连通的地域、事件流、历史转发及页面路由；不联网。前端兼容性依据是
 [web/src/store.mjs](../web/src/store.mjs) 与
 [web/src/history-data.mjs](../web/src/history-data.mjs) 中的校验规则，这两处变化时需要

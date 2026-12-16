@@ -1,0 +1,1595 @@
+diff --git a/pkg/util/tunnelmonitor/registry.go b/pkg/util/tunnelmonitor/registry.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/util/tunnelmonitor/registry.go
+@@ -0,0 +1,379 @@
++// Package tunnelmonitor records private instance observations independently of
++// FRP's name-keyed dashboard and Prometheus metrics. No forwarding decision
++// depends on the availability of this bounded, in-memory observer.
++package tunnelmonitor
++
++import (
++	"math"
++	"sort"
++	"strconv"
++	"sync"
++	"time"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++)
++
++const maxInstances = 4096
++const ringSize = 2048
++
++type Registry struct {
++	mu                sync.Mutex
++	epoch             string
++	objects           map[string]*Handle
++	ring              [ringSize]shared.TunnelEvent
++	sequence, dropped uint64
++	untracked         int
++	failed            bool
++	now               func() time.Time
++}
++
++type Handle struct {
++	mu                       sync.Mutex
++	registry                 *Registry
++	value                    shared.TunnelObject
++	rx, tx, connections      uint64
++	tracked, closed, invalid bool
++	settledAtMS              int64
++}
++
++func uuid() string {
++	id, _ := shared.NewInstanceID()
++	return id
++}
++
++func New() *Registry {
++	return &Registry{epoch: uuid(), objects: map[string]*Handle{}, now: time.Now}
++}
++
++func InitialState(status string) shared.TunnelState {
++	return shared.TunnelState{Status: status, LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}
++}
++
++// Open creates a fresh handle even when the logical name already exists.
++// Registry admission is bounded; an untracked handle only records its eventual
++// close, allowing the inventory to recover from a temporary capacity limit.
++func (r *Registry) Open(identity shared.TunnelIdentity) *Handle {
++	if r == nil {
++		return nil
++	}
++	if identity.RawClientID != nil {
++		value := *identity.RawClientID
++		identity.RawClientID = &value
++	}
++	now := r.now().UTC()
++	h := &Handle{registry: r, value: shared.TunnelObject{InstanceID: uuid(), Identity: identity, State: InitialState("starting"), CreatedAtMS: now.UnixMilli(), Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}}}
++	if identity.Protocol != "xtcp" {
++		h.value.Counters.Epoch = uuid()
++		if identity.Protocol != "udp" {
++			h.value.Counters.ConnectionsQuality = "ok"
++		}
++		if identity.Protocol != "sudp" {
++			h.value.Counters.Quality = "ok"
++			h.value.Counters.Accounting = "stream_io"
++			h.value.Counters.ByteScope = "forwarded_stream"
++			if identity.Protocol == "udp" {
++				h.value.Counters.Accounting = "datagram"
++				h.value.Counters.ByteScope = "datagram_payload"
++			}
++		}
++	}
++	r.mu.Lock()
++	// A completed handle remains observable long enough to collect final totals.
++	// Only registry ownership is evicted; callbacks still own the same handle.
++	r.pruneLocked(now.UnixMilli())
++	if h.snapshotLocked().Validate("server") != nil || r.epoch == "" || h.value.InstanceID == "" || (h.value.Counters.Quality == "ok" && h.value.Counters.Epoch == "") || len(r.objects) >= maxInstances {
++		r.untracked++
++		r.dropLocked()
++		r.mu.Unlock()
++		return h
++	}
++	h.tracked = true
++	r.objects[h.value.InstanceID] = h
++	r.mu.Unlock()
++	h.emit("created")
++	return h
++}
++
++func (r *Registry) dropLocked() {
++	if r.dropped == math.MaxUint64 {
++		r.failed = true
++	} else {
++		r.dropped++
++	}
++}
++
++// Current exposes a detached sample of this exact proxy instance. A busy
++// counter must not make unrelated clients disappear from the live registry.
++func (h *Handle) Current() (shared.TunnelObject, bool) {
++	if h == nil || !h.tracked || !h.mu.TryLock() {
++		return shared.TunnelObject{}, false
++	}
++	defer h.mu.Unlock()
++	return h.snapshotLocked(), true
++}
++
++func (h *Handle) snapshotLocked() shared.TunnelObject {
++	o := h.value
++	if o.Identity.RawClientID != nil {
++		value := *o.Identity.RawClientID
++		o.Identity.RawClientID = &value
++	}
++	if o.ClosedAtMS != nil {
++		value := *o.ClosedAtMS
++		o.ClosedAtMS = &value
++	}
++	if o.Counters.Quality == "ok" {
++		rx, tx := strconv.FormatUint(h.rx, 10), strconv.FormatUint(h.tx, 10)
++		o.Counters.RXBytes = &rx
++		o.Counters.TXBytes = &tx
++
++	}
++	if o.Counters.ConnectionsQuality == "ok" {
++		connections := strconv.FormatUint(h.connections, 10)
++		o.Counters.Connections = &connections
++	}
++	return o
++}
++
++func (h *Handle) emit(code string) {
++	if h == nil || !h.tracked {
++		return
++	}
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	h.emitLocked(code)
++}
++
++func (h *Handle) emitLocked(code string, bases ...string) {
++	if !h.tracked {
++		return
++	}
++	o := h.snapshotLocked()
++	r := h.registry
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.sequence == math.MaxUint64 {
++		r.failed = true
++		return
++	}
++	r.sequence++
++	if r.sequence > ringSize {
++		r.dropLocked()
++	}
++	basis := "native"
++	if len(bases) > 0 {
++		basis = bases[0]
++	}
++	r.ring[(r.sequence-1)%ringSize] = shared.TunnelEvent{TimeBasis: basis, Sequence: strconv.FormatUint(r.sequence, 10), OccurredAtMS: r.now().UTC().UnixMilli(), Code: code, Object: o}
++}
++
++func (h *Handle) State(state shared.TunnelState) { h.setState(state, "native") }
++
++// ObservedState dates a sampled change; it is not a native transition timestamp.
++func (h *Handle) ObservedState(state shared.TunnelState) { h.setState(state, "observed") }
++
++func (h *Handle) setState(state shared.TunnelState, basis string) {
++	if h == nil {
++		return
++	}
++	h.mu.Lock()
++	if h.closed || h.value.State == state {
++		h.mu.Unlock()
++		return
++	}
++	h.value.State = state
++	code := "state_changed"
++	if state.Status == "registered" {
++		code = "registered"
++	}
++	h.emitLocked(code, basis)
++	h.mu.Unlock()
++}
++
++func (h *Handle) Close() {
++	if h == nil {
++		return
++	}
++	h.mu.Lock()
++	if h.closed {
++		h.mu.Unlock()
++		return
++	}
++	h.closed = true
++	if h.connections == 0 {
++		h.settledAtMS = h.registry.now().UTC().UnixMilli()
++	}
++	at := h.registry.now().UTC().UnixMilli()
++	h.value.ClosedAtMS = &at
++	h.value.State.Status = "closed"
++	if !h.tracked {
++		h.mu.Unlock()
++		h.registry.mu.Lock()
++		h.registry.untracked--
++		h.registry.mu.Unlock()
++		return
++	}
++	h.emitLocked("closed")
++	h.mu.Unlock()
++}
++
++func (h *Handle) invalidateLocked() bool {
++	if h.invalid {
++		return false
++	}
++	h.invalid = true
++	if h.value.Counters.Quality != "unsupported" {
++		h.value.Counters.Quality = "unknown"
++	}
++	if h.value.Counters.ConnectionsQuality != "unsupported" {
++		h.value.Counters.ConnectionsQuality = "unknown"
++	}
++	h.value.Counters.Connections = nil
++	h.value.Counters.RXBytes = nil
++	h.value.Counters.TXBytes = nil
++	return true
++}
++
++func (h *Handle) OpenConnection() {
++	if h == nil || !h.tracked {
++		return
++	}
++	h.mu.Lock()
++	changed := false
++	if h.connections == math.MaxUint64 {
++		changed = h.invalidateLocked()
++	} else {
++		h.connections++
++	}
++	h.mu.Unlock()
++	if changed {
++		h.emit("counter_invalid")
++	}
++}
++
++// FinishConnection is called exactly once by the connection owner, including
++// after proxy Close. Its byte totals can only reach this original handle.
++func (h *Handle) FinishConnection(rx, tx int64) {
++	if h == nil || !h.tracked {
++		return
++	}
++	h.mu.Lock()
++	changed := false
++	if h.connections == 0 {
++		changed = h.invalidateLocked()
++	} else {
++		h.connections--
++	}
++	if rx < 0 || tx < 0 || math.MaxUint64-h.rx < uint64(rx) || math.MaxUint64-h.tx < uint64(tx) {
++		changed = h.invalidateLocked() || changed
++	} else {
++		h.rx += uint64(rx)
++		h.tx += uint64(tx)
++	}
++	final := h.closed && h.connections == 0
++	if final {
++		h.settledAtMS = h.registry.now().UTC().UnixMilli()
++	}
++	h.mu.Unlock()
++	if changed {
++		h.emit("counter_invalid")
++	} else if final {
++		h.emit("settled")
++	}
++}
++
++func (h *Handle) Add(rx, tx int64) {
++	if h == nil || !h.tracked {
++		return
++	}
++	h.mu.Lock()
++	changed := false
++	if rx < 0 || tx < 0 || math.MaxUint64-h.rx < uint64(rx) || math.MaxUint64-h.tx < uint64(tx) {
++		changed = h.invalidateLocked()
++	} else {
++		h.rx += uint64(rx)
++		h.tx += uint64(tx)
++	}
++	h.mu.Unlock()
++	if changed {
++		h.emit("counter_invalid")
++	}
++}
++
++// Snapshot never waits for native state/counter locks. Replay is intentionally
++// bounded to the latest event window; a consumer detects gaps from sequence
++// bounds rather than treating overwritten events as complete history.
++func (r *Registry) Snapshot() shared.TunnelSnapshot {
++	if r == nil {
++		return shared.EmptyTunnelSnapshot("server", "unavailable")
++	}
++	out := shared.EmptyTunnelSnapshot("server", "unavailable")
++	if !r.mu.TryLock() {
++		return out
++	}
++	if r.epoch == "" || r.failed {
++		r.mu.Unlock()
++		return out
++	}
++	out.ProcessEpoch = r.epoch
++	out.CollectedAtMS = r.now().UTC().UnixMilli()
++	out.State = "ready"
++	r.pruneLocked(out.CollectedAtMS)
++	out.DroppedEvents = strconv.FormatUint(r.dropped, 10)
++	objects := make([]*Handle, 0, len(r.objects))
++	for _, h := range r.objects {
++		objects = append(objects, h)
++	}
++	if r.untracked > 0 || len(objects) > shared.MaxTunnelObjects {
++		out.State = "truncated"
++	}
++	if r.sequence > 0 {
++		first := uint64(1)
++		if r.sequence > shared.MaxTunnelEvents {
++			first = r.sequence - shared.MaxTunnelEvents + 1
++		}
++		out.FirstSequence = strconv.FormatUint(first, 10)
++		out.LastSequence = strconv.FormatUint(r.sequence, 10)
++		for seq := first; seq <= r.sequence; seq++ {
++			event := r.ring[(seq-1)%ringSize]
++			event.Object = event.Object.Clone()
++			out.Events = append(out.Events, event)
++			if seq == math.MaxUint64 {
++				break
++			}
++		}
++	}
++	r.mu.Unlock()
++	if out.State == "ready" {
++		for _, h := range objects {
++			if !h.mu.TryLock() {
++				out.State = "unavailable"
++				out.Objects = []shared.TunnelObject{}
++				break
++			}
++			out.Objects = append(out.Objects, h.snapshotLocked())
++			h.mu.Unlock()
++		}
++		sort.Slice(out.Objects, func(i, j int) bool { return out.Objects[i].InstanceID < out.Objects[j].InstanceID })
++	}
++	if err := out.Validate(); err != nil {
++		out.State = "truncated"
++		out.Objects = []shared.TunnelObject{}
++		if out.Validate() != nil {
++			return shared.EmptyTunnelSnapshot("server", "unavailable")
++		}
++	}
++	return out
++}
++
++func (r *Registry) pruneLocked(now int64) {
++	for id, h := range r.objects {
++		if h.mu.TryLock() {
++			eligible := h.closed && h.connections == 0 && h.settledAtMS != 0 && now-h.settledAtMS > int64(5*time.Minute/time.Millisecond)
++			h.mu.Unlock()
++			if eligible {
++				delete(r.objects, id)
++			}
++		}
++	}
++}
+diff --git a/pkg/util/tunnelmonitor/registry_test.go b/pkg/util/tunnelmonitor/registry_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/util/tunnelmonitor/registry_test.go
+@@ -0,0 +1,204 @@
++package tunnelmonitor
++
++import (
++	"math"
++	"strconv"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++)
++
++func testIdentity() shared.TunnelIdentity {
++	return shared.TunnelIdentity{ServerID: "test", User: "user", RawClientID: ptr("client"), Kind: "proxy", RawName: "same", Protocol: "tcp", Quality: "stable"}
++}
++func find(t *testing.T, r *Registry, id string) shared.TunnelObject {
++	t.Helper()
++	s := r.Snapshot()
++	if err := s.Validate(); err != nil {
++		t.Fatal(err)
++	}
++	for _, o := range s.Objects {
++		if o.InstanceID == id {
++			return o
++		}
++	}
++	t.Fatal("instance missing")
++	return shared.TunnelObject{}
++}
++
++func TestSameNameCallbacksKeepOriginalInstance(t *testing.T) {
++	r := New()
++	old := r.Open(testIdentity())
++	old.OpenConnection()
++	old.Close()
++	next := r.Open(testIdentity())
++	next.OpenConnection()
++	next.FinishConnection(7, 9)
++	old.FinishConnection(9007199254740993, 11)
++	a, b := find(t, r, old.value.InstanceID), find(t, r, next.value.InstanceID)
++	if a.InstanceID == b.InstanceID || *a.Counters.RXBytes != "9007199254740993" || *b.Counters.RXBytes != "7" || *a.Counters.Connections != "0" || *b.Counters.Connections != "0" {
++		t.Fatal("late connection totals reached a new same-name instance")
++	}
++	if a.ClosedAtMS == nil || b.ClosedAtMS != nil {
++		t.Fatal("lifecycle merged")
++	}
++}
++
++func TestCounterInvalidNeverWrapsOrInventsZero(t *testing.T) {
++	r := New()
++	h := r.Open(testIdentity())
++	h.rx = math.MaxUint64
++	h.Add(1, 0)
++	o := find(t, r, h.value.InstanceID)
++	if o.Counters.Quality != "unknown" || o.Counters.RXBytes != nil || o.Counters.Connections != nil {
++		t.Fatal("overflow produced a usable counter")
++	}
++	h = r.Open(testIdentity())
++	h.FinishConnection(1, 1)
++	if find(t, r, h.value.InstanceID).Counters.Quality != "unknown" {
++		t.Fatal("unmatched close produced negative connections")
++	}
++	legacy := testIdentity()
++	legacy.RawClientID = nil
++	legacy.Quality = "instance_only"
++	h = r.Open(legacy)
++	if find(t, r, h.value.InstanceID).Identity.Quality != "instance_only" {
++		t.Fatal("legacy identity became stable")
++	}
++}
++
++func TestLocalSnapshotAtInventoryLimit(t *testing.T) {
++	r := New()
++	for i := 0; i < shared.MaxTunnelObjects; i++ {
++		identity := testIdentity()
++		identity.RawName = "service-" + strconv.Itoa(i)
++		r.Open(identity)
++	}
++	s := r.Snapshot()
++	if s.State != "ready" || len(s.Objects) != shared.MaxTunnelObjects || len(s.Events) != shared.MaxTunnelEvents || s.Validate() != nil {
++		t.Fatalf("bounded local inventory lost history: state=%s objects=%d events=%d", s.State, len(s.Objects), len(s.Events))
++	}
++}
++
++func TestReplayAndInventoryAreBoundedAndBusyFailsClosed(t *testing.T) {
++	r := New()
++	h := r.Open(testIdentity())
++	for i := 0; i < ringSize+10; i++ {
++		state := InitialState("starting")
++		if i%2 == 0 {
++			state.Status = "registered"
++		}
++		h.State(state)
++	}
++	s := r.Snapshot()
++	if s.Validate() != nil || len(s.Events) != shared.MaxTunnelEvents || s.DroppedEvents == "0" || s.FirstSequence == "1" {
++		t.Fatal("event overflow hidden or unbounded")
++	}
++	r.mu.Lock()
++	s = r.Snapshot()
++	r.mu.Unlock()
++	if s.State != "unavailable" || len(s.Objects) != 0 {
++		t.Fatal("busy registry claimed complete inventory")
++	}
++	for i := 0; i < shared.MaxTunnelObjects; i++ {
++		r.Open(testIdentity())
++	}
++	s = r.Snapshot()
++	if s.State != "truncated" || len(s.Objects) != 0 || len(s.Events) == 0 {
++		t.Fatal("partial inventory pretended complete or lost bounded events")
++	}
++	r.mu.Lock()
++	r.sequence = math.MaxUint64
++	r.mu.Unlock()
++	h.State(InitialState("running"))
++	if r.Snapshot().State != "unavailable" {
++		t.Fatal("sequence overflow wrapped")
++	}
++}
++
++func TestConcurrentCounterAndSnapshotOwnership(t *testing.T) {
++	r := New()
++	h := r.Open(testIdentity())
++	var wg sync.WaitGroup
++	for j := 0; j < 8; j++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for i := 0; i < 1000; i++ {
++				h.OpenConnection()
++				h.FinishConnection(1, 2)
++			}
++		}()
++	}
++	for i := 0; i < 100; i++ {
++		s := r.Snapshot()
++		if err := s.Validate(); err != nil {
++			t.Fatal(err)
++		}
++		if len(s.Objects) > 0 {
++			s.Objects[0].Identity.RawClientID = ptr("modified")
++		}
++	}
++	wg.Wait()
++	o := find(t, r, h.value.InstanceID)
++	if *o.Counters.RXBytes != strconv.Itoa(8000) || *o.Counters.TXBytes != "16000" || *o.Identity.RawClientID != "client" {
++		t.Fatal("counter race or provider alias")
++	}
++}
++func ptr(s string) *string { return &s }
++
++func TestProtocolCounterScopesDoNotInventComparableBytes(t *testing.T) {
++	for _, test := range []struct{ protocol, bytes, connections, accounting, scope string }{
++		{"tcp", "ok", "ok", "stream_io", "forwarded_stream"},
++		{"udp", "ok", "unsupported", "datagram", "datagram_payload"},
++		// A SUDP proxy can serve framed and transcoded payload sessions together.
++		{"sudp", "unsupported", "ok", "not_observed", "not_observed"},
++		{"xtcp", "unsupported", "unsupported", "not_observed", "not_observed"},
++	} {
++		t.Run(test.protocol, func(t *testing.T) {
++			r := New()
++			i := testIdentity()
++			i.Protocol = test.protocol
++			h := r.Open(i)
++			o := find(t, r, h.value.InstanceID)
++			c := o.Counters
++			if c.Quality != test.bytes || c.ConnectionsQuality != test.connections || c.Accounting != test.accounting || c.ByteScope != test.scope {
++				t.Fatal("incompatible protocol accounting combined")
++			}
++			if test.bytes == "unsupported" && (c.RXBytes != nil || c.TXBytes != nil) {
++				t.Fatal("unsupported traffic shown as zero")
++			}
++			if test.connections == "unsupported" && c.Connections != nil {
++				t.Fatal("unsupported connections shown as zero")
++			}
++		})
++	}
++}
++
++func TestSettledRetentionAndDetachedEventReplay(t *testing.T) {
++	r := New()
++	now := time.Now()
++	r.now = func() time.Time { return now }
++	h := r.Open(testIdentity())
++	h.OpenConnection()
++	h.Close()
++	now = now.Add(10 * time.Minute)
++	if len(r.Snapshot().Objects) != 1 {
++		t.Fatal("closed proxy with live stream was evicted")
++	}
++	h.FinishConnection(10, 11)
++	s := r.Snapshot()
++	if len(s.Objects) != 1 {
++		t.Fatal("late final totals were evicted before sampling")
++	}
++	*s.Events[0].Object.Identity.RawClientID = "mutated"
++	if *r.Snapshot().Events[0].Object.Identity.RawClientID != "client" {
++		t.Fatal("replay aliases registry")
++	}
++	now = now.Add(6 * time.Minute)
++	if len(r.Snapshot().Objects) != 0 {
++		t.Fatal("completed instances grew without retention")
++	}
++}
+diff --git a/server/control.go b/server/control.go
+--- a/server/control.go
++++ b/server/control.go
+@@ -33,6 +33,7 @@
+ 	"github.com/fatedier/frp/pkg/msg"
+ 	plugin "github.com/fatedier/frp/pkg/plugin/server"
+ 	"github.com/fatedier/frp/pkg/transport"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
+ 	"github.com/fatedier/frp/pkg/util/util"
+ 	"github.com/fatedier/frp/pkg/util/wait"
+ 	"github.com/fatedier/frp/pkg/util/xlog"
+@@ -354,6 +355,7 @@
+ 
+ // SessionContext encapsulates the input parameters for creating a new Control.
+ type SessionContext struct {
++	TunnelRegistry *tunnelmonitor.Registry
+ 	// all resource managers and controllers
+ 	RC *controller.ResourceController
+ 	// proxy manager
+@@ -736,6 +738,7 @@
+ func (ctl *Control) handleNewProxy(m msg.Message) {
+ 	xl := ctl.xl
+ 	inMsg := m.(*msg.NewProxy)
++	requestedName := inMsg.ProxyName
+ 
+ 	content := &plugin.NewProxyContent{
+ 		User:     ctl.loginUserInfo(),
+@@ -745,7 +748,7 @@
+ 	retContent, err := ctl.sessionCtx.PluginManager.NewProxy(content)
+ 	if err == nil {
+ 		inMsg = &retContent.NewProxy
+-		remoteAddr, err = ctl.RegisterProxy(inMsg)
++		remoteAddr, err = ctl.RegisterProxy(inMsg, requestedName)
+ 	}
+ 
+ 	// register proxy in this control
+@@ -815,7 +818,7 @@
+ 	xl.Infof("close proxy [%s] success", inMsg.ProxyName)
+ }
+ 
+-func (ctl *Control) RegisterProxy(pxyMsg *msg.NewProxy) (remoteAddr string, err error) {
++func (ctl *Control) RegisterProxy(pxyMsg *msg.NewProxy, requestedNames ...string) (remoteAddr string, err error) {
+ 	var pxyConf v1.ProxyConfigurer
+ 	// Load configures from NewProxy message and validate.
+ 	pxyConf, err = config.NewProxyConfigurerFromMsg(pxyMsg, ctl.sessionCtx.ServerCfg)
+@@ -830,9 +833,21 @@
+ 		RunID: ctl.runID,
+ 	}
+ 
++	requestedName := pxyMsg.ProxyName
++	if len(requestedNames) > 0 {
++		requestedName = requestedNames[0]
++	}
++	observation := ctl.newTunnelObservation(requestedName, pxyConf.GetBaseConfig().Type)
++	defer func() {
++		if err != nil {
++			observation.Close()
++		}
++	}()
++
+ 	// NewProxy will return an interface Proxy.
+ 	// In fact, it creates different proxies based on the proxy type. We just call run() here.
+ 	pxy, err := proxy.NewProxy(ctl.ctx, &proxy.Options{
++		Observation:        observation,
+ 		UserInfo:           userInfo,
+ 		LoginMsg:           ctl.sessionCtx.LoginMsg,
+ 		PoolCount:          ctl.poolCount,
+@@ -891,6 +906,7 @@
+ 	ctl.mu.Lock()
+ 	ctl.proxies[pxy.GetName()] = pxy
+ 	ctl.mu.Unlock()
++	observation.State(tunnelmonitor.InitialState("registered"))
+ 	return
+ }
+ 
+diff --git a/server/monitor.go b/server/monitor.go
+new file mode 100644
+--- /dev/null
++++ b/server/monitor.go
+@@ -0,0 +1,72 @@
++// Copyright 2026 The frp Authors
++// Licensed under the Apache License, Version 2.0.
++package server
++
++import (
++	"time"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++)
++
++// monitorSnapshot is a read-only private adapter. It never exposes native
++// authentication data, full configs, arbitrary metadata or plugin options.
++// Each native registry copy uses TryLock and has a hard size ceiling.
++func (svr *Service) monitorSnapshot() shared.ServerSnapshot {
++	out := shared.ServerSnapshot{State: "unavailable", ServerID: svr.cfg.Monitor.ServerID, GeneratedAt: time.Now().UTC(), TrafficScope: "proxy_instance", Clients: []shared.ServerClient{}, Proxies: []shared.ServerProxy{}}
++	if !svr.monitorStartedAt.IsZero() {
++		out.StartedAtMS = svr.monitorStartedAt.UnixMilli()
++	}
++	out.BindAddr, out.BindPort = svr.cfg.BindAddr, svr.cfg.BindPort
++	if svr.clientRegistry == nil || svr.pxyManager == nil {
++		return out
++	}
++	out.Events = svr.clientRegistry.MonitorEvents()
++	clients, state := svr.clientRegistry.MonitorSnapshot(4096)
++	if state != "ready" {
++		out.State = state
++		return out
++	}
++	proxies, state := svr.pxyManager.MonitorSnapshot(32768)
++	if state != "ready" {
++		out.State = state
++		return out
++	}
++	for _, c := range clients {
++		v := shared.ServerClient{User: c.User, ClientID: c.ClientID(), Hostname: c.Hostname, IP: c.IP, Version: c.Version, WireProtocol: c.WireProtocol, Online: c.Online}
++		if !c.LastConnectedAt.IsZero() {
++			v.ConnectedAtMS = c.LastConnectedAt.UnixMilli()
++		}
++		if !c.DisconnectedAt.IsZero() {
++			v.DisconnectedAtMS = c.DisconnectedAt.UnixMilli()
++		}
++		if c.RawClientID != "" {
++			id := c.RawClientID
++			v.RawClientID = &id
++		}
++		out.Clients = append(out.Clients, v)
++	}
++	for _, p := range proxies {
++		c := p.GetLoginMsg()
++		if c == nil {
++			continue
++		}
++		id := c.ClientID
++		if id == "" {
++			id = c.RunID
++		}
++		endpoints, ok := svr.monitorEndpoints(p.GetConfigurer())
++		v := shared.ServerProxy{Endpoints: endpoints, EndpointsPartial: !ok, Name: p.GetName(), Type: p.GetConfigurer().GetBaseConfig().Type, User: c.User, ClientID: id, Temporary: c.ClientID == "", Online: true, Counters: shared.TunnelCounters{Quality: "unknown", ConnectionsQuality: "unknown"}}
++		if provider, ok := p.(interface {
++			MonitorInstance() (shared.TunnelObject, bool)
++		}); ok {
++			if sample, ok := provider.MonitorInstance(); ok && sample.ClosedAtMS == nil {
++				v.InstanceID = sample.InstanceID
++				v.CreatedAtMS = sample.CreatedAtMS
++				v.Counters = sample.Counters
++			}
++		}
++		out.Proxies = append(out.Proxies, v)
++	}
++	out.State = "ready"
++	return out
++}
+diff --git a/server/monitor_detail.go b/server/monitor_detail.go
+new file mode 100644
+--- /dev/null
++++ b/server/monitor_detail.go
+@@ -0,0 +1,73 @@
++package server
++
++import (
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++)
++
++// Only live proxies are passed here: Manager.Add follows successful Run. TCP
++// and UDP Run replace RemotePort with the allocated port, including port zero.
++// ProxyBindAddr may be a wildcard/private address, never a public reachability
++// claim. Virtual-host endpoints use the actual server listener configuration.
++func (svr *Service) monitorEndpoints(cfg v1.ProxyConfigurer) ([]shared.FRPEndpoint, bool) {
++	out := []shared.FRPEndpoint{}
++	kind := cfg.GetBaseConfig().Type
++	port := 0
++	var domains []string
++	sub := ""
++	paths := []string{""}
++	switch c := cfg.(type) {
++	case *v1.TCPProxyConfig:
++		port = c.RemotePort
++		domains = []string{svr.cfg.ProxyBindAddr}
++	case *v1.UDPProxyConfig:
++		port = c.RemotePort
++		domains = []string{svr.cfg.ProxyBindAddr}
++	case *v1.HTTPProxyConfig:
++		port = svr.cfg.VhostHTTPPort
++		domains = c.CustomDomains
++		sub = c.SubDomain
++		if len(c.Locations) > 0 {
++			paths = c.Locations
++		}
++	case *v1.HTTPSProxyConfig:
++		port = svr.cfg.VhostHTTPSPort
++		domains = c.CustomDomains
++		sub = c.SubDomain
++	case *v1.TCPMuxProxyConfig:
++		port = svr.cfg.TCPMuxHTTPConnectPort
++		domains = c.CustomDomains
++		sub = c.SubDomain
++	default:
++		return []shared.FRPEndpoint{{Kind: "visitor", Source: "observed"}}, true
++	}
++	if port <= 0 || port > 65535 {
++		return out, true
++	}
++	appendHost := func(host string) bool {
++		if host == "" {
++			return true
++		}
++		for _, path := range paths {
++			p := uint16(port)
++			e := shared.FRPEndpoint{Kind: kind, Source: "observed", Host: host, Port: &p, Path: path}
++			if e.Validate() != nil {
++				return false
++			}
++			out = append(out, e)
++			if len(out) > shared.MaxDetailEndpoints {
++				return false
++			}
++		}
++		return true
++	}
++	for _, host := range domains {
++		if !appendHost(host) {
++			return nil, false
++		}
++	}
++	if sub != "" && !appendHost(sub+"."+svr.cfg.SubDomainHost) {
++		return nil, false
++	}
++	return out, true
++}
+diff --git a/server/monitor_detail_test.go b/server/monitor_detail_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/monitor_detail_test.go
+@@ -0,0 +1,23 @@
++package server
++
++import (
++	"testing"
++
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++)
++
++func TestMonitorEndpointsUseServerListenerFacts(t *testing.T) {
++	s := &Service{cfg: &v1.ServerConfig{ProxyBindAddr: "::", VhostHTTPPort: 8080, SubDomainHost: "example.invalid"}}
++	e, ok := s.monitorEndpoints(&v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Type: "tcp"}, RemotePort: 12345})
++	if !ok || len(e) != 1 || e[0].Host != "::" || *e[0].Port != 12345 || e[0].Source != "observed" {
++		t.Fatal("actual listener lost")
++	}
++	e, ok = s.monitorEndpoints(&v1.HTTPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Type: "http"}, DomainConfig: v1.DomainConfig{CustomDomains: []string{"first.invalid"}, SubDomain: "app"}, Locations: []string{"/v1", "/v2"}})
++	if !ok || len(e) != 4 || e[3].Host != "app.example.invalid" || e[3].Path != "/v2" || *e[3].Port != 8080 {
++		t.Fatalf("incorrect registered vhost routes: %#v", e)
++	}
++	e, ok = s.monitorEndpoints(&v1.STCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Type: "stcp"}})
++	if !ok || len(e) != 1 || e[0].Kind != "visitor" || e[0].Host != "" || e[0].Port != nil {
++		t.Fatal("private proxy fabricated public endpoint")
++	}
++}
+diff --git a/server/monitor_test.go b/server/monitor_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/monitor_test.go
+@@ -0,0 +1,37 @@
++package server
++
++import (
++	"encoding/json"
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"github.com/fatedier/frp/server/proxy"
++	"github.com/fatedier/frp/server/registry"
++	"strings"
++	"testing"
++)
++
++func TestMonitorSnapshotIncludesNoProxyAndLegacyClients(t *testing.T) {
++	s := &Service{cfg: &v1.ServerConfig{}, clientRegistry: registry.NewClientRegistry(), pxyManager: proxy.NewManager()}
++	s.cfg.Monitor = shared.MonitorConfig{ServerID: "server"}
++	s.clientRegistry.Register("team", "stable", "secret-run-id", "host", "v", "addr", "v2")
++	s.clientRegistry.Register("team", "", "legacy-run-id", "legacy", "old", "old-addr", "v1")
++	snapshot := s.monitorSnapshot()
++	if snapshot.State != "ready" || len(snapshot.Clients) != 2 || snapshot.ServerID != "server" {
++		t.Fatalf("snapshot: %#v", snapshot)
++	}
++	stable, legacy := false, false
++	for _, c := range snapshot.Clients {
++		if c.RawClientID == nil {
++			legacy = c.ClientID == "legacy-run-id"
++		} else {
++			stable = *c.RawClientID == "stable" && c.ClientID == "stable"
++		}
++	}
++	if !stable || !legacy {
++		t.Fatal("client identity lost")
++	}
++	encoded, _ := json.Marshal(snapshot)
++	if strings.Contains(string(encoded), "secret-run-id") {
++		t.Fatal("stable client leaked session run ID")
++	}
++}
+diff --git a/server/proxy/http.go b/server/proxy/http.go
+--- a/server/proxy/http.go
++++ b/server/proxy/http.go
+@@ -144,13 +144,15 @@
+ 		})
+ 	}
+ 
+-	workConn = netpkg.WrapReadWriteCloserToConn(rwc, tmpConn)
++	workConn = netpkg.WrapReadWriteCloserToConn(pxy.observeStream(rwc), tmpConn)
+ 	workConn = netpkg.WrapStatsConn(workConn, pxy.updateStatsAfterClosedConn)
+ 	metrics.Server.OpenConnection(pxy.GetName(), pxy.GetConfigurer().GetBaseConfig().Type)
++	pxy.observation.OpenConnection()
+ 	return
+ }
+ 
+ func (pxy *HTTPProxy) updateStatsAfterClosedConn(totalRead, totalWrite int64) {
++	pxy.observation.FinishConnection(0, 0)
+ 	name := pxy.GetName()
+ 	proxyType := pxy.GetConfigurer().GetBaseConfig().Type
+ 	metrics.Server.CloseConnection(name, proxyType)
+diff --git a/server/proxy/monitor.go b/server/proxy/monitor.go
+new file mode 100644
+--- /dev/null
++++ b/server/proxy/monitor.go
+@@ -0,0 +1,20 @@
++// Copyright 2026 The frp Authors
++// Licensed under the Apache License, Version 2.0.
++package proxy
++
++// MonitorSnapshot only copies interface references under the registry lock.
++// Identity/config accessors return immutable lifecycle data after unlocking.
++func (pm *Manager) MonitorSnapshot(limit int) ([]Proxy, string) {
++	if !pm.mu.TryRLock() {
++		return nil, "busy"
++	}
++	defer pm.mu.RUnlock()
++	if len(pm.pxys) > limit {
++		return nil, "truncated"
++	}
++	out := make([]Proxy, 0, len(pm.pxys))
++	for _, p := range pm.pxys {
++		out = append(out, p)
++	}
++	return out, "ready"
++}
+diff --git a/server/proxy/monitor_test.go b/server/proxy/monitor_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/proxy/monitor_test.go
+@@ -0,0 +1,20 @@
++package proxy
++
++import "testing"
++
++func TestMonitorSnapshotSkipsBusyAndOversize(t *testing.T) {
++	p := NewManager()
++	p.pxys["test"] = nil
++	p.mu.Lock()
++	_, state := p.MonitorSnapshot(10)
++	p.mu.Unlock()
++	if state != "busy" {
++		t.Fatalf("busy manager: %s", state)
++	}
++	if _, state = p.MonitorSnapshot(0); state != "truncated" {
++		t.Fatalf("oversize manager: %s", state)
++	}
++	if values, state := p.MonitorSnapshot(10); state != "ready" || len(values) != 1 {
++		t.Fatalf("snapshot: %#v %s", values, state)
++	}
++}
+diff --git a/server/proxy/proxy.go b/server/proxy/proxy.go
+--- a/server/proxy/proxy.go
++++ b/server/proxy/proxy.go
+@@ -35,6 +35,7 @@
+ 	"github.com/fatedier/frp/pkg/proto/wire"
+ 	"github.com/fatedier/frp/pkg/util/limit"
+ 	netpkg "github.com/fatedier/frp/pkg/util/net"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
+ 	"github.com/fatedier/frp/pkg/util/xlog"
+ 	"github.com/fatedier/frp/server/controller"
+ 	"github.com/fatedier/frp/server/metrics"
+@@ -82,6 +83,7 @@
+ }
+ 
+ type BaseProxy struct {
++	observation    *tunnelmonitor.Handle
+ 	name           string
+ 	rc             *controller.ResourceController
+ 	listeners      []net.Listener
+@@ -135,6 +137,7 @@
+ }
+ 
+ func (pxy *BaseProxy) Close() {
++	pxy.observation.Close()
+ 	xl := xlog.FromContextSafe(pxy.ctx)
+ 	xl.Infof("proxy closing")
+ 	for _, l := range pxy.listeners {
+@@ -319,7 +322,12 @@
+ 	name := pxy.GetName()
+ 	proxyType := cfg.Type
+ 	metrics.Server.OpenConnection(name, proxyType)
++	pxy.observation.OpenConnection()
++	if proxyType != string(v1.ProxyTypeSUDP) {
++		local = pxy.observeStream(local)
++	}
+ 	inCount, outCount, _ := pxy.joinUserConnection(local, userConn, proxyType, xl)
++	pxy.observation.FinishConnection(0, 0)
+ 	metrics.Server.CloseConnection(name, proxyType)
+ 	metrics.Server.AddTrafficIn(name, proxyType, inCount)
+ 	metrics.Server.AddTrafficOut(name, proxyType, outCount)
+@@ -517,6 +525,7 @@
+ }
+ 
+ type Options struct {
++	Observation        *tunnelmonitor.Handle
+ 	UserInfo           plugin.UserInfo
+ 	LoginMsg           *msg.Login
+ 	PoolCount          int
+@@ -540,6 +549,7 @@
+ 	}
+ 
+ 	basePxy := BaseProxy{
++		observation:    options.Observation,
+ 		name:           configurer.GetBaseConfig().Name,
+ 		rc:             options.ResourceController,
+ 		listeners:      make([]net.Listener, 0),
+diff --git a/server/proxy/stream_monitor.go b/server/proxy/stream_monitor.go
+new file mode 100644
+--- /dev/null
++++ b/server/proxy/stream_monitor.go
+@@ -0,0 +1,43 @@
++package proxy
++
++import (
++	"io"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
++)
++
++func (pxy *BaseProxy) MonitorInstance() (shared.TunnelObject, bool) {
++	return pxy.observation.Current()
++}
++
++// Measure successful payload I/O on the frpc side after decoding. Keep FRP's
++// own close-based statistics unchanged. A replaced proxy retains its own
++// handle until every previously accepted stream is drained.
++type observedStream struct {
++	io.ReadWriteCloser
++	handle *tunnelmonitor.Handle
++}
++
++func (pxy *BaseProxy) observeStream(local io.ReadWriteCloser) io.ReadWriteCloser {
++	if pxy.observation == nil {
++		return local
++	}
++	return &observedStream{local, pxy.observation}
++}
++
++func (s *observedStream) Write(p []byte) (int, error) {
++	n, err := s.ReadWriteCloser.Write(p)
++	if n > 0 {
++		s.handle.Add(int64(n), 0)
++	}
++	return n, err
++}
++
++func (s *observedStream) Read(p []byte) (int, error) {
++	n, err := s.ReadWriteCloser.Read(p)
++	if n > 0 {
++		s.handle.Add(0, int64(n))
++	}
++	return n, err
++}
+diff --git a/server/proxy/udp.go b/server/proxy/udp.go
+--- a/server/proxy/udp.go
++++ b/server/proxy/udp.go
+@@ -138,6 +138,7 @@
+ 				if errRet := errors.PanicToError(func() {
+ 					xl.Tracef("get udp message from workConn, len: %d", len(m.Content))
+ 					pxy.readCh <- m
++					pxy.observation.Add(0, int64(len(m.Content)))
+ 					metrics.Server.AddTrafficOut(
+ 						pxy.GetName(),
+ 						pxy.GetConfigurer().GetBaseConfig().Type,
+@@ -168,6 +169,7 @@
+ 					return
+ 				}
+ 				xl.Tracef("send message to udp workConn, len: %d", len(udpMsg.Content))
++				pxy.observation.Add(int64(len(udpMsg.Content)), 0)
+ 				metrics.Server.AddTrafficIn(
+ 					pxy.GetName(),
+ 					pxy.GetConfigurer().GetBaseConfig().Type,
+diff --git a/server/registry/monitor.go b/server/registry/monitor.go
+new file mode 100644
+--- /dev/null
++++ b/server/registry/monitor.go
+@@ -0,0 +1,72 @@
++// Copyright 2026 The frp Authors
++// Licensed under the Apache License, Version 2.0.
++package registry
++
++import (
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	"time"
++)
++
++// MonitorSnapshot skips busy or oversized registries rather than queuing
++// monitoring work behind native login/disconnect operations.
++func (cr *ClientRegistry) MonitorSnapshot(limit int) ([]ClientInfo, string) {
++	if !cr.mu.TryRLock() {
++		return nil, "busy"
++	}
++	defer cr.mu.RUnlock()
++	if len(cr.clients) > limit {
++		return nil, "truncated"
++	}
++	out := make([]ClientInfo, 0, len(cr.clients))
++	for _, c := range cr.clients {
++		out = append(out, *c)
++	}
++	return out, "ready"
++}
++
++// A bounded in-memory window retains even a complete login/logout between
++// samples. Registry mutations never wait on SQLite or on a telemetry queue.
++const clientEventLimit = 256
++
++type clientEventWindow struct {
++	seq    uint64
++	events [clientEventLimit]shared.ClientEvent
++}
++
++func (cr *ClientRegistry) EnableMonitorEvents() {
++	cr.mu.Lock()
++	defer cr.mu.Unlock()
++	if cr.monitor == nil {
++		cr.monitor = new(clientEventWindow)
++	}
++}
++
++// Called with cr.mu held. Stable clients never expose a run ID.
++func (cr *ClientRegistry) record(info *ClientInfo, online bool, at time.Time) {
++	w := cr.monitor
++	if w == nil {
++		return
++	}
++	w.seq++
++	w.events[(w.seq-1)%clientEventLimit] = shared.ClientEvent{
++		Sequence: w.seq, User: info.User, ClientID: info.ClientID(), Temporary: info.RawClientID == "",
++		Online: online, OccurredAtMS: at.UnixMilli(),
++	}
++}
++
++func (cr *ClientRegistry) MonitorEvents() []shared.ClientEvent {
++	if !cr.mu.TryRLock() {
++		return nil
++	}
++	defer cr.mu.RUnlock()
++	w := cr.monitor
++	if w == nil {
++		return nil
++	}
++	n := min(w.seq, clientEventLimit)
++	out := make([]shared.ClientEvent, n)
++	for i := range out {
++		out[i] = w.events[(w.seq-n+uint64(i))%clientEventLimit]
++	}
++	return out
++}
+diff --git a/server/registry/monitor_test.go b/server/registry/monitor_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/registry/monitor_test.go
+@@ -0,0 +1,46 @@
++package registry
++
++import "testing"
++
++func TestMonitorSnapshotSkipsBusyAndOversize(t *testing.T) {
++	r := NewClientRegistry()
++	r.Register("team", "client", "run", "host", "v", "addr", "v2")
++	r.mu.Lock()
++	_, state := r.MonitorSnapshot(10)
++	r.mu.Unlock()
++	if state != "busy" {
++		t.Fatalf("busy registry: %s", state)
++	}
++	if _, state = r.MonitorSnapshot(0); state != "truncated" {
++		t.Fatalf("oversize registry: %s", state)
++	}
++	values, state := r.MonitorSnapshot(10)
++	if state != "ready" || len(values) != 1 || values[0].RawClientID != "client" {
++		t.Fatalf("snapshot: %#v %s", values, state)
++	}
++	values[0].User = "changed"
++	values, _ = r.MonitorSnapshot(10)
++	if values[0].User != "team" {
++		t.Fatal("snapshot aliased registry")
++	}
++}
++
++func TestMonitorEventsCaptureShortSessionsAndIgnoreSupersededDisconnects(t *testing.T) {
++	r := NewClientRegistry()
++	r.EnableMonitorEvents()
++	r.RegisterWithControlID("user", "id", "secret-run", "h", "v", "a", "v1", 1)
++	r.RegisterWithControlID("user", "id", "secret-run", "h", "v", "a", "v1", 2)
++	r.MarkOfflineByRunIDAndControlID("secret-run", 1)
++	r.MarkOfflineByRunIDAndControlID("secret-run", 2)
++	r.Register("user", "", "temporary", "h", "v", "a", "v1")
++	r.MarkOfflineByRunID("temporary")
++	events := r.MonitorEvents()
++	if len(events) != 6 {
++		t.Fatalf("events: %d", len(events))
++	}
++	for i, event := range events {
++		if event.Online != (i%2 == 0) || event.Sequence != uint64(i+1) || event.Temporary != (i >= 4) || event.ClientID == "secret-run" {
++			t.Fatalf("event %d incorrect", i)
++		}
++	}
++}
+diff --git a/server/registry/registry.go b/server/registry/registry.go
+--- a/server/registry/registry.go
++++ b/server/registry/registry.go
+@@ -42,6 +42,7 @@
+ // ClientRegistry keeps track of active clients keyed by "{user}.{clientID}" (runID fallback when raw clientID is empty).
+ // Entries without an explicit raw clientID are removed on disconnect to avoid stale offline records.
+ type ClientRegistry struct {
++	monitor  *clientEventWindow
+ 	mu       sync.RWMutex
+ 	clients  map[string]*ClientInfo
+ 	runIndex map[string]string
+@@ -96,6 +97,7 @@
+ 	}
+ 	if previousKey, ok := cr.runIndex[runID]; ok && previousKey != key {
+ 		if previous, ok := cr.clients[previousKey]; ok && previous.RunID == runID {
++			cr.record(previous, false, now)
+ 			if previous.RawClientID == "" {
+ 				delete(cr.clients, previousKey)
+ 			} else {
+@@ -113,6 +115,7 @@
+ 		}
+ 		cr.clients[key] = info
+ 	} else if info.RunID != "" {
++		cr.record(info, false, now)
+ 		delete(cr.runIndex, info.RunID)
+ 	}
+ 
+@@ -129,6 +132,7 @@
+ 	info.LastConnectedAt = now
+ 	info.DisconnectedAt = time.Time{}
+ 	info.Online = true
++	cr.record(info, true, now)
+ 
+ 	cr.runIndex[runID] = key
+ 	return key, false
+@@ -154,10 +158,12 @@
+ 		return
+ 	}
+ 	if info, ok := cr.clients[key]; ok && info.RunID == runID && (!matchControlID || info.ControlID == controlID) {
++		now := cr.clock.Now()
++		cr.record(info, false, now)
+ 		if info.RawClientID == "" {
+ 			delete(cr.clients, key)
+ 		} else {
+-			setClientOffline(info, cr.clock.Now())
++			setClientOffline(info, now)
+ 		}
+ 	}
+ 	if info, ok := cr.clients[key]; !ok || info.RunID != runID {
+diff --git a/server/service.go b/server/service.go
+--- a/server/service.go
++++ b/server/service.go
+@@ -48,6 +48,7 @@
+ 	"github.com/fatedier/frp/pkg/util/log"
+ 	netpkg "github.com/fatedier/frp/pkg/util/net"
+ 	"github.com/fatedier/frp/pkg/util/tcpmux"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
+ 	"github.com/fatedier/frp/pkg/util/util"
+ 	"github.com/fatedier/frp/pkg/util/version"
+ 	"github.com/fatedier/frp/pkg/util/vhost"
+@@ -80,6 +81,8 @@
+ 
+ // Server service
+ type Service struct {
++	tunnelRegistry   *tunnelmonitor.Registry
++	monitorStartedAt time.Time
+ 	// Dispatch connections to different handlers listen on same port
+ 	muxer *mux.Mux
+ 
+@@ -204,6 +207,11 @@
+ 		log.Infof("tcpmux httpconnect multiplexer listen on %s, passthrough: %v", address, cfg.TCPMuxPassthrough)
+ 	}
+ 
++	if cfg.Monitor.Enabled {
++		svr.clientRegistry.EnableMonitorEvents()
++		svr.tunnelRegistry = tunnelmonitor.New()
++	}
++
+ 	// Init all plugins
+ 	for _, p := range cfg.HTTPPlugins {
+ 		svr.pluginManager.Register(plugin.NewHTTPPluginOptions(p))
+@@ -369,6 +377,7 @@
+ 	svr.ctx = ctx
+ 	svr.cancel = cancel
+ 	if svr.cfg.Monitor.Enabled {
++		svr.monitorStartedAt = time.Now()
+ 		done := make(chan struct{})
+ 		go func() {
+ 			defer close(done)
+@@ -377,7 +386,7 @@
+ 					log.Warnf("frp-plus listener stopped after an internal failure")
+ 				}
+ 			}()
+-			monitor, err := frpmonitor.Start(ctx, svr.cfg.Monitor)
++			monitor, err := frpmonitor.StartWithTunnelProvider(ctx, svr.cfg.Monitor, svr.monitorSnapshot, svr.tunnelRegistry.Snapshot)
+ 			if err != nil {
+ 				log.Warnf("frp-plus listener initialization failed: %v", err)
+ 				return
+@@ -846,6 +855,7 @@
+ 	ctl, err := NewControl(ctx, &SessionContext{
+ 		RC:             svr.rc,
+ 		PxyManager:     svr.pxyManager,
++		TunnelRegistry: svr.tunnelRegistry,
+ 		PluginManager:  svr.pluginManager,
+ 		AuthVerifier:   authVerifier,
+ 		EncryptionKey:  svr.auth.EncryptionKey(),
+diff --git a/server/tunnel.go b/server/tunnel.go
+new file mode 100644
+--- /dev/null
++++ b/server/tunnel.go
+@@ -0,0 +1,42 @@
++package server
++
++import (
++	"strings"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
++)
++
++func (ctl *Control) newTunnelObservation(requestedName, protocol string) *tunnelmonitor.Handle {
++	if ctl.sessionCtx.TunnelRegistry == nil {
++		return nil
++	}
++	login := ctl.sessionCtx.LoginMsg
++	serverID := ctl.sessionCtx.ServerCfg.Monitor.ServerID
++	if serverID == "" {
++		serverID = "default"
++	}
++	id := shared.TunnelIdentity{ServerID: serverID, User: login.User, RawName: requestedName, Kind: "proxy", Protocol: protocol, Quality: "instance_only"}
++	canonical := true
++	if login.User != "" {
++		prefix := login.User + "."
++		if strings.HasPrefix(requestedName, prefix) && len(requestedName) > len(prefix) {
++			id.RawName = strings.TrimPrefix(requestedName, prefix)
++		} else {
++			canonical = false
++		}
++	}
++	if login.ClientID != "" {
++		value := login.ClientID
++		id.RawClientID = &value
++		if canonical {
++			id.Quality = "stable"
++		}
++	} else if login.RunID != "" {
++		id.Temporary = true
++		// Retain the actual native ID for browsing, scoped to this instance.
++		value := login.RunID
++		id.RawClientID = &value
++	}
++	return ctl.sessionCtx.TunnelRegistry.Open(id)
++}
+diff --git a/server/tunnel_native_test.go b/server/tunnel_native_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/tunnel_native_test.go
+@@ -0,0 +1,197 @@
++package server
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
++)
++
++// A real native frpc keeps its first TCP stream alive while a reload removes
++// and recreates the same name. This exercises BaseProxy's actual Join callback,
++// not just the registry API or a synthetic counter increment.
++func TestTunnelNativeSameNameKeepsOldConnectionAccounting(t *testing.T) {
++	binary := os.Getenv("FRP_TUNNEL_E2E_AGENT")
++	if binary == "" {
++		t.Skip("FRP_TUNNEL_E2E_AGENT is required for isolated native forwarding regression")
++	}
++	dir := t.TempDir()
++	cfg := &v1.ServerConfig{}
++	if err := cfg.Complete(); err != nil {
++		t.Fatal("server defaults unavailable")
++	}
++	cfg.BindAddr = "127.0.0.1"
++	cfg.BindPort = 0
++	cfg.ProxyBindAddr = "127.0.0.1"
++	cfg.Monitor.ServerID = "tunnel-test"
++	svr, err := NewService(cfg)
++	if err != nil {
++		t.Fatal("isolated native server failed")
++	}
++	svr.tunnelRegistry = tunnelmonitor.New()
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{})
++	go func() { svr.Run(ctx); close(done) }()
++	t.Cleanup(func() {
++		cancel()
++		svr.Close()
++		select {
++		case <-done:
++		case <-time.After(3 * time.Second):
++			t.Error("native server shutdown timeout")
++		}
++	})
++	echo, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal("echo listener unavailable")
++	}
++	t.Cleanup(func() { echo.Close() })
++	go func() {
++		for {
++			c, e := echo.Accept()
++			if e != nil {
++				return
++			}
++			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
++		}
++	}()
++	freePort := func() int {
++		l, e := net.Listen("tcp", "127.0.0.1:0")
++		if e != nil {
++			t.Fatal("port reservation failed")
++		}
++		p := l.Addr().(*net.TCPAddr).Port
++		l.Close()
++		return p
++	}
++	adminPort, remotePort := freePort(), freePort()
++	configFile := filepath.Join(dir, "frpc.toml")
++	base := fmt.Sprintf("serverAddr = \"127.0.0.1\"\nserverPort = %d\nuser = \"test\"\nclientID = \"stable\"\nwebServer.addr = \"127.0.0.1\"\nwebServer.port = %d\nlog.to = %q\n", svr.listener.Addr().(*net.TCPAddr).Port, adminPort, filepath.Join(dir, "client.log"))
++	proxy := fmt.Sprintf("\n[[proxies]]\nname = \"same\"\ntype = \"tcp\"\nlocalIP = \"127.0.0.1\"\nlocalPort = %d\nremotePort = %d\n", echo.Addr().(*net.TCPAddr).Port, remotePort)
++	write := func(enabled bool) {
++		text := base
++		if enabled {
++			text += proxy
++		}
++		if os.WriteFile(configFile, []byte(text), 0600) != nil {
++			t.Fatal("fixture configuration write failed")
++		}
++	}
++	write(true)
++	logFile, err := os.OpenFile(filepath.Join(dir, "process.log"), os.O_CREATE|os.O_WRONLY, 0600)
++	if err != nil {
++		t.Fatal("fixture log unavailable")
++	}
++	defer logFile.Close()
++	cmd := exec.Command(binary, "-c", configFile)
++	cmd.Stdout = logFile
++	cmd.Stderr = logFile
++	if cmd.Start() != nil {
++		t.Fatal("native client failed to start")
++	}
++	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
++	wait := func(test func() bool) {
++		deadline := time.Now().Add(10 * time.Second)
++		for time.Now().Before(deadline) {
++			if test() {
++				return
++			}
++			time.Sleep(20 * time.Millisecond)
++		}
++		t.Fatal("native tunnel observation did not reach expected state")
++	}
++	find := func(id string) (shared.TunnelObject, bool) {
++		s := svr.tunnelRegistry.Snapshot()
++		if s.State != "ready" {
++			return shared.TunnelObject{}, false
++		}
++		for _, o := range s.Objects {
++			if o.InstanceID == id || id == "" && o.State.Status == "registered" {
++				return o, true
++			}
++		}
++		return shared.TunnelObject{}, false
++	}
++	var first shared.TunnelObject
++	wait(func() bool { var ok bool; first, ok = find(""); return ok })
++	dial := func() net.Conn {
++		c, e := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", remotePort), time.Second)
++		if e != nil {
++			t.Fatal("isolated tunnel connection failed")
++		}
++		t.Cleanup(func() { c.Close() })
++		return c
++	}
++	exchange := func(c net.Conn, text string) {
++		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
++		if _, e := io.WriteString(c, text); e != nil {
++			t.Fatal("forwarding write failed")
++		}
++		b := make([]byte, len(text))
++		if _, e := io.ReadFull(c, b); e != nil || string(b) != text {
++			t.Fatal("forwarding payload mismatch")
++		}
++	}
++	old := dial()
++	exchange(old, "old-before")
++	wait(func() bool {
++		v := svr.monitorSnapshot()
++		if v.State != "ready" || len(v.Clients) != 1 || len(v.Proxies) != 1 {
++			return false
++		}
++		p := v.Proxies[0]
++		c := p.Counters
++		return p.InstanceID == first.InstanceID && p.CreatedAtMS > 0 && p.ClientID == "stable" && p.User == "test" && v.Clients[0].ConnectedAtMS > 0 && len(p.Endpoints) == 1 && int(*p.Endpoints[0].Port) == remotePort && c.Connections != nil && *c.Connections == "1" && c.RXBytes != nil && *c.RXBytes == "10" && *c.TXBytes == "10"
++	})
++	client := &http.Client{Timeout: 2 * time.Second}
++	reload := func() {
++		r, e := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/reload?strictConfig=true", adminPort))
++		if e != nil {
++			t.Fatal("native reload failed")
++		}
++		io.Copy(io.Discard, r.Body)
++		r.Body.Close()
++		if r.StatusCode != http.StatusOK {
++			t.Fatal("native reload rejected")
++		}
++	}
++	write(false)
++	reload()
++	wait(func() bool { o, ok := find(first.InstanceID); return ok && o.State.Status == "closed" })
++	write(true)
++	reload()
++	var second shared.TunnelObject
++	wait(func() bool { var ok bool; second, ok = find(""); return ok && second.InstanceID != first.InstanceID })
++	next := dial()
++	exchange(next, "new")
++	next.Close()
++	wait(func() bool {
++		o, ok := find(second.InstanceID)
++		return ok && o.Counters.RXBytes != nil && *o.Counters.RXBytes == "3" && *o.Counters.TXBytes == "3"
++	})
++	exchange(old, "old-after")
++	wait(func() bool {
++		before, ok := find(first.InstanceID)
++		return ok && before.Counters.RXBytes != nil && *before.Counters.RXBytes == "19" && *before.Counters.TXBytes == "19" && *before.Counters.Connections == "1"
++	})
++	old.Close()
++	wait(func() bool {
++		o, ok := find(first.InstanceID)
++		return ok && o.Counters.RXBytes != nil && *o.Counters.RXBytes == "19" && *o.Counters.TXBytes == "19" && *o.Counters.Connections == "0"
++	})
++	final, ok := find(second.InstanceID)
++	if !ok || *final.Counters.RXBytes != "3" || *final.Counters.TXBytes != "3" || !strings.EqualFold(first.Identity.RawName, final.Identity.RawName) {
++		t.Fatal("late old callback contaminated new instance")
++	}
++}
+diff --git a/server/tunnel_test.go b/server/tunnel_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/tunnel_test.go
+@@ -0,0 +1,21 @@
++package server
++
++import (
++	"testing"
++
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"github.com/fatedier/frp/pkg/msg"
++	"github.com/fatedier/frp/pkg/util/tunnelmonitor"
++)
++
++func TestTunnelIdentityUsesPrePluginRawNameAndRejectsGuessedOwner(t *testing.T) {
++	for _, test := range []struct{ name, user, client, raw, quality string }{{"alice.same", "alice", "stable", "same", "stable"}, {"same", "alice", "stable", "same", "instance_only"}, {"alice.alice.same", "alice", "stable", "alice.same", "stable"}, {"same", "", "", "same", "instance_only"}} {
++		r := tunnelmonitor.New()
++		ctl := &Control{sessionCtx: &SessionContext{TunnelRegistry: r, LoginMsg: &msg.Login{User: test.user, ClientID: test.client}, ServerCfg: &v1.ServerConfig{}}}
++		ctl.newTunnelObservation(test.name, "tcp")
++		s := r.Snapshot()
++		if s.Validate() != nil || len(s.Objects) != 1 || s.Objects[0].Identity.RawName != test.raw || s.Objects[0].Identity.Quality != test.quality {
++			t.Fatal("raw name or stable identity inferred incorrectly")
++		}
++	}
++}

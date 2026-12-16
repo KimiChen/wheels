@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +15,7 @@ const tunnelTestEpoch = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 const tunnelTestCollector = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 func testTunnelObject(id string) shared.TunnelObject {
-	return shared.TunnelObject{InstanceID: id, Identity: shared.TunnelIdentity{ServerID: "server", User: "tenant", RawClientID: ptr("client"), RawName: "web", Kind: "proxy", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: tunnelTestEpoch, Accounting: "connection_close", ByteScope: "forwarded_stream", Connections: ptr("1"), RXBytes: ptr("9007199254740993"), TXBytes: ptr("3")}, CreatedAtMS: 1791000000000, OperationRelation: "none"}
+	return shared.TunnelObject{InstanceID: id, Identity: shared.TunnelIdentity{ServerID: "server", User: "tenant", RawClientID: ptr("client"), RawName: "web", Kind: "proxy", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: tunnelTestEpoch, Accounting: "connection_close", ByteScope: "forwarded_stream", Connections: ptr("1"), RXBytes: ptr("9007199254740993"), TXBytes: ptr("3")}, CreatedAtMS: 1791000000000}
 }
 func testTunnelBatch(o shared.TunnelObject) TunnelBatch {
 	return TunnelBatch{CollectorEpoch: tunnelTestCollector, ReceivedAtMS: 1791000001000, Snapshot: shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: tunnelTestEpoch, CollectedAtMS: 1791000000000, FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", TimeBasis: "native", OccurredAtMS: 1791000000000, Code: "registered", Object: o}}}}
@@ -66,43 +65,6 @@ func TestTunnelReplayStateWritesAndExactCounters(t *testing.T) {
 	}
 	if tunnelCount(t, f.s, "tunnels") != 1 {
 		t.Fatal("failed frame left orphan tunnel")
-	}
-}
-func TestTunnelBindingEpochSurvivesABAAndDeletedNodes(t *testing.T) {
-	f := setup(t, time.UnixMilli(1791000001000), time.UTC)
-	ctx := context.Background()
-	n := f.create(DefaultNodeConfig("one"))
-	binding := &shared.FRPBinding{ServerID: "server", User: "tenant", RawClientID: "client"}
-	if err := f.s.SetBinding(ctx, n.ID, binding, n.ConfigRevision); err != nil {
-		t.Fatal(err)
-	}
-	b := testTunnelBatch(testTunnelObject("11111111-1111-4111-8111-111111111111"))
-	first, err := f.s.IngestTunnels(ctx, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, _ = f.s.Get(ctx, n.ID)
-	if err = f.s.SetBinding(ctx, n.ID, nil, n.ConfigRevision); err != nil {
-		t.Fatal(err)
-	}
-	n, _ = f.s.Get(ctx, n.ID)
-	if err = f.s.SetBinding(ctx, n.ID, binding, n.ConfigRevision); err != nil {
-		t.Fatal(err)
-	}
-	second, err := f.s.IngestTunnels(ctx, b)
-	if err != nil || first[0].TunnelID == second[0].TunnelID || first[0].InstanceID == second[0].InstanceID {
-		t.Fatal("ABA rebind merged history", first, second, err)
-	}
-	if err = f.s.DeleteNode(ctx, n.ID); err != nil {
-		t.Fatal(err)
-	}
-	third, err := f.s.IngestTunnels(ctx, b)
-	if err != nil || third[0].TunnelID == second[0].TunnelID {
-		t.Fatal("deleted owner reused", third, err)
-	}
-	page, err := f.s.ListTunnels(ctx, TunnelFilter{NodeID: n.ID}, "", 50)
-	if err != nil || len(page.Items) != 2 {
-		t.Fatal("deleted node history lost", page, err)
 	}
 }
 func TestTunnelGenerationGapPaginationAndOrigin(t *testing.T) {
@@ -161,34 +123,6 @@ func TestTunnelGenerationGapPaginationAndOrigin(t *testing.T) {
 	b.Snapshot.Objects[0].CreatedAtMS++
 	if _, err = f.s.IngestTunnels(ctx, b); !errors.Is(err, ErrConflict) {
 		t.Fatal("immutable origin mutation", err)
-	}
-}
-func TestTunnelAgentClaimsTokenRevocationAndPrivateScope(t *testing.T) {
-	f := setup(t, time.UnixMilli(1791000001000), time.UTC)
-	ctx := context.Background()
-	n := f.create(DefaultNodeConfig("agent"))
-	o := testTunnelObject("11111111-1111-4111-8111-111111111111")
-	o.Counters = shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}
-	b := testTunnelBatch(o)
-	b.NodeID = n.ID
-	b.TokenSHA256 = n.TokenSHA256
-	b.Snapshot.Source = "client"
-	m, err := f.s.IngestTunnels(ctx, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := f.s.ListTunnels(ctx, TunnelFilter{}, "", 50)
-	if err != nil || p.Items[0].IdentityQuality != "instance_only" || *p.Items[0].NodeID != n.ID {
-		t.Fatal(p, err)
-	}
-	if err = f.s.RotateToken(ctx, n.ID, strings.Repeat("f", 64)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.s.IngestTunnels(ctx, b); !errors.Is(err, ErrConflict) {
-		t.Fatal("revoked source wrote history", err)
-	}
-	if _, err = f.s.GetTunnelInstance(ctx, m[0].TunnelID, "999"); !errors.Is(err, ErrNotFound) {
-		t.Fatal(err)
 	}
 }
 func TestTunnelRetentionBoundedAndNoCascade(t *testing.T) {

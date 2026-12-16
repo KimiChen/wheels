@@ -58,6 +58,7 @@ class Backend(http.server.BaseHTTPRequestHandler):
         body = b'proxied\n'
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain')
+        self.send_header('X-Has-Credentials', str(bool(self.headers.get('Cookie') or self.headers.get('Authorization'))))
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Observed-Host', self.headers.get('Host', ''))
         self.end_headers()
@@ -88,6 +89,18 @@ class NginxTests(unittest.TestCase):
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/fullchain.pem', str(certificate))
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/privkey.pem', str(key))
         fragment = fragment.replace('127.0.0.1:17401', f'127.0.0.1:{self.backend.server_port}')
+        # Exercise all sample virtual hosts in one isolated listener.
+        for suffix, domain, port in [('overview', 'status', 7402), ('vhost', 'hk', 18081)]:
+            extra = (ROOT / f'packaging/nginx-{suffix}.conf.example').read_text(encoding='utf-8')
+            extra = extra.replace('listen 443 ssl;', f'listen 127.0.0.1:{self.port} ssl;')
+            extra = extra.replace(f'/etc/nginx/tls/{domain}.example.invalid/fullchain.pem', str(certificate))
+            extra = extra.replace(f'/etc/nginx/tls/{domain}.example.invalid/privkey.pem', str(key))
+            extra = extra.replace(f'127.0.0.1:{port}', f'127.0.0.1:{self.backend.server_port}')
+            if self._testMethodName == 'test_overview_allowed_gateway':
+                extra = extra.replace('allow 192.0.2.0/24;', 'allow 127.0.0.1;')
+            fragment += '\n' + extra
+        if self._testMethodName == 'test_only_overview_reads_public_feeds':
+            fragment = fragment.replace('# allow 192.0.2.10;', 'allow 192.0.2.10;').replace('# deny all;', 'deny all;')
         (self.root / 'monitor.conf').write_text(fragment, encoding='utf-8')
         self.config = self.root / 'nginx.conf'
         self.config.write_text(f'''worker_processes 1;
@@ -161,6 +174,32 @@ http {{
         self.assertEqual(response.status, 200)
         self.assertEqual(response.readline(), b': ready\n')
         return response
+
+    def test_overview_rejects_untrusted_sources(self):
+        for path in ('/', '/admin/', '/api/public/v1/nodes', '/events/public'):
+            self.assertEqual(self.request(path, {'Host': 'status.example.invalid', 'X-Forwarded-For': '192.0.2.3'})[0], 403)
+
+    def test_overview_allowed_gateway(self):
+        status, headers, _ = self.request('/api/overview/v1/regions', {
+            'Host': 'status.example.invalid', 'Authorization': 'Basic fixture', 'Cookie': 'test=fixture',
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['X-Has-Credentials'], 'False')
+
+    def test_only_overview_reads_public_feeds(self):
+        for path in ('/api/public/v1/nodes', '/events/public'):
+            self.assertEqual(self.request(path, {'X-Forwarded-For': '192.0.2.10'})[0], 403)
+        self.assertEqual(self.request('/admin/')[0], 200)
+
+    def test_workload_hostname_and_upgrade_survive(self):
+        host = 'demo.hk.example.invalid'
+        self.assertEqual(self.request('/demo', {'Host': host})[1]['X-Observed-Host'], host)
+        status, headers, _ = self.request('/agent/v1/ws', {
+            'Host': host, 'Upgrade': 'websocket', 'Connection': 'Upgrade',
+            'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        })
+        self.assertEqual(status, 101)
+        self.assertEqual(headers['X-Observed-Host'], host)
 
     def test_oauth_source_limit_cannot_be_bypassed_with_forwarded_header(self):
         path = '/api/admin/v1/auth/github'

@@ -26,17 +26,16 @@ class LocalTests(unittest.TestCase):
             with closing(sqlite3.connect(folder / "control.sqlite")) as database:
                 database.row_factory = sqlite3.Row
                 credentials = dict(database.execute("SELECT * FROM nodes").fetchone())
-                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 12)
-                self.assertEqual(database.execute("SELECT count(*) FROM node_groups").fetchone()[0], 0)
-                self.assertEqual(database.execute("SELECT count(*) FROM node_group_members").fetchone()[0], 0)
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 13)
+                self.assertEqual(database.execute("SELECT count(*) FROM frps_client_events").fetchone()[0], 0)
             agent = tomllib.loads((folder / "agent.toml").read_text())
             server = tomllib.loads((folder / "server.toml").read_text())
             self.assertEqual(credentials["token_sha256"], hashlib.sha256(token.encode()).hexdigest())
-            self.assertEqual(str(credentials["id"]), agent["clientID"])
+            self.assertEqual("local-demo", agent["clientID"])
             self.assertEqual(agent["telemetry"]["tokenFile"], str(folder / "agent.token"))
             self.assertEqual(credentials["id"], 1)
             self.assertNotIn("credentialsFile", server["monitor"])
-            self.assertEqual(server["monitor"]["githubAdminUsers"], [])
+            self.assertEqual(server["monitor"]["githubAdminIDs"], [])
             self.assertEqual(server["monitor"]["historyDataPath"], "")
             self.assertNotIn("historyEnabled", server["monitor"])
             self.assertFalse((folder / "history").exists())
@@ -83,45 +82,11 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(document["nodes"][0]["agent_id"], "1")
             self.assertEqual(tasks[0]["target"], "127.0.0.1:17000")
 
-    def test_managed_store_is_explicit_private_and_cli_can_override_env(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            config = local.settings(root, {"FRP_CONFIG_MANAGEMENT_ENABLED": "true"})
-            for index, override, expected in ((0, None, True), (1, False, False), (2, True, True)):
-                folder = root / str(index)
-                local.initialize(folder, plain_http=True, config=config, manage_config=override)
-                agent = tomllib.loads((folder / "agent.toml").read_text())
-                managed = folder / "managed"
-                self.assertEqual(managed.exists(), expected)
-                if expected:
-                    self.assertEqual(agent["store"]["path"], str(managed / "store.json"))
-                    self.assertEqual(agent["telemetry"]["configManagement"], {"enabled": True, "root": str(managed)})
-                    self.assertEqual(managed.stat().st_mode & 0o777, 0o700)
-                    self.assertEqual((managed / "store.json").stat().st_mode & 0o777, 0o600)
-                    self.assertEqual(json.loads((managed / "store.json").read_text()), {"proxies": [], "visitors": []})
-                    self.assertEqual(json.loads((folder / "installation.json").read_text())["managed"],
-                                     {"version": 1, "root": "managed", "store": "store.json"})
-                else:
-                    self.assertNotIn("store", agent)
-                    self.assertNotIn("configManagement", agent["telemetry"])
-            for invalid in ("yes", "1", "", "false "):
-                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                    local.settings(root, {"FRP_CONFIG_MANAGEMENT_ENABLED": invalid})
+    def test_github_ids_are_positive_exact_and_unique(self):
+        for invalid in ("example", "0", "-1", "001", "1.0", "1,1", "1,", "1,,2", "1, 1", "９", str(2**63), ",".join(map(str, range(1, 34)))):
             with self.assertRaises(ValueError):
-                local._history_directory("managed", root / "demo")
-
-    def test_managed_init_failure_cleans_its_private_nested_staging(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            config = local.settings(root, {})
-            original = local.private
-            def fail_last(path, text):
-                if path.name == "installation.json":
-                    raise OSError("injected")
-                return original(path, text)
-            with mock.patch.object(local, "private", side_effect=fail_last), self.assertRaises(OSError):
-                local.initialize(root / "demo", plain_http=True, config=config, manage_config=True)
-            self.assertEqual(list(root.iterdir()), [])
+                local.github_admin_ids(invalid)
+        self.assertEqual(local.github_admin_ids(" 42, 9223372036854775807 "), [42, 2**63 - 1])
 
     def test_env_size_limit_preserves_boundary_and_regular_parsing(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -179,13 +144,13 @@ class LocalTests(unittest.TestCase):
             secret = root / "oauth🛰secret"
             local.private(secret, "example-client-secret\n")
             env = {"FRP_GITHUB_CLIENT_ID": "example-client-id", "FRP_GITHUB_CLIENT_SECRET_FILE": str(secret),
-                   "FRP_GITHUB_CALLBACK_URL": "https://monitor.example.invalid/api/admin/v1/auth/github/callback", "FRP_GITHUB_ADMIN_USERS": "ExampleAdmin,second-admin,ExampleAdmin", "FRP_MONITOR_HISTORY_DATA_PATH": "history🛰", "FRP_MONITOR_RETENTION_DAYS": "365", "FRP_AGENT_IFACE": "eth🛰"}
+                   "FRP_GITHUB_CALLBACK_URL": "https://monitor.example.invalid/api/admin/v1/auth/github/callback", "FRP_GITHUB_ADMIN_IDS": "42, 9007199254740993", "FRP_MONITOR_HISTORY_DATA_PATH": "history🛰", "FRP_MONITOR_RETENTION_DAYS": "365", "FRP_AGENT_IFACE": "eth🛰"}
             config = local.settings(root, env)
             folder = root / "demo🛰"
             local.initialize(folder, plain_http=True, config=config)
             content = (folder / "server.toml").read_text()
             monitor = tomllib.loads(content)["monitor"]
-            self.assertEqual(monitor["githubAdminUsers"], ["exampleadmin", "second-admin"])
+            self.assertEqual(monitor["githubAdminIDs"], [42, 9007199254740993])
             self.assertEqual(monitor["githubClientSecretFile"], str(folder / "github.secret"))
             self.assertEqual((folder / "github.secret").stat().st_mode & 0o777, 0o600)
             self.assertNotIn("example-client-secret", content)
@@ -194,7 +159,7 @@ class LocalTests(unittest.TestCase):
             agent = tomllib.loads((folder / "agent.toml").read_text())
             self.assertEqual(agent["telemetry"]["iface"], "eth🛰")
             self.assertEqual(agent["auth"]["tokenSource"]["file"]["path"], str(folder / "frp.token"))
-            for changed in ({"FRP_GITHUB_CLIENT_ID": ""}, {"FRP_GITHUB_ADMIN_USERS": "bad login"}, {"FRP_GITHUB_CALLBACK_URL": "http://example.invalid/callback"}, {"FRP_MONITOR_HISTORY_DATA_PATH": "../outside"}):
+            for changed in ({"FRP_GITHUB_CLIENT_ID": ""}, {"FRP_GITHUB_ADMIN_IDS": "bad login"}, {"FRP_GITHUB_CALLBACK_URL": "http://example.invalid/callback"}, {"FRP_MONITOR_HISTORY_DATA_PATH": "../outside"}):
                 with self.subTest(changed=changed), self.assertRaises(ValueError):
                     local.settings(root, {**env, **changed})
 

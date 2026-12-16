@@ -29,10 +29,6 @@
       "source_truncated",
       "source_unavailable"
     ],
-    "operation_relation": [
-      "none",
-      "declared_change"
-    ],
     "gap_reason": [
       "collection_gap",
       "counter_reset",
@@ -55,8 +51,6 @@
     "items": [
       {
         "tunnel_id": "7",
-        "node_id": "1",
-        "binding_epoch": "3",
         "server_id": "example-server",
         "user": "demo",
         "raw_client_id": "demo-client",
@@ -92,19 +86,17 @@
             },
             "accounting": "connection_close",
             "byte_scope": "forwarded_stream",
-            "service_id": "",
             "created_at_ms": 1791000000000,
             "closed_at_ms": null,
             "last_observed_at_ms": 1791000060000,
             "freshness": "fresh"
           }
         ],
-        "retained_from_ms": 0
+        "retained_from_ms": 0,
+        "client_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       {
         "tunnel_id": "8",
-        "node_id": null,
-        "binding_epoch": "0",
         "server_id": "example-server",
         "user": "demo",
         "raw_client_id": null,
@@ -140,14 +132,14 @@
             },
             "accounting": "connection_close",
             "byte_scope": "forwarded_stream",
-            "service_id": "",
             "created_at_ms": 1791000000000,
             "closed_at_ms": null,
             "last_observed_at_ms": 1791000060000,
             "freshness": "fresh"
           }
         ],
-        "retained_from_ms": 0
+        "retained_from_ms": 0,
+        "client_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       }
     ],
     "next_cursor": "",
@@ -195,7 +187,6 @@
         },
         "accounting": "connection_close",
         "byte_scope": "forwarded_stream",
-        "service_id": "",
         "created_at_ms": 1791000000000,
         "closed_at_ms": null,
         "last_observed_at_ms": 1791000060000,
@@ -235,9 +226,7 @@
         },
         "time_basis": "native",
         "occurred_at_ms": 1791000000000,
-        "received_at_ms": 1791000001000,
-        "operation_id": "",
-        "operation_relation": "none"
+        "received_at_ms": 1791000001000
       },
       {
         "event_id": "11",
@@ -248,32 +237,12 @@
         "state": null,
         "time_basis": "observed",
         "occurred_at_ms": null,
-        "received_at_ms": 1790999999000,
-        "operation_id": "",
-        "operation_relation": "none"
+        "received_at_ms": 1790999999000
       }
     ],
     "next_cursor": "",
     "retained_from_ms": 0,
-    "events_pruned": false,
-    "operation_links": [
-      {
-        "operation_id": "44444444-4444-4444-8444-444444444444",
-        "state": "confirmed",
-        "relation": "declared_change",
-        "created_at_ms": 1790999990000,
-        "changes": [
-          {
-            "action": "update",
-            "kind": "proxy",
-            "name": "sample-tcp",
-            "fields": [
-              "remotePort"
-            ]
-          }
-        ]
-      }
-    ]
+    "events_pruned": false
   },
   "history": {
     "code": "ok",

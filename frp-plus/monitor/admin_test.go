@@ -22,7 +22,8 @@ import (
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-func githubFixtureClient(login string) *http.Client {
+func githubFixtureClient(login string) *http.Client                       { return githubFixtureIdentity(login, 42) }
+func githubFixtureIdentity(login string, id int64) *http.Client {
 	return &http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body := `{"access_token":"github-test","token_type":"bearer"}`
 		switch r.URL.String() {
@@ -34,7 +35,7 @@ func githubFixtureClient(login string) *http.Client {
 			if r.Header.Get("Authorization") != "Bearer github-test" {
 				return nil, errors.New("missing authorization")
 			}
-			body = `{"login":"` + login + `","id":42,"type":"User"}`
+			body = `{"login":"` + login + `","id":` + fmt.Sprint(id) + `,"type":"User"}`
 		default:
 			return nil, errors.New("unexpected OAuth endpoint")
 		}
@@ -52,7 +53,7 @@ func testAdmin(t *testing.T) (*Service, string, string) {
 	cfg.GitHubClientID = "synthetic-client"
 	cfg.GitHubClientSecretFile = secret
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
-	cfg.GitHubAdminUsers = []string{"operator"}
+	cfg.GitHubAdminIDs = []int64{42}
 	s, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -174,9 +175,9 @@ func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 		expectStatus(t, private, 200)
 		data, _ = io.ReadAll(private.Body)
 		private.Body.Close()
-		return strings.Contains(string(data), `"hostname"`) && strings.Contains(string(data), `"raw_client_id"`)
+		return strings.Contains(string(data), `"hostname"`) && strings.Contains(string(data), `"frp_summary"`)
 	})
-	for _, secret := range []string{"token_sha256", agent, admin, tokenHash(agent), tokenHash(admin)} {
+	for _, secret := range []string{"token_sha256", "raw_client_id", "local_target", "frp_binding", agent, admin, tokenHash(agent), tokenHash(admin)} {
 		if strings.Contains(string(data), secret) {
 			t.Fatalf("private read exposed credential %q", secret)
 		}
@@ -264,6 +265,8 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 		t.Fatal("revoked node remains publicly cached")
 	}
 	response = adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement","frp_binding":{"server_id":"example","user":"public-user","raw_client_id":"stable-client"}}`, cookie, session.CSRF, nil)
+	expectStatus(t, response, 400)
+	response = adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement"}`, cookie, session.CSRF, nil)
 	expectStatus(t, response, 201)
 	var created map[string]string
 	_ = json.NewDecoder(response.Body).Decode(&created)
@@ -271,14 +274,14 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 		t.Fatal("invalid new credential")
 	}
 	creds, err = s.control.Nodes(context.Background())
-	if err != nil || len(creds) != 1 || creds[0].Binding == nil {
-		t.Fatal("binding not persisted")
+	if err != nil || len(creds) != 1 {
+		t.Fatal("node not persisted")
 	}
 	bytes, _ := os.ReadFile(s.cfg.DatabaseFile)
 	if strings.Contains(string(bytes), created["token"]) {
 		t.Fatal("plaintext token persisted")
 	}
-	expectStatus(t, adminRequest(t, s, "DELETE", "/api/admin/v1/nodes/"+created["id"]+"/binding", "", cookie, session.CSRF, nil), 204)
+	expectStatus(t, adminRequest(t, s, "DELETE", "/api/admin/v1/nodes/"+created["id"]+"/binding", "", cookie, session.CSRF, nil), 404)
 }
 func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 	s, agent, _ := testAdmin(t)
@@ -344,7 +347,7 @@ func TestGitHubRejectsMissingStateReplayAndNonAdmin(t *testing.T) {
 		t.Fatal("replayed state accepted")
 	}
 	cookie, state = oauthStart(t, s)
-	s.admin.github.client = githubFixtureClient("outsider")
+	s.admin.github.client = githubFixtureIdentity("operator", 43)
 	res := oauthCallback(t, s, cookie, state)
 	if res.Header.Get("Location") != "/admin/?auth_error=access_denied" {
 		t.Fatal("non-admin GitHub identity accepted")
@@ -361,30 +364,29 @@ func TestGitHubOnlyAndUnconfiguredAdmin(t *testing.T) {
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/login", `{"token":"anything"}`, nil, "", nil), 404)
 	expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/auth/github", "", nil, "", nil), 404)
 }
-func TestPublicReconciliationCropsIdentityAndTraffic(t *testing.T) {
+func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	report := fixture(t, "hello").Hello.Extensions.FRP
 	raw := *report.Association.RawClientID
 	serverID := report.Association.ServerID
 	online := true
 	count := "123"
-	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Online: true, TodayRXBytes: &count}}})
+	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Online: true, Counters: shared.TunnelCounters{RXBytes: &count}}}})
 	s.mu.Lock()
 	n := s.nodes["1"]
-	n.frp = report
-	n.credential.FRPBinding = &shared.FRPBinding{ServerID: serverID, RawClientID: raw}
+	n.frp = summarizeFRP(report)
 	n.conn = &websocket.Conn{}
 	n.metrics = fixture(t, "report-first").Report.Metrics
 	n.metricsAt = time.Now()
 	s.mu.Unlock()
 	out := s.snapshot(time.Now())
-	if out.Nodes[0].FRP.Reconciliation != "matched" || out.Nodes[0].FRP.Registered != 1 || out.Nodes[0].FRP.ServerOnline == nil || !*out.Nodes[0].FRP.ServerOnline {
+	if out.Nodes[0].FRP != *summarizeFRP(report) || len(s.adminSnapshot().FRP.Proxies) != 1 {
 		t.Fatalf("unexpected summary %+v", out.Nodes[0].FRP)
 	}
 	data, _ := json.Marshal(out)
 	for _, private := range []string{raw, "secret-host", "192.0.2.44", "secret-tunnel"} {
 		if strings.Contains(string(data), private) {
-			t.Fatalf("public reconciliation leaked %s", private)
+			t.Fatalf("server snapshot leaked %s", private)
 		}
 	}
 	s.mu.Lock()
@@ -395,7 +397,7 @@ func TestPublicReconciliationCropsIdentityAndTraffic(t *testing.T) {
 func TestServerCacheExpiryAndFutureTimestampsFailClosed(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	now := time.Now()
-	server, _ := reconcileFixture()
+	server := shared.ServerSnapshot{State: "ready", Clients: []shared.ServerClient{{ClientID: "example"}}}
 	for _, age := range []time.Duration{6 * time.Second, -6 * time.Second} {
 		server.GeneratedAt = now.Add(-age)
 		s.serverSnapshot.Store(&server)
@@ -744,7 +746,7 @@ func TestAdminProbeBodiesStayOutsideConfigLock(t *testing.T) {
 }
 
 func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
-	for _, action := range []string{"create", "invalid create", "rotate", "binding", "delete", "missing", "storage error"} {
+	for _, action := range []string{"create", "invalid create", "rotate", "delete", "missing", "storage error"} {
 		t.Run(action, func(t *testing.T) {
 			s, _, _ := testAdmin(t)
 			w := &configUnlockedRecorder{httptest.NewRecorder(), t, s}
@@ -754,8 +756,6 @@ func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
 				body, want = `{"name":"Second"}`, 201
 			case "invalid create":
 				body, want = `{"name":""}`, 400
-			case "binding":
-				method, path, body, want = http.MethodPut, "1/binding", `{"server_id":"example","user":"","raw_client_id":"bound"}`, 204
 			case "delete":
 				method, path, want = http.MethodDelete, "1", 204
 			case "missing":
@@ -783,7 +783,7 @@ func TestAdminHEADHasAllowAndCannotMutateWithoutCSRF(t *testing.T) {
 	cookie, _ := login(t, s, admin)
 	for _, tc := range []struct{ path, allow string }{
 		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET, POST"},
-		{"nodes/1", "DELETE"}, {"nodes/1/rotate", "POST"}, {"nodes/1/binding", "PUT, DELETE"},
+		{"nodes/1", "DELETE"}, {"nodes/1/rotate", "POST"},
 		{"nodes/1/settings", "PATCH"}, {"nodes/1/reset-traffic", "POST"}, {"probes", "GET, PUT"},
 	} {
 		res := adminRequest(t, s, http.MethodHead, "/api/admin/v1/"+tc.path, "", cookie, "", nil)
@@ -843,6 +843,20 @@ func TestAdminSnapshotEncodingSharedByConcurrentReaders(t *testing.T) {
 		next := <-results
 		if len(next) == 0 || &next[0] != &first[0] {
 			t.Fatal("concurrent readers did not share one encoding")
+		}
+	}
+}
+
+func TestAdminAuthorizationFollowsIDAfterRename(t *testing.T) {
+	s, _, secret := testAdmin(t)
+	s.admin.github.client = githubFixtureIdentity("new-login", 42)
+	cookie, session := login(t, s, secret)
+	if session.Login != "new-login" {
+		t.Fatal("display name did not change")
+	}
+	for _, route := range []string{"groups", "groups/1", "nodes/1/frp-detail", "nodes/1/binding", "nodes/1/config", "nodes/1/config/operations", "config", "audit", "config-audit"} {
+		for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
+			expectStatus(t, adminRequest(t, s, method, "/api/admin/v1/"+route, "{}", cookie, session.CSRF, nil), 404)
 		}
 	}
 }

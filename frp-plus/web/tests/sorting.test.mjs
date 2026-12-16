@@ -55,7 +55,7 @@ test("memory and storage sort by precise utilization rather than total size or r
 });
 
 test("sorting composes with group and name filters without changing the underlying counts", () => {
-  const group = {id: "1", name: "示例分组"};
+  const group = {id: "1", name: "示例地域"};
   const nodes = [{id: "1", name: "Node 10", groups: [group]}, {id: "2", name: "Node 2", groups: [group]},
     {id: "3", name: "Node 1", groups: []}, {id: "4", name: "Other", groups: [group]}];
   assert.deepEqual(ids(select(sortNodes(nodes, "name"), "node", groupKey("1"))), ["2", "1"]);

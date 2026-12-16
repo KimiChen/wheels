@@ -57,8 +57,6 @@ type observation struct {
 	facts      shared.Facts
 	metrics    shared.Metrics
 	frp        *shared.FRP
-	detail     *shared.FRPDetail
-	tunnel     *shared.TunnelSnapshot
 	at         time.Time
 	generation uint64
 }
@@ -79,17 +77,6 @@ type Service struct {
 	dialer          websocket.Dialer
 	collector       sampler
 	snapshot        func() shared.FRP
-	detailProvider  shared.DetailProvider
-	tunnelProvider  shared.TunnelProvider
-	tunnelResults   chan shared.TunnelSnapshot
-	tunnelPending   bool
-	configProvider  shared.ConfigProvider
-	restoreProvider shared.RestoreProvider
-	configJobs      chan configJob
-	configBusy      atomic.Bool
-	configServiceID string
-	detailResults   chan shared.FRPDetail
-	detailPending   bool
 	mu              sync.Mutex
 	latest          observation
 	addresses       addressWorker
@@ -107,27 +94,7 @@ type Service struct {
 	connectWarn     warnEvery
 }
 
-func Start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, providers ...shared.DetailProvider) (*Service, error) {
-	var detail shared.DetailProvider
-	if len(providers) != 0 {
-		detail = providers[0]
-	}
-	return StartWithProviders(ctx, cfg, snapshot, detail, nil)
-}
-
-// StartWithProviders preserves the original Start API. Management is opt-in
-// in local configuration and still requires explicit capability negotiation.
-func StartWithProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, detail shared.DetailProvider, management shared.ConfigProvider) (*Service, error) {
-	return StartWithRestoreProviders(ctx, cfg, snapshot, detail, management, nil)
-}
-
-// StartWithRestoreProviders independently negotiates the safe restore contract.
-func StartWithRestoreProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, detail shared.DetailProvider, management shared.ConfigProvider, restore shared.RestoreProvider) (*Service, error) {
-	return StartWithTunnelProviders(ctx, cfg, snapshot, detail, management, restore, nil)
-}
-
-// StartWithTunnelProviders adds an independently negotiated private observation.
-func StartWithTunnelProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, detail shared.DetailProvider, management shared.ConfigProvider, restore shared.RestoreProvider, tunnel shared.TunnelProvider) (*Service, error) {
+func Start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP) (*Service, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -138,24 +105,10 @@ func StartWithTunnelProviders(ctx context.Context, cfg shared.AgentConfig, snaps
 	if err != nil {
 		return nil, errors.New("telemetry collector unavailable")
 	}
-	return startWithAllProviders(ctx, cfg, snapshot, c, detail, management, restore, tunnel)
-}
-func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, providers ...shared.DetailProvider) (*Service, error) {
-	var detail shared.DetailProvider
-	if len(providers) != 0 {
-		detail = providers[0]
-	}
-	return startWithProviders(ctx, cfg, snapshot, c, detail, nil)
-}
-func startWithProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, detail shared.DetailProvider, management shared.ConfigProvider, restores ...shared.RestoreProvider) (*Service, error) {
-	var restore shared.RestoreProvider
-	if len(restores) > 0 {
-		restore = restores[0]
-	}
-	return startWithAllProviders(ctx, cfg, snapshot, c, detail, management, restore, nil)
+	return start(ctx, cfg, snapshot, c)
 }
 
-func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, detail shared.DetailProvider, management shared.ConfigProvider, restore shared.RestoreProvider, tunnel shared.TunnelProvider, workers ...addressWorker) (*Service, error) {
+func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, workers ...addressWorker) (*Service, error) {
 	token, err := readToken(cfg.TokenFile)
 	if err != nil {
 		return nil, err
@@ -176,8 +129,6 @@ func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot
 	}
 	child, cancel := context.WithCancel(ctx)
 	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, snapshot: snapshot, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
-	s.detailProvider, s.configProvider = detail, management
-	s.restoreProvider, s.tunnelProvider = restore, tunnel
 	s.addresses = address.New(cfg.PublicIP)
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
@@ -186,11 +137,6 @@ func startWithAllProviders(ctx context.Context, cfg shared.AgentConfig, snapshot
 	if cfg.PublicIP != nil && cfg.PublicIP.Enabled {
 		s.wg.Add(1)
 		go s.guarded(s.addressLoop)
-	}
-	if s.configEnabled() || s.restoreEnabled() {
-		s.configJobs = make(chan configJob, 1)
-		s.wg.Add(1)
-		go s.guarded(s.configLoop)
 	}
 	s.interval.Store(int64(cfg.IntervalSeconds))
 	s.wg.Add(2)
@@ -278,7 +224,7 @@ func (s *Service) Close() {
 	}
 }
 func (s *Service) sample() {
-	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), frp: s.frpSnapshot(), detail: s.frpDetailSnapshot(), tunnel: s.tunnelSnapshot(), at: time.Now().UTC()}
+	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), frp: s.frpSnapshot(), at: time.Now().UTC()}
 	if value.facts.Validate() != nil || value.metrics.Validate() != nil {
 		if s.sampleWarn.allow(time.Now(), 5*time.Minute) {
 			log.Warnf("frp-plus telemetry keeps dropping invalid local samples")
@@ -318,69 +264,6 @@ func extension(frp *shared.FRP) *shared.Extensions {
 	return &shared.Extensions{FRP: frp}
 }
 
-// Only the sampling loop owns detailPending and detailResults. A provider that
-// gets stuck may leave one call outstanding, but never stalls host sampling or
-// accumulates a new goroutine on every sample. Late results are discarded rather
-// than being presented with the next sample's fresh timestamp.
-func (s *Service) frpDetailSnapshot() *shared.FRPDetail {
-	if s.detailProvider == nil {
-		return nil
-	}
-	unavailable := shared.EmptyFRPDetail("unavailable")
-	if s.detailResults == nil {
-		s.detailResults = make(chan shared.FRPDetail, 1)
-	}
-	if s.detailPending {
-		select {
-		case <-s.detailResults:
-			s.detailPending = false
-		default:
-			return &unavailable
-		}
-	}
-	s.detailPending = true
-	results, provider := s.detailResults, s.detailProvider
-	go func() { results <- collectFRPDetail(provider) }()
-	timer := time.NewTimer(50 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case detail := <-results:
-		s.detailPending = false
-		return &detail
-	case <-timer.C:
-		return &unavailable
-	case <-s.ctx.Done():
-		return &unavailable
-	}
-}
-
-func collectFRPDetail(provider shared.DetailProvider) (out shared.FRPDetail) {
-	out = shared.EmptyFRPDetail("unavailable")
-	defer func() {
-		if recover() != nil {
-			out = shared.EmptyFRPDetail("unavailable")
-		}
-	}()
-	got := provider()
-	if len(got.Proxies) > shared.MaxDetailProxies || len(got.Visitors) > shared.MaxDetailVisitors {
-		return shared.EmptyFRPDetail("truncated")
-	}
-	if err := got.Validate(); err != nil {
-		if errors.Is(err, shared.ErrFRPDetailTooLarge) {
-			return shared.EmptyFRPDetail("truncated")
-		}
-		return out
-	}
-	data, err := json.Marshal(got)
-	if err != nil {
-		return out
-	}
-	// Detach all slices and pointers from provider-owned state before publishing.
-	if json.Unmarshal(data, &out) != nil {
-		return shared.EmptyFRPDetail("unavailable")
-	}
-	return out
-}
 func (s *Service) sampleLoop() {
 	s.sample()
 	timer := time.NewTimer(time.Duration(s.interval.Load()) * time.Second)
@@ -521,25 +404,9 @@ func (s *Service) connect() (bool, bool) {
 	session := hex.EncodeToString(nonce[:])
 	current := s.current()
 	networkOffered := response != nil && advertisedCapability(response.Header, shared.NetworkCapability)
-	tunnelOffered := s.tunnelProvider != nil && response != nil && advertisedCapability(response.Header, shared.TunnelCapability)
-	detailOffered := s.detailProvider != nil && response != nil && advertisedCapability(response.Header, shared.FRPDetailCapability)
-	restoreOffered := s.restoreEnabled() && response != nil && advertisedCapability(response.Header, shared.ConfigRestoreCapability)
-	configOffered := s.configEnabled() && response != nil && advertisedCapability(response.Header, shared.ConfigManageCapability)
 	hello := shared.Hello{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: 1, CollectedAt: current.at.Format(time.RFC3339Nano)}, Capabilities: []string{"metrics.v1", "frp.v1"}, Facts: current.facts, Extensions: extension(current.frp)}
 	if s.cfg.ProbeEnabled {
 		hello.Capabilities = append(hello.Capabilities, "ping.v1")
-	}
-	if tunnelOffered {
-		hello.Capabilities = append(hello.Capabilities, shared.TunnelCapability)
-	}
-	if detailOffered {
-		hello.Capabilities = append(hello.Capabilities, shared.FRPDetailCapability)
-	}
-	if configOffered {
-		hello.Capabilities = append(hello.Capabilities, shared.ConfigManageCapability)
-	}
-	if restoreOffered {
-		hello.Capabilities = append(hello.Capabilities, shared.ConfigRestoreCapability)
 	}
 	if networkOffered {
 		hello.Capabilities = append(hello.Capabilities, shared.NetworkCapability)
@@ -562,7 +429,7 @@ func (s *Service) connect() (bool, bool) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled, detailOffered, configOffered, restoreOffered, tunnelOffered, networkOffered) {
+	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled, networkOffered) {
 		return false, false
 	}
 	negotiated := int64(answer.Result.ReportInterval)
@@ -578,27 +445,10 @@ func (s *Service) connect() (bool, bool) {
 	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(15 * time.Second)) })
 	var probes *probe.Engine
 	var results <-chan probe.Result
-	detailAccepted, configAccepted, restoreAccepted, tunnelAccepted := false, false, false, false
 	networkAccepted := false
-	connectionCtx, connectionCancel := context.WithCancel(s.ctx)
-	defer connectionCancel()
-	configResults := make(chan shared.ConfigResult, 4)
-	restoreResults := make(chan shared.RestoreResult, 4)
 	for _, capability := range answer.Result.Capabilities {
 		if capability == shared.NetworkCapability {
 			networkAccepted = true
-		}
-		if capability == shared.TunnelCapability {
-			tunnelAccepted = true
-		}
-		if capability == shared.ConfigRestoreCapability {
-			restoreAccepted = true
-		}
-		if capability == shared.ConfigManageCapability {
-			configAccepted = true
-		}
-		if capability == shared.FRPDetailCapability {
-			detailAccepted = true
 		}
 		if capability == "ping.v1" {
 			probes = probe.New(s.ctx, probe.Config{AllowPrivate: s.cfg.ProbeAllowPrivate})
@@ -609,13 +459,9 @@ func (s *Service) connect() (bool, bool) {
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		defer connectionCancel()
 		defer c.Close()
 		var taskSequence uint64
 		burst, rate := float64(4), float64(1)
-		if configAccepted || restoreAccepted {
-			burst, rate = 8, 2
-		}
 		taskBudget, replenished := burst, time.Now()
 		for {
 			kind, data, err := c.ReadMessage()
@@ -640,20 +486,6 @@ func (s *Service) connect() (bool, bool) {
 				return
 			}
 			switch {
-			case frame.RestoreCommand != nil && restoreAccepted:
-				command := *frame.RestoreCommand
-				if command.SessionID != session || command.Sequence <= taskSequence {
-					return
-				}
-				taskSequence = command.Sequence
-				s.dispatchRestore(configJob{ctx: connectionCtx, restore: &command, restoreResults: restoreResults})
-			case frame.ConfigCommand != nil && configAccepted:
-				command := *frame.ConfigCommand
-				if command.SessionID != session || command.Sequence <= taskSequence {
-					return
-				}
-				taskSequence = command.Sequence
-				s.dispatchConfig(configJob{ctx: connectionCtx, command: command, results: configResults})
 			case frame.PingTasks != nil && probes != nil:
 				if frame.PingTasks.SessionID != session || frame.PingTasks.Sequence <= taskSequence || probes.Replace(*frame.PingTasks) != nil {
 					return
@@ -686,36 +518,6 @@ func (s *Service) connect() (bool, bool) {
 				report.Extensions = nil
 				if writeFrame(c, "report", "", report) != nil {
 					return false
-				}
-			}
-			if tunnelAccepted && latest.tunnel != nil {
-				if !nextSequence(&sequence) {
-					return false
-				}
-				report := shared.TunnelReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Snapshot: *latest.tunnel}
-				if report.Validate() != nil || writeFrame(c, "frp.tunnel", "", report) != nil {
-					return false
-				}
-			}
-			if detailAccepted && latest.detail != nil {
-				if !nextSequence(&sequence) {
-					return false
-				}
-				detail := shared.FRPDetailReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Detail: *latest.detail}
-				if err := detail.Validate(); err != nil {
-					detail.Detail = shared.EmptyFRPDetail("unavailable")
-					if errors.Is(err, shared.ErrFRPDetailTooLarge) {
-						detail.Detail = shared.EmptyFRPDetail("truncated")
-					}
-				}
-				if err := writeFrame(c, "frp.detail", "", detail); err != nil {
-					if !errors.Is(err, errFrameTooLarge) {
-						return false
-					}
-					detail.Detail = shared.EmptyFRPDetail("truncated")
-					if writeFrame(c, "frp.detail", "", detail) != nil {
-						return false
-					}
 				}
 			}
 			lastGeneration = latest.generation
@@ -754,34 +556,6 @@ func (s *Service) connect() (bool, bool) {
 			if !send() {
 				return stable(), false
 			}
-		case result := <-restoreResults:
-			if !restoreAccepted || result.SessionID != session {
-				continue
-			}
-			if !nextSequence(&sequence) {
-				return stable(), false
-			}
-			result.Meta = shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-			if result.Validate() != nil {
-				continue
-			}
-			if writeFrame(c, "config.restore.result", "", result) != nil {
-				return stable(), false
-			}
-		case result := <-configResults:
-			if !configAccepted || result.SessionID != session {
-				continue
-			}
-			if !nextSequence(&sequence) {
-				return stable(), false
-			}
-			result.Meta = shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-			if result.Validate() != nil {
-				continue
-			}
-			if writeFrame(c, "config.result", "", result) != nil {
-				return stable(), false
-			}
 		case result := <-results:
 			if !probes.Current(result.TaskVersion, result.TaskID) {
 				continue
@@ -796,16 +570,12 @@ func (s *Service) connect() (bool, bool) {
 		}
 	}
 }
-func capabilities(c []string, probeEnabled, detailOffered bool, configOptions ...bool) bool {
-	configOffered := len(configOptions) != 0 && configOptions[0]
-	restoreOffered := len(configOptions) > 1 && configOptions[1]
-	tunnelOffered := len(configOptions) > 2 && configOptions[2]
-	networkOffered := len(configOptions) > 3 && configOptions[3]
+func capabilities(c []string, probeEnabled, networkOffered bool) bool {
 	metrics := false
 	for _, v := range c {
 		if v == "metrics.v1" {
 			metrics = true
-		} else if v != "frp.v1" && (v != "ping.v1" || !probeEnabled) && (v != shared.FRPDetailCapability || !detailOffered) && (v != shared.ConfigManageCapability || !configOffered) && (v != shared.ConfigRestoreCapability || !restoreOffered) && (v != shared.TunnelCapability || !tunnelOffered) && (v != shared.NetworkCapability || !networkOffered) {
+		} else if v != "frp.v1" && (v != "ping.v1" || !probeEnabled) && (v != shared.NetworkCapability || !networkOffered) {
 			return false
 		}
 	}

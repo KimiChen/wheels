@@ -1,5 +1,5 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, onlineUptime, timeText, sessionLabels, freshnessLabels} from "./format.mjs";
-import {overview, groupOptions, resolveGroupSelection, ALL_GROUPS, UNGROUPED} from "./store.mjs";
+import {overview, groupOptions, resolveGroupSelection, ALL_GROUPS} from "./store.mjs";
 import {normalizeHomeFilters, expiresSoon, filterHomeNodes, homeRowDetails} from "./home-data.mjs";
 import {connect, SNAPSHOT_REFRESH_SECONDS} from "./transport.mjs";
 import {createConnectionStatus} from "./connection-status.mjs";
@@ -15,7 +15,7 @@ const search = byID("node-search"), viewButtons = [...document.querySelectorAll(
 const statusButtons = [...document.querySelectorAll("[data-status-filter]")];
 const expiryFilter = byID("expiry-filter"), filterStorageKey = "frp-monitor-public-filters";
 const searchDialog = byID("node-search-dialog"), searchToggle = byID("search-toggle"), searchResults = byID("search-results"), searchItems = new Map();
-const groupBar = byID("node-group-filter"), groupButtons = new Map(), groupStorageKey = "frp-monitor-public-group";
+const groupBar = byID("node-group-filter"), groupButtons = new Map(), groupStorageKey = "frp-monitor-overview-region";
 const connectionStatus = createConnectionStatus({notice: byID("connection-notice")});
 let current = null, view = "cards", selectedGroup = ALL_GROUPS;
 let filters = normalizeHomeFilters(null);
@@ -37,7 +37,8 @@ function rememberGroup() {
   } catch { /* Storage is optional. */ }
 }
 function syncGroups(nodes) {
-  const options = groupOptions(nodes).filter(group => group.key !== UNGROUPED), valid = new Set(options.map(group => group.key));
+  const options = groupOptions(nodes), valid = new Set(options.map(group => group.key));
+  groupBar.hidden = options.length < 2;
   const next = resolveGroupSelection(selectedGroup, options);
   if (next !== selectedGroup) { selectedGroup = next; rememberGroup(); }
   for (const [key, button] of groupButtons) if (!valid.has(key)) { button.remove(); groupButtons.delete(key); }
@@ -53,7 +54,7 @@ function syncGroups(nodes) {
     button.title = `${group.name} · ${group.count} 个节点`;
     const selected = group.key === selectedGroup;
     button.setAttribute("aria-pressed", String(selected)); button.classList.toggle("wsk-is-active", selected);
-    button.setAttribute("aria-label", `${group.key === ALL_GROUPS ? "全部节点" : group.key === UNGROUPED ? "没有分组的节点" : `分组：${group.name}`}，${group.count} 个公开节点`);
+    button.setAttribute("aria-label", `${group.key === ALL_GROUPS ? "全部节点" : `地域 ${group.name}`}，${group.count} 个公开节点`);
     if (groupBar.children[index] !== button) groupBar.insertBefore(button, groupBar.children[index] ?? null);
   });
 }
@@ -72,7 +73,7 @@ function syncSearch(nodes) {
   byID("clear-search").hidden = !query;
   put("search-filter-label", `搜索：${query}`);
   searchToggle.dataset.active = String(Boolean(query));
-  put("search-summary", `${selectedGroup === ALL_GROUPS ? "全部节点" : "当前分组"}${filters.status === "all" ? "" : ` · ${sessionLabels[filters.status]}`}${filters.expiring ? " · 7 天内到期" : ""} · ${nodes.length} 个结果`);
+  put("search-summary", `${selectedGroup === ALL_GROUPS ? "全部节点" : "当前地域"}${filters.status === "all" ? "" : ` · ${sessionLabels[filters.status]}`}${filters.expiring ? " · 7 天内到期" : ""} · ${nodes.length} 个结果`);
   byID("search-empty").hidden = nodes.length > 0;
   const visible = new Set(nodes.map(node => node.id)), focused = searchResults.contains(document.activeElement) ? document.activeElement : null;
   for (const [id, item] of searchItems) if (!visible.has(id)) { item.element.remove(); searchItems.delete(id); }
@@ -189,7 +190,7 @@ function render() {
   syncView();
   byID("empty-state").hidden = shown.length !== 0;
   if (!nodes.length) { put("empty-title", "还没有监控节点"); put("empty-copy", "节点接入后，资源和连接状态会自动出现在这里。"); }
-  else { put("empty-title", "没有匹配的节点"); put("empty-copy", "请调整名称、分组、状态或到期筛选，也可以重置筛选查看全部节点。"); }
+  else { put("empty-title", "没有匹配的节点"); put("empty-copy", "请调整名称、状态或到期筛选，也可以重置筛选查看全部节点。"); }
   put("list-summary", `显示 ${shown.length} / ${nodes.length} 个节点${filters.status === "all" ? "" : ` · ${sessionLabels[filters.status]}`}${filters.expiring ? " · 7 天内到期" : ""}`);
 }
 function onState(next) {

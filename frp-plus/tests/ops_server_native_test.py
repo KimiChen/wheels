@@ -36,7 +36,7 @@ class ServerBackupNativeTest(unittest.TestCase):
     def test_external_data_and_template_relocation(self):
         server = Path(os.environ['FRP_SERVER_BACKUP_E2E_SERVER']).resolve()
         agent = Path(os.environ['FRP_SERVER_BACKUP_E2E_AGENT']).resolve()
-        with tempfile.TemporaryDirectory(prefix='server-backup-native-', dir=ROOT / '.cache') as temp, ExitStack() as stack:
+        with tempfile.TemporaryDirectory(prefix='server-backup-native-') as temp, ExitStack() as stack:
             base = Path(temp).resolve(); base.chmod(0o700)
             held = [stack.enter_context(reserve_port()) for _ in range(4)]
             control, monitor, remote, dashboard = [sock.getsockname()[1] for sock in held]
@@ -108,6 +108,7 @@ class ServerBackupNativeTest(unittest.TestCase):
             self.assertFalse((backups / 'running.tar.gz').exists())
             service.stop(); peer.stop()
             self.assertFalse(service.forced_stop or peer.forced_stop)
+            self.assertEqual((source_history / 'flock.lock').stat().st_mode & 0o077, 0)
             # Materialize a stopped main+WAL pair containing an uncheckpointed committed update.
             with closing(sqlite3.connect(database)) as db:
                 db.execute('PRAGMA journal_mode=WAL'); db.execute('PRAGMA wal_autocheckpoint=0')
@@ -125,16 +126,15 @@ class ServerBackupNativeTest(unittest.TestCase):
             for folder in (source, source_deps, source_data, source_history): shutil.rmtree(folder)
             restored = ops.restore(archive, destination, offline=True, server_binary=server, source_policy=source_policy,
                                    policy=target_policy, source_env_file=env_file, env_file=env_file)
-            self.assertEqual(restored['state'], 'installed_gated')
+            self.assertEqual(restored['state'], 'installed')
             target_database = target_data / 'control.sqlite'
             gate = Path(str(target_database) + '.restore-gate.json')
-            self.assertTrue(gate.is_file())
-            self.assertEqual(json.loads(gate.read_bytes())['checkpoint_id'], restored['checkpoint_id'])
+            self.assertFalse(gate.exists())
             self.assertNotIn(str(source), (destination / 'server.toml').read_text())
             self.assertIn('{{ .Envs.FRP_RESTORE_TEST_PASSWORD }}', (destination / 'server.toml').read_text())
             with closing(sqlite3.connect(target_database)) as db:
                 self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
-                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (12,))
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (13,))
                 self.assertEqual(db.execute('SELECT traffic_adjustment_bytes FROM nodes WHERE id=1').fetchone(), ('171798691840',))
             service = launch_server(destination)
             recovered = api.history()
@@ -143,20 +143,9 @@ class ServerBackupNativeTest(unittest.TestCase):
             self.assertEqual(api.node()['session'], 'waiting')
             peer = launch_agent(service)
             wait_for('new persisted samples after relocation', lambda: samples(api.history()) > samples(recovered), (service, peer), 30)
-            # A running TSDB and a changed template context cannot be falsely confirmed offline.
-            import ops_server_checkpoint as server_ops
-            def confirm(**changes):
-                options = dict(offline=True, agents_reviewed=True, server_binary=server, policy=target_policy, env_file=env_file)
-                options.update(changes)
-                return server_ops.confirm(ops, destination, restored['checkpoint_id'], **options)
-            with self.assertRaises(ValueError): confirm()
+            with self.assertRaises(ValueError):
+                ops.backup(destination, backups / 'running-again.tar.gz', offline=True, server_binary=server, policy=target_policy, env_file=env_file)
             service.stop(); peer.stop()
-            with self.assertRaises(ValueError): confirm(agents_reviewed=False)
-            wrong_env = base / 'wrong-environment.json'; document(wrong_env, {**env, 'FRP_RESTORE_TEST_PASSWORD': password + '-changed'})
-            with self.assertRaises(ValueError): confirm(env_file=wrong_env)
-            confirmed = confirm()
-            self.assertEqual(confirmed['state'], 'confirmed')
-            self.assertFalse(gate.exists())
             service = launch_server(destination); peer = launch_agent(service)
             self.assertTrue(echo_matches(remote))
             service.stop(); peer.stop()

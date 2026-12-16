@@ -30,6 +30,7 @@ var readMemoryLimit = platformMemoryLimit
 
 type event struct {
 	tunnel     *tunnelSample
+	frps       *frpsSample
 	node, task string
 	at         time.Time
 	values     map[string]float64
@@ -371,6 +372,10 @@ func (s *Store) consume(e event) {
 		s.drop("disk_space_low")
 		return
 	}
+	if e.frps != nil {
+		s.consumeFRPS(*e.frps)
+		return
+	}
 	if e.tunnel != nil {
 		s.consumeTunnel(*e.tunnel)
 		return
@@ -466,7 +471,14 @@ func (s *Store) persist(flush bool) (err error) {
 	return nil
 }
 func queryRange(node string, from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration, error) {
-	if !validNode(node) || !validAt(from) || !validAt(to) || !to.After(from) || to.Sub(from) > 31*24*time.Hour || step < 0 || step > 31*24*time.Hour {
+	if !validNode(node) {
+		return from, to, step, errors.New("invalid history range")
+	}
+	return bucketRange(from, to, step)
+}
+
+func bucketRange(from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration, error) {
+	if !validAt(from) || !validAt(to) || !to.After(from) || to.Sub(from) > 31*24*time.Hour || step < 0 || step > 31*24*time.Hour {
 		return from, to, step, errors.New("invalid history range")
 	}
 	from = from.UTC().Truncate(time.Minute)

@@ -32,7 +32,7 @@ type oauthAttempt struct {
 }
 type githubAuth struct {
 	clientID, secret, callback string
-	allowed                    map[string]bool
+	allowed                    map[int64]bool
 	pending                    map[string]oauthAttempt
 	client                     *http.Client
 }
@@ -49,9 +49,9 @@ func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
 	if len(secret) < 8 || len(secret) > 256 || strings.ContainsAny(secret, "\x00\r\n\t ") {
 		return nil, errors.New("invalid GitHub client secret")
 	}
-	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[string]bool{}, pending: map[string]oauthAttempt{}, client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	for _, login := range cfg.GitHubAdminUsers {
-		g.allowed[strings.ToLower(login)] = true
+	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, pending: map[string]oauthAttempt{}, client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	for _, id := range cfg.GitHubAdminIDs {
+		g.allowed[id] = true
 	}
 	return &adminState{sessions: map[string]adminSession{}, tokens: 5, at: time.Now(), github: g}, nil
 }
@@ -238,12 +238,12 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	login, err := a.github.identity(ctx, code, attempt.verifier)
+	id, login, err := a.github.identity(ctx, code, attempt.verifier)
 	if err != nil {
 		fail("failed")
 		return
 	}
-	if !a.github.allowed[strings.ToLower(login)] {
+	if !a.github.allowed[id] {
 		fail("access_denied")
 		return
 	}
@@ -254,12 +254,12 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 }
 
-func (g *githubAuth) identity(ctx context.Context, code, verifier string) (string, error) {
+func (g *githubAuth) identity(ctx context.Context, code, verifier string) (int64, string, error) {
 	invalid := errors.New("GitHub authentication failed")
 	values := url.Values{"client_id": {g.clientID}, "client_secret": {g.secret}, "code": {code}, "redirect_uri": {g.callback}, "code_verifier": {verifier}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(values.Encode()))
 	if err != nil {
-		return "", invalid
+		return 0, "", invalid
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -270,11 +270,11 @@ func (g *githubAuth) identity(ctx context.Context, code, verifier string) (strin
 		Error       string `json:"error"`
 	}
 	if err = g.readJSON(req, &token); err != nil || token.Error != "" || token.AccessToken == "" || len(token.AccessToken) > 4096 || strings.ContainsAny(token.AccessToken, "\x00\r\n\t ") || !strings.EqualFold(token.TokenType, "bearer") {
-		return "", invalid
+		return 0, "", invalid
 	}
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
 	if err != nil {
-		return "", invalid
+		return 0, "", invalid
 	}
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -286,9 +286,9 @@ func (g *githubAuth) identity(ctx context.Context, code, verifier string) (strin
 		Type  string `json:"type"`
 	}
 	if g.readJSON(req, &user) != nil || user.ID <= 0 || user.Type != "User" || len(user.Login) < 1 || len(user.Login) > 39 {
-		return "", invalid
+		return 0, "", invalid
 	}
-	return user.Login, nil
+	return user.ID, user.Login, nil
 }
 func (g *githubAuth) readJSON(req *http.Request, target any) error {
 	res, err := g.client.Do(req)

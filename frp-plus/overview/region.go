@@ -55,12 +55,13 @@ type region struct {
 }
 
 type regionStatus struct {
-	ID             int        `json:"id"`
-	Name           string     `json:"name"`
-	State          string     `json:"state"`
-	Nodes          int        `json:"nodes"`
-	LastSnapshotAt *time.Time `json:"last_snapshot_at"`
-	Error          *string    `json:"error"`
+	ID                int        `json:"id"`
+	Name              string     `json:"name"`
+	State             string     `json:"state"`
+	Nodes             int        `json:"nodes"`
+	LastSnapshotAt    *time.Time `json:"last_snapshot_at"`
+	SourceGeneratedAt *time.Time `json:"source_generated_at"`
+	Error             *string    `json:"error"`
 }
 
 // newClient builds the upstream client. With caFile only that CA is trusted,
@@ -170,11 +171,23 @@ func (r *region) stream(parent context.Context, idle time.Duration) (delivered b
 				if err != nil {
 					return delivered, failInvalid
 				}
+				now := time.Now()
+				// A cached SSE frame must not extend freshness or restore a
+				// node that has since become private. Only reset the watchdog
+				// for an advancing source clock, including after reconnects.
+				if snapshot.generated.After(now.Add(time.Minute)) {
+					return delivered, failInvalid
+				}
 				r.mu.Lock()
-				r.snapshot, r.received, r.valid, r.failure = snapshot, time.Now(), true, ""
+				advanced := !r.valid || snapshot.generated.After(r.snapshot.generated)
+				if advanced {
+					r.snapshot, r.received, r.valid, r.failure = snapshot, now, true, ""
+				}
 				r.mu.Unlock()
-				delivered = true
-				watchdog.Reset(idle)
+				if advanced {
+					delivered = true
+					watchdog.Reset(idle)
+				}
 			}
 			event, data, hasData = "", nil, false
 			continue
@@ -242,6 +255,8 @@ func (r *region) view(staleAfter time.Duration) ([]byte, regionStatus) {
 	}
 	at := r.received.UTC()
 	status.LastSnapshotAt, status.Nodes = &at, r.snapshot.count
+	source := r.snapshot.generated
+	status.SourceGeneratedAt = &source
 	// time.Since uses the monotonic reading, so a wall-clock step cannot make
 	// a healthy region look stale.
 	if time.Since(r.received) <= staleAfter {
@@ -250,4 +265,11 @@ func (r *region) view(staleAfter time.Duration) ([]byte, regionStatus) {
 	}
 	status.State = stateStale
 	return r.snapshot.stale, status
+}
+
+func (r *region) publicNode(global string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.snapshot.visible[global]
+	return ok
 }

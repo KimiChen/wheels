@@ -161,3 +161,94 @@ func TestTunnelMidnightAndClockRollbackNeverDoubleCount(t *testing.T) {
 		t.Fatal("clock/counter reset lacked unknown interval", h)
 	}
 }
+
+func TestFRPSInitialSampleIncludesOnlyNewInstanceBytes(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	c := tunnelCounter("7", "19", "0")
+	c.Accounting = "stream_io"
+	for id, created := range map[string]time.Time{"41": at, "42": at.Add(-time.Hour)} {
+		if !s.AcceptFRPSInstance(id, at.Add(time.Second), shared.TunnelObject{Counters: c, CreatedAtMS: created.UnixMilli()}) {
+			t.Fatal("first sample rejected")
+		}
+	}
+	flush(t, s)
+	h, err := s.TunnelHistory(context.Background(), "41", at, at.Add(time.Minute), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := h.Points[0]
+	if p.RXRecordedBytes == nil || *p.RXRecordedBytes != "7" || *p.TXRecordedBytes != "19" || p.CoverageSeconds != 1 || p.Connections == nil || *p.Connections != 0 {
+		t.Fatal("short initial transfer omitted", p)
+	}
+	other, err := s.TunnelHistory(context.Background(), "42", at, at.Add(time.Minute), 0)
+	if err != nil || other.Points[0].RXRecordedBytes != nil {
+		t.Fatal("backfilled long-running connection", other, err)
+	}
+}
+
+func TestFRPSTotalsAggregateIntervalsAndKeepScopesSeparate(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	key := shared.ClientKey("server", "u", "c", false)
+	connections, rx, tx := "3", 120.0, 90.0
+	totals := shared.ServerTotals{Proxies: 2, Rated: 2, Counted: 2, Connections: &connections, RXRate: &rx, TXRate: &tx}
+	if !s.AcceptFRPSTotals("server", "", at.Add(time.Second), time.Second, totals, 2) {
+		t.Fatal("frps history rejected")
+	}
+	totals.Proxies = 1
+	totals.Rated = 1
+	totals.Counted = 1
+	if !s.AcceptFRPSTotals("server", key, at.Add(time.Second), 2*time.Second, totals, 2) {
+		t.Fatal("client history rejected")
+	}
+	if s.AcceptFRPSTotals("server", "client", at, time.Second, totals, 0) {
+		t.Fatal("raw client label accepted")
+	}
+	rx = 100000
+	flush(t, s)
+	for _, tt := range []struct {
+		server, key, bytes string
+		coverage           float64
+	}{
+		{"server", "", "120", 1}, {"server", key, "240", 2}, {"other", key, "", 0}, {"other", "", "", 0},
+	} {
+		h, err := s.FRPSHistory(context.Background(), tt.server, tt.key, at, at.Add(time.Minute))
+		if err != nil || len(h.Points) != 1 {
+			t.Fatal(h, err)
+		}
+		p := h.Points[0]
+		if tt.bytes == "" {
+			if p.RXRecordedBytes != nil || p.Connections != nil {
+				t.Fatal("scope leaked", tt, p)
+			}
+		} else if p.CoverageSeconds != tt.coverage || p.RXRecordedBytes == nil || *p.RXRecordedBytes != tt.bytes || *p.RXEstimatedBytesPerSecond != 120 || p.Connections == nil || *p.Connections != 3 {
+			t.Fatal("incorrect aggregate", tt, p)
+		}
+	}
+}
+
+func TestFRPSIdleHistoryIncludesOnlyMeasuredZeroIntervals(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	key := shared.ClientKey("server", "u", "idle", false)
+	n := "0"
+	totals := shared.ServerTotals{Connections: &n}
+	// A reconnect yields a valid connection count immediately, but no rate.
+	if !s.AcceptFRPSTotals("server", key, at.Add(time.Second), time.Second, totals, 0) {
+		t.Fatal("reconnect rejected")
+	}
+	totals.RXRate, totals.TXRate = new(float64), new(float64)
+	if !s.AcceptFRPSTotals("server", key, at.Add(2*time.Second), time.Second, totals, 0) {
+		t.Fatal("idle sample rejected")
+	}
+	flush(t, s)
+	h, err := s.FRPSHistory(context.Background(), "server", key, at, at.Add(time.Minute))
+	if err != nil || len(h.Points) != 1 {
+		t.Fatal(err, h)
+	}
+	p := h.Points[0]
+	if p.Samples != 1 || p.CoverageSeconds != 1 || p.RXRecordedBytes == nil || *p.RXRecordedBytes != "0" || p.TXEstimatedBytesPerSecond == nil || *p.TXEstimatedBytesPerSecond != 0 || p.Connections == nil || *p.Connections != 0 {
+		t.Fatal("idle client lost zero or counted reconnect as an interval", p)
+	}
+}

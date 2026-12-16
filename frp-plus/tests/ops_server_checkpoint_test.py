@@ -108,7 +108,7 @@ class ServerCheckpointTests(unittest.TestCase):
             return ops.restore(self.archive, self.target, offline=True, server_binary='synthetic-helper', policy=self.target_policy,
                 source_policy=self.source_policy, env_file=self.env, source_env_file=self.env)
 
-    def test_backup_restore_external_data_sealed_source_and_gate_before_database(self):
+    def test_backup_restore_external_data_sealed_source_and_history_before_database(self):
         before = server.database_sources(ops, self.database); self.backup()
         self.assertEqual(before, server.database_sources(ops, self.database))
         with tarfile.open(self.archive, 'r:gz') as archive:
@@ -116,17 +116,14 @@ class ServerCheckpointTests(unittest.TestCase):
         self.assertNotIn(b'unarchived-template-secret', b'\n'.join(values))
         shutil.rmtree(self.source); shutil.rmtree(self.data); shutil.rmtree(self.certs)
         def hook(stage):
-            if stage == 'target:database': self.assertTrue(Path(str(self.next_data / 'control.sqlite') + '.restore-gate.json').exists())
+            if stage == 'target:database': self.assertTrue((self.next_data / 'history/data/samples').exists())
         result = self.restore(hook=hook)
-        self.assertEqual(result['state'], 'installed_gated'); self.assertTrue(result['restart_required'])
+        self.assertEqual(result['state'], 'installed'); self.assertTrue(result['restart_required'])
         self.assertTrue((self.next_data / 'history/empty').is_dir())
         self.assertEqual((self.next_data / 'history/data/samples').read_text(), 'synthetic persisted series')
         self.assertFalse((self.next_data / 'history/flock.lock').exists())
         with closing(sqlite3.connect(self.next_data / 'control.sqlite')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (12,))
-        gate = json.loads(Path(str(self.next_data / 'control.sqlite') + '.restore-gate.json').read_text())
-        self.assertEqual(gate['checkpoint_id'], result['checkpoint_id'])
-        self.assertEqual(gate['kind'], 'frp-server-restore-gate')
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (13,))
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertEqual(self.restore(), result)
 
@@ -157,7 +154,7 @@ class ServerCheckpointTests(unittest.TestCase):
         def crash(stage):
             if stage == 'target:database': raise ValueError('synthetic interruption')
         with self.assertRaisesRegex(ValueError, 'synthetic interruption'): self.restore(hook=crash)
-        self.assertFalse(self.target.exists()); self.assertTrue(Path(str(self.next_data / 'control.sqlite') + '.restore-gate.json').exists())
+        self.assertFalse(self.target.exists()); self.assertTrue((self.next_data / 'control.sqlite').exists())
         (self.next_data / 'history/data/samples').write_text('external drift')
         with self.assertRaisesRegex(ValueError, 'changed server target'): self.restore()
         self.assertEqual((self.next_data / 'history/data/samples').read_text(), 'external drift')
@@ -170,7 +167,7 @@ class ServerCheckpointTests(unittest.TestCase):
                 if stage == stop: raise ValueError('synthetic stop')
             with self.subTest(stop=stop), self.assertRaisesRegex(ValueError, 'synthetic stop'): self.restore(hook=crash)
             self.assertFalse(self.target.exists())
-        self.assertEqual(self.restore()['state'], 'installed_gated')
+        self.assertEqual(self.restore()['state'], 'installed')
 
     def test_existing_db_history_and_shared_dependency_mtime_refused(self):
         self.backup()
@@ -181,7 +178,7 @@ class ServerCheckpointTests(unittest.TestCase):
         (self.next_data / 'history').rmdir(); local.private(self.next_certs / 'ca.pem', (self.certs / 'ca.pem').read_text())
         with self.assertRaisesRegex(ValueError, 'shared dependency differs'): self.restore()
         stamp = (self.certs / 'ca.pem').stat().st_mtime_ns; os.utime(self.next_certs / 'ca.pem', ns=(stamp, stamp))
-        self.assertEqual(self.restore()['state'], 'installed_gated')
+        self.assertEqual(self.restore()['state'], 'installed')
 
     def test_archive_omission_checksum_and_target_parent_drift_rejected(self):
         self.backup()
@@ -198,7 +195,7 @@ class ServerCheckpointTests(unittest.TestCase):
         binary = b"\x00\xff\xfeopaque-dependency\x80"
         (self.certs / 'ca.pem').write_bytes(binary)
         self.backup(); self.next_certs.chmod(0o755)
-        self.assertEqual(self.restore()['state'], 'installed_gated')
+        self.assertEqual(self.restore()['state'], 'installed')
         self.assertEqual((self.next_certs / 'ca.pem').read_bytes(), binary)
 
     def test_world_writable_exact_parent_is_refused_without_publication(self):
@@ -214,82 +211,6 @@ class ServerCheckpointTests(unittest.TestCase):
 
 
 
-    def test_confirmation_requires_review_stoppage_context_and_durable_ledger(self):
-        self.backup(); restored = self.restore(); history = self.next_data / 'history'
-        local.private(history / 'flock.lock', '')
-        kwargs = {'server_binary': 'synthetic-helper', 'policy': self.target_policy, 'env_file': self.env}
-        for offline, reviewed in ((False, True), (True, False)):
-            with self.assertRaises(ValueError):
-                server.confirm(ops, self.target, restored['checkpoint_id'], offline=offline, agents_reviewed=reviewed, **kwargs)
-        with (history / 'flock.lock').open('rb') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with self.assertRaisesRegex(ValueError, 'still in use'):
-                server.confirm(ops, self.target, restored['checkpoint_id'], offline=True, agents_reviewed=True, **kwargs)
-        token = self.target / 'token'; original = token.read_bytes(); stamp = token.stat().st_mtime_ns
-        token.write_text('drift')
-        with self.assertRaisesRegex(ValueError, 'context differs'):
-            server.confirm(ops, self.target, restored['checkpoint_id'], offline=True, agents_reviewed=True, **kwargs)
-        token.write_bytes(original); os.utime(token, ns=(stamp, stamp))
-        database = self.next_data / 'control.sqlite'
-        with closing(sqlite3.connect(database)) as db, db:
-            db.execute('INSERT INTO config_operations(operation_id,node_id,service_id,base_revision,candidate_digest,creator,deadline_at_ms,idempotency_key,request_digest,state,version,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                ('synthetic', 1, 'synthetic', 'a'*64, '', 'operator', 1, 'synthetic', 'b'*64, 'outcome_unknown', 1, 1, 1))
-        with self.assertRaisesRegex(ValueError, 'active_operations'):
-            server.confirm(ops, self.target, restored['checkpoint_id'], offline=True, agents_reviewed=True, **kwargs)
-        # Simulate a separately established terminal fact; confirmation itself
-        # must never write or infer this transition.
-        with closing(sqlite3.connect(database)) as db, db: db.execute("UPDATE config_operations SET state='cancelled'")
-        before = server.database_sources(ops, database)
-        result = server.confirm(ops, self.target, restored['checkpoint_id'], offline=True, agents_reviewed=True, **kwargs)
-        self.assertEqual(result['state'], 'confirmed'); self.assertTrue(result['restart_required'])
-        self.assertEqual(before, server.database_sources(ops, database))
-        self.assertFalse(Path(str(database) + '.restore-gate.json').exists())
-        self.assertTrue(Path(str(database) + '.restore-completed-' + restored['checkpoint_id'] + '.json').exists())
-        self.assertEqual(server.confirm(ops, self.target, restored['checkpoint_id'], offline=True, agents_reviewed=True, **kwargs), result)
-
-
-class ConfirmationLedgerTests(unittest.TestCase):
-    def receipt(self, index, *, completed=False, replaced='', current=True):
-        import uuid
-        identity = lambda n: str(uuid.UUID(int=n, version=4))
-        value = {'id': identity(1000 + index), 'node_id': 1, 'service_id': identity(2000 + index), 'epoch': identity(3000 + index),
-            'backup_service_id': identity(4000 + index), 'replaced_service_id': replaced, 'manifest_digest': 'a'*64,
-            'context_revision': 'b'*64, 'store_digest': 'c'*64, 'state': 'acknowledged' if completed else 'pending', 'creator': 'operator',
-            'created_at_ms': index+1, 'updated_at_ms': index+100, 'version': 1, 'token_sha256': 'd'*64,
-            'confirmed_at_ms': index+2 if completed else None, 'current_token_sha256': 'd'*64 if current else None}
-        return value
-    def evaluate(self, rows, states=None): return server.evaluate_confirmation(ops, states or {}, rows)
-    def test_lost_ack_time_and_completed_history_with_rotated_or_deleted_node(self):
-        for current in (None, 'e'*64):
-            row = self.receipt(1, completed=True); row['current_token_sha256'] = current
-            self.assertTrue(self.evaluate([row])['ready'])
-        row['current_token_sha256'] = row['token_sha256']
-        row['state'] = 'pending'; self.assertEqual(self.evaluate([row])['code'], 'receipt_acknowledgement_required')
-        row['state'] = 'acknowledged'; row['confirmed_at_ms'] = 0
-        self.assertEqual(self.evaluate([row])['code'], 'invalid_completion')
-    def test_unique_replaced_chain_only_and_current_binding(self):
-        old = self.receipt(1); new = self.receipt(2, completed=True, replaced=old['service_id'])
-        self.assertEqual(self.evaluate([old,new])['superseded'], 1)
-        old['confirmed_at_ms'] = old['created_at_ms'] + 1
-        self.assertEqual(self.evaluate([old,new])['superseded'], 1)
-        old['confirmed_at_ms'] = None
-        new['replaced_service_id'] = ''; new['backup_service_id'] = old['service_id']
-        self.assertEqual(self.evaluate([old,new])['code'], 'receipt_unresolved')
-        new['replaced_service_id'] = old['service_id']; new['current_token_sha256'] = 'e'*64
-        self.assertEqual(self.evaluate([old,new])['code'], 'receipt_binding')
-    def test_fork_cycle_order_depth_and_active_unknown_states(self):
-        old = self.receipt(1); one = self.receipt(2, completed=True, replaced=old['service_id']); two = self.receipt(3, completed=True, replaced=old['service_id'])
-        self.assertEqual(self.evaluate([old,one,two])['code'], 'receipt_chain_ambiguous')
-        one['state'] = 'pending'; one['confirmed_at_ms'] = None; old['replaced_service_id'] = one['service_id']
-        old['created_at_ms'] = one['created_at_ms']; self.assertEqual(self.evaluate([old,one])['code'], 'receipt_chain_cycle')
-        old['replaced_service_id'] = ''; one['created_at_ms'] = 1
-        self.assertEqual(self.evaluate([old,one])['code'], 'receipt_chain_order')
-        for length, code in ((129, 'ok'), (130, 'receipt_chain_limit')):
-            rows = []
-            for i in range(length): rows.append(self.receipt(i, completed=i==length-1, replaced=rows[-1]['service_id'] if rows else ''))
-            self.assertEqual(self.evaluate(rows)['code'], code)
-        self.assertEqual(self.evaluate([], {'unknown': 1})['code'], 'invalid_operation_state')
-        self.assertEqual(self.evaluate([], {'outcome_unknown': 1})['code'], 'active_operations')
 
 
 NATIVE_SERVER = os.environ.get('FRP_PLUS_TEST_SERVER')
@@ -312,7 +233,7 @@ class NativeServerCheckpointTests(unittest.TestCase):
         local.private(history / 'flock.lock', ''); local.private(history / 'persisted', 'offline fixture')
         config = "bindAddr='127.0.0.1'\nbindPort=7000\ncustom404Page='{{ .Envs.PAGE }}'\n[auth]\nmethod='token'\ntoken='{{ .Envs.TOKEN }}'\n"
         config += "[monitor]\nenabled=true\nbindAddr='127.0.0.1'\nbindPort=7401\nserverID='unchanged-test-server'\ndatabaseFile='{{ .Envs.DATA }}/control.sqlite'\nhistoryDataPath='{{ .Envs.DATA }}/history'\n"
-        config += "githubClientID='test-client'\ngithubClientSecretFile='{{ .Envs.ROOT }}/github.secret'\ngithubCallbackURL='https://admin.invalid/api/admin/v1/auth/github/callback'\ngithubAdminUsers=['test-admin']\n"
+        config += "githubClientID='test-client'\ngithubClientSecretFile='{{ .Envs.ROOT }}/github.secret'\ngithubCallbackURL='https://admin.invalid/api/admin/v1/auth/github/callback'\ngithubAdminIDs=[42]\n"
         local.private(self.source / 'server.toml', config)
         self.source_policy = self.root / 'source-policy.json'; self.target_policy = self.root / 'target-policy.json'
         self.source_env = self.root / 'source-environment.json'; self.target_env = self.root / 'target-environment.json'
@@ -335,8 +256,8 @@ class NativeServerCheckpointTests(unittest.TestCase):
         kwargs = {'offline': True, 'server_binary': self.binary, 'source_policy': self.source_policy, 'policy': self.target_policy,
                   'env_file': self.target_env, 'source_env_file': self.source_env}
         result = ops.restore(self.archive, self.target, **kwargs)
-        self.assertEqual(result['state'], 'installed_gated')
-        self.assertTrue((self.target_data / 'control.sqlite.restore-gate.json').exists())
+        self.assertEqual(result['state'], 'installed')
+        self.assertFalse((self.target_data / 'control.sqlite.restore-gate.json').exists())
         self.assertEqual((self.target_files / '404.html').read_text(), '<html>retained page</html>')
         self.assertTrue((self.target_data / 'history/empty').is_dir())
         self.assertEqual((self.target_data / 'history/persisted').read_text(), 'offline fixture')

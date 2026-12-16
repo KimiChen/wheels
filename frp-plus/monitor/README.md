@@ -1,7 +1,7 @@
 # Monitor
 
 主控提供独立 Listener、节点认证、内存实时状态、公开/管理 JSON 与 SSE、当前流量统计、
-可选指标历史和 FRP 服务端对账。测试与实机验收方法见 [测试说明](../tests/README.md)。
+可选指标历史和 FRP 服务端观测。测试与实机验收方法见 [测试说明](../tests/README.md)。
 构建时映射到固定 FRP 源码的 `extension/frpmonitor/monitor`，不依赖上游 `server` 根包。
 入口为 `Start(ctx, shared.MonitorConfig, ...shared.ServerProvider)`、`Service.Address()`、
 `Service.Close()`。监控与原生 FRP 转发的监听、认证和生命周期相互隔离。
@@ -26,7 +26,7 @@ retentionDays = 7
 githubClientID = "OAUTH_APP_CLIENT_ID"
 githubClientSecretFile = "/private/frp-plus/github.secret"
 githubCallbackURL = "https://monitor.example.invalid/api/admin/v1/auth/github/callback"
-githubAdminUsers = ["example-admin"]
+githubAdminIDs = [123456789] # 占位值，须替换
 ```
 
 以上地址和身份仅为占位示例。OAuth callback 必须是实际管理入口的 HTTPS URL，
@@ -63,7 +63,7 @@ monitor:
   githubClientID: OAUTH_APP_CLIENT_ID
   githubClientSecretFile: /private/frp-plus/github.secret
   githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
-  githubAdminUsers: [example-admin]
+  githubAdminIDs: [123456789]
 ```
 
 未提供环境变量时，例中的历史目录为空；设置变量后启用。管理员名单仍直接写在主控
@@ -81,19 +81,17 @@ monitor:
 
 ## SQLite 控制库与节点凭据
 
-`control` 包保存四张业务表：
+新建控制库使用 [schema v13](control/schema.sql)。有效的 v4 至 v12 库在迁移前检查遗留操作，用 `VACUUM INTO` 封存一致副本并同步文件和目录，随后在一个事务中迁移。旧配置审计、操作、节点绑定、地域内分组和客户端隧道记录随旧库保留。服务端历史保留实例 ID，与原时序键对应。完整步骤见[升级及回退](../README.md#从旧版升级及回退)。
 
 | 表 | 内容 |
 |---|---|
-| `nodes` | 自增数字 ID、节点名称/公开策略、费用到期、套餐、当前周期和今日流量、计数器基线、当前令牌摘要及可信 FRP 绑定 |
-| `settings` | `id=1` 的单行，`probe_json` 保存带版本的探测文档 |
-| `node_groups` | 自增 ID、唯一分组名和配置修订号 |
-| `node_group_members` | 分组/节点多对多关系，联合主键去重，外键级联清理关联 |
+| `nodes` | 主机资料、公开策略、费用、套餐、今日及周期用量、计数器基线、令牌摘要和修订号 |
+| `settings` | 探测任务及版本 |
+| `frps_client_events` | 服务端客户端上下线、原生事件序号、缺失事件数和临时身份标记 |
+| `tunnels` 及 `tunnel_*` | 服务端代理身份、实例、代际、采集源、事件及清理位置 |
 
-精确结构见 [control/schema.sql](control/schema.sql) 和[项目数据结构](../README.md#存储与节点数据结构)。
-新库直接创建 v5 结构；本项目 v4 库在一个事务内补充分组表，保留原有配置与账本，
-其他身份或版本仍拒绝。`nodes.id` 使用 `INTEGER PRIMARY KEY AUTOINCREMENT`，
-删除后不复用；API 使用其十进制字符串，例如 `"1"`。最多 1,024 个节点。
+节点 ID 是 SQLite 自增整数，API 返回十进制字符串。删除后不复用，最多 1,024 个节点。
+
 
 数据库直接父目录必须是 0700，数据库及 WAL/SHM 必须为私有常规文件，路径拒绝符号链接。
 使用 WAL 和 FULL 同步；配置更新与当前流量更新由同一串行 worker 处理。
@@ -128,7 +126,7 @@ trustedProxyCIDRs = ["127.0.0.1/32"]
 这是示例范围，不代表任何生产拓扑。最多 32 个不重复、规范 CIDR，配置改变后重启。
 只有直接对端可信时解析来源头；单个 `X-Forwarded-For` 从右向左剥离可信跳点，最多
 16 项/2048 字节，无 XFF 才使用单个 `X-Real-IP`。重复、缺失或畸形头退回直接对端。
-来源地址不参与鉴权、连接限额、节点身份或 FRP 对账；不将反代地址用作公网出口。
+来源地址不参与鉴权、连接限额、节点身份或 FRP 归属；不将反代地址用作公网出口。
 
 ## 当前流量与校准
 
@@ -188,8 +186,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 隐藏节点不进入公开列表或公开历史接口。
 
 公网部署的来源限额由 nginx 执行，见 [反代模板](../packaging/nginx.conf.example) 与
-[部署说明](../packaging/README.md#nginx-反代与来源限流)。程序不信任转发头，不增加另一套
-代理配置；保留全局 OAuth 发起容量和 SSE 总并发限制。模板未安装时，程序总量限制不能
+[部署说明](../packaging/README.md#nginx-反代与来源限流)。来源限额不从转发头读取。显式配置的可信反代链只用于连接来源展示。程序保留全局 OAuth 发起容量和 SSE 总并发限制。模板未安装时，程序总量限制不能
 防止单一来源占满名额；多来源请求仍受全站容量上限约束。
 
 公开节点包括会话/新鲜度、硬件摘要、实时指标、`public_note`、`traffic_today` 和按公开
@@ -197,8 +194,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 包含 `day/timezone/rx_bytes/tx_bytes/partial`；`traffic_plan` 包含额度、类型、重置设置、
 周期起止、RX/TX、已用与不完整标记。系统累计仍在实时 metrics 中，FRP 流量保留自己的口径。
 `hardware` 只含 `os/arch/virt/cpu_name/cpu_cores/agent_version`，保留质量标记。
-`groups` 为当前节点所属分组的 `{id,name}` 数组，未分组返回 `[]`。不提供公开的全库分组目录，
-隐藏节点专属组及空组不会进入公开快照。组内成员变化不改变节点接入凭据或 FRP 连接。
+地域主控不附带本地分组。Overview 对公开节点补充唯一的地域标签。`frp` 只保留主机自报的 `control_state`、`proxy_total`、`proxy_running`。
 
 公开投影不含私有备注、主机名、IP、精确内核、boot/interface 标识、FRP 身份/目标和凭据。
 实时 uint64 与费用最小单位、流量字节值使用十进制字符串，缺样为 null。
@@ -213,7 +209,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 只接受 github.com OAuth；不提供管理员密码或令牌登录，也没有本地管理员表。
 未配置 OAuth 时 `GET /api/admin/v1/auth` 返回 `{provider:"github",enabled:false}`，
 管理读写和 SSE 不开放。配置四项 OAuth 参数后，使用 state、短期 cookie 和 PKCE
-完成授权码交换；只有 `githubAdminUsers` 中的个人账号可创建管理会话。
+完成授权码交换；只有 GitHub 返回的数字 ID 属于 `githubAdminIDs` 的个人账号可创建管理会话。
 未完成授权最多保留 64 条、单一连接来源 IP 最多 8 条；反代后的访客会共用代理地址。
 同一浏览器重试先替换自己的旧请求；来源名额满时淘汰该来源最旧请求，否则全局满时
 淘汰全局最旧请求，允许新登录继续发起。被淘汰的授权需要重新发起，登录发起频率仍单独限流。
@@ -232,58 +228,41 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes`、`GET /events/admin` | 节点配置/实时状态、存储状态与私有 FRP 对账 |
-| `GET /api/admin/v1/groups` | `{groups:[{id,name,node_ids,config_revision}]}`，包括空组和隐藏节点成员 |
-| `POST /api/admin/v1/groups` | `{name,node_ids}`，创建并返回分组 |
-| `PATCH /api/admin/v1/groups/{id}` | `{name,node_ids,config_revision}`，完整替换名称与成员，返回更新分组 |
-| `DELETE /api/admin/v1/groups/{id}` | `{config_revision}`，只删除分组及其关联 |
-| `POST /api/admin/v1/nodes` | `{name,frp_binding?}`，返回数字 ID 字符串及一次性节点 token |
+| `GET /api/admin/v1/nodes`、`GET /events/admin` | 节点、状态与独立的 frps 登记表 |
+| `POST /api/admin/v1/nodes` | `{name}`，返回数字 ID 字符串及一次性节点 token |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
 | `POST /api/admin/v1/nodes/{id}/rotate` | 返回新的一次性节点 token |
 | `DELETE /api/admin/v1/nodes/{id}` | 删除节点及其探测配置 |
-| `PUT /api/admin/v1/nodes/{id}/binding` | `{server_id,user,raw_client_id}` |
-| `DELETE /api/admin/v1/nodes/{id}/binding` | 解除可信绑定 |
 | `GET /api/admin/v1/probes` | 当前完整探测文档 |
 | `PUT /api/admin/v1/probes` | 提交版本递增的完整探测文档 |
 
 配置和计费修改写入 SQLite，不改外部 JSON 文件。修订冲突返回 409，未知节点 404，
 未登录 401，同源/CSRF 拒绝 403，非法输入 400，存储不可用 503。
 管理 DTO 包含 `settings`、费用/流量和私有 Facts/FRP；公开 API 始终使用独立白名单。
-管理快照还包含 `groups` 和 `groups_state`。组名去除首尾空白后唯一、非空、最多 128 个
-UTF-8 字节且不能包含控制字符；最多 128 组，每组最多 1024 个不同的已存在节点，允许空组。
-删除节点自动递增受影响分组的修订号并移除成员；旧版本编辑会被拒绝。后台刷新使用不可变
-分组缓存，并核对节点、探测和分组三份快照，避免旧读结果恢复已删除或已修改的分组。
 
-## FRP 对账与信任边界
+## FRP 实时与历史
 
-关联键为 `(server_id, user, raw_client_id)`；上报中的关联只是声明。
-只有操作员预设的 `frp_binding`、新鲜且在线的监控报告，以及独立服务端注册表中的
-唯一稳定 client 三者一致，才产生 `matched` 与 `server_online`。不会从代理名、IP、
-主机名、run ID 或代理上报自动绑定。无稳定 raw client ID 的监控声明保持 transient；
-没有绑定时保持 unbound，即使文本看起来完全相同也不归属。普通原生 frpc 仍在
-私有服务端客户端列表展示，未匹配监控节点时 `agent_id` 为 null。
+`StartWithTunnelProvider` 接收本进程 frps 的只读快照和代理实例观察器。后台每秒取样并发布给已登录的管理会话。`GET /api/admin/v1/nodes` 和 `GET /events/admin` 的顶层 `frp` 独立于节点列表。采样忙、截断或超过新鲜度上限时不展示旧登记表。
 
-同一可信绑定配置到多个节点、服务端键重复为 conflict；声明与自己的绑定不一致为
-mismatch。无绑定的重复声明可使其自身显示 conflict；不能使合法预绑定 owner 变成 conflict，
-也不能夺取其他节点的服务端归属。断线/报告过期为 stale，
-服务端未登记为 missing，适配器不可用为 unavailable。状态细节见管理快照的
-`frp.nodes`；公开快照只给状态、可空在线值与注册数。
+客户端键由 `serverID`、`user`、原生 `clientID` 或临时运行标识、临时标志共同生成。未提供固定标识的客户端重新登录后可能改变身份。聚合前按同一实例及计数 epoch 比较连续样本，间隔要求 250 毫秒至 5 秒。每个实例先做整数差分，汇总用大整数。连接数、流量与速率分别报告覆盖条数。
 
-服务端适配器每秒由独立 sampler 读取，使用有界快照与 TryRLock，不在 HTTP 请求中
-访问原生注册表；异常单独降级，不阻塞主机指标采集或 FRP 转发。快照超过 5 秒未更新、
-时间缺失或超前超过 5 秒，消费方清空服务端明细并按 unavailable 显示；异常慢 provider
-不会产生不断增长的超时 goroutine。客户端原始代理名
-按 FRP 规则只添加一次 `user.` 前缀，再与服务端名称、类型、user、稳定 client ID
-核对；服务端独有代理保留展示，不捏造客户端配置。
+以下路径均位于 `/api/admin/v1/` 下，要求同源管理员会话，仅接受 GET。
 
-FRP 隧道 RX/TX 是服务器侧转发量；主机 RX/TX、探测结果与该值的采集范围不同，
-不相加，不作为计费依据。客户端与服务端可在重连/配置变更间短暂不一致，界面保留
-两侧状态，不能以运行隧道数推断监控会话在线。
+| 路径 | 查询 |
+|---|---|
+| `frp/events` | 可选 `client_key`，分页读取客户端上下线 |
+| `frp/history` | 可选 `client_key`，缺省为本地主控总趋势。`window` 支持 1h、6h、24h、7d |
+| `tunnels` | 可按 `client_key`、`native_instance_id` 过滤实际服务端代理，`kind` 仅支持 proxy |
+| `tunnels/{id}/instances` | 获取代理各次登记，返回数据库实例 ID、原生 UUID 及代次 |
+| `tunnels/{id}/events` | 可按 `instance_id` 和配对的 `from_ms`、`to_ms` 查询 |
+| `tunnels/{id}/history` | 指定 `instance_id` 和 `window`，获取单次登记的连接及流量趋势 |
+
+列表使用 `limit` 和 `cursor`。分页游标与过滤条件绑定。启用历史后按独立的主控、客户端、实例序列落盘，缺失和不支持的指标与有效零值区分。客户端事件从原生 256 条窗口增量写入 SQLite，重试幂等，标记丢失数量。事件按 30 天和条数清理。没有历史目录也能看实时状态和保留的事件。
 
 ## 验证
 
 当前验收命令见 [tests/README.md](../tests/README.md)。核心控制库测试覆盖自增 ID、
-凭据/绑定唯一性、精确大整数、主控时区与 DST、月末/手动重置、校准/计费类型切换、
+凭据唯一性和客户端隔离、精确大整数、主控时区与 DST、月末/手动重置、校准/计费类型切换、
 基线重建、事务失败恢复和重启；整体验收还需结合 OAuth、Web、历史后端、真实二进制
 与原生 FRP 回归，不能将单个包测试通过视为部署完成。

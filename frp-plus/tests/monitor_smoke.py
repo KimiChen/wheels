@@ -121,8 +121,8 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             document = {"version": version, "nodes": [{"agent_id": "1", "tasks": configured}]}
             update("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps(document),))
 
-        update("UPDATE nodes SET private_note=?,traffic_adjustment_bytes=?,traffic_quota_bytes=?,traffic_reset_mode='manual',frp_binding=? WHERE id=1",
-               (private_note, "161061273600", "1099511627776", json.dumps({"server_id": "local", "user": "", "raw_client_id": private_client_id})))
+        update("UPDATE nodes SET private_note=?,traffic_adjustment_bytes=?,traffic_quota_bytes=?,traffic_reset_mode='manual' WHERE id=1",
+               (private_note, "161061273600", "1099511627776"))
         tasks(1, target.port)
         telemetry_bridge, frp_bridge = Bridge(monitor_port), Bridge(control_port)
         for bridge in (telemetry_bridge, frp_bridge):
@@ -130,7 +130,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             stack.callback(bridge.stop)
         server_config = folder / "server.toml"
         replace_private(server_config, f'allowPorts = [{{single={remote_port}}}]\n' + server_config.read_text())
-        base_agent = (folder / "agent.toml").read_text().replace('clientID = "1"', f'clientID = "{private_client_id}"')
+        base_agent = (folder / "agent.toml").read_text().replace('clientID = "local-demo"', f'clientID = "{private_client_id}"')
         base_agent = base_agent.replace(f':{monitor_port}/agent/v1/ws', f':{telemetry_bridge.port}/agent/v1/ws')
 
         def agent_config(name, port, proxy=False):

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import signal
 import shutil
@@ -22,16 +23,24 @@ from contextlib import closing
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-KEYS = {"FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS", "FRP_AGENT_NAME", "FRP_AGENT_IFACE", "FRP_MONITOR_HISTORY_DATA_PATH", "FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_USERS"}
-KEYS.add("FRP_CONFIG_MANAGEMENT_ENABLED")
+KEYS = {"FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS", "FRP_AGENT_NAME", "FRP_AGENT_IFACE", "FRP_MONITOR_HISTORY_DATA_PATH", "FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_IDS"}
+
+
+def github_admin_ids(raw):
+    if not raw.strip():
+        return []
+    ids = [part.strip() for part in raw.split(",")]
+    if len(ids) > 32 or len(ids) != len(set(ids)) or any(
+            not re.fullmatch(r"[1-9][0-9]{0,18}", value) or int(value) > 2**63 - 1 for value in ids):
+        raise ValueError("expected up to 32 distinct positive numeric GitHub account IDs")
+    return [int(value) for value in ids]
 
 
 def settings(root=ROOT, environment=None):
     env = os.environ if environment is None else environment
     values = {"FRP_MONITOR_PORT": "17401", "FRP_SERVER_PORT": "17000", "FRP_MONITOR_INTERVAL_SECONDS": "1",
               "FRP_MONITOR_RETENTION_DAYS": "7", "FRP_AGENT_NAME": "本地演示节点", "FRP_AGENT_IFACE": "", "FRP_MONITOR_HISTORY_DATA_PATH": "",
-              "FRP_GITHUB_CLIENT_ID": "", "FRP_GITHUB_CLIENT_SECRET_FILE": "", "FRP_GITHUB_CALLBACK_URL": "", "FRP_GITHUB_ADMIN_USERS": "",
-              "FRP_CONFIG_MANAGEMENT_ENABLED": "false"}
+              "FRP_GITHUB_CLIENT_ID": "", "FRP_GITHUB_CLIENT_SECRET_FILE": "", "FRP_GITHUB_CALLBACK_URL": "", "FRP_GITHUB_ADMIN_IDS": ""}
     path = root / ".env"
     if path.exists() or path.is_symlink():
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -61,10 +70,6 @@ def settings(root=ROOT, environment=None):
     values.update({key: env[key] for key in KEYS if key in env})
     if any("$" in v or "`" in v or any(ord(c) < 32 for c in v) for v in values.values()):
         raise ValueError("configuration must use literal values without control characters")
-    enabled = values["FRP_CONFIG_MANAGEMENT_ENABLED"].lower()
-    if enabled not in ("true", "false"):
-        raise ValueError("FRP_CONFIG_MANAGEMENT_ENABLED must be true or false")
-    values["FRP_CONFIG_MANAGEMENT_ENABLED"] = enabled == "true"
     for key in ("FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS"):
         values[key] = int(values[key])
         maximum = 365 if key.endswith("DAYS") else 3600 if key.endswith("SECONDS") else 65535
@@ -80,14 +85,10 @@ def settings(root=ROOT, environment=None):
     if history_path and (".." in Path(history_path).parts or history_path == "."):
         raise ValueError("history directory must not contain parent traversal")
     values["FRP_MONITOR_HISTORY_DATA_PATH"] = history_path
-    users = [login.strip() for login in values["FRP_GITHUB_ADMIN_USERS"].split(",") if login.strip()]
-    import re
-    if any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", login) for login in users):
-        raise ValueError("GitHub administrators must be account login names")
-    values["FRP_GITHUB_ADMIN_USERS"] = list(dict.fromkeys(login.lower() for login in users))
-    oauth = [values[key] for key in ("FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_USERS")]
+    values["FRP_GITHUB_ADMIN_IDS"] = github_admin_ids(values["FRP_GITHUB_ADMIN_IDS"])
+    oauth = [values[key] for key in ("FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_IDS")]
     if any(oauth) and not all(oauth):
-        raise ValueError("GitHub login requires client ID, secret file, callback URL and administrator users together")
+        raise ValueError("GitHub login requires client ID, secret file, callback URL and administrator IDs together")
     if values["FRP_GITHUB_CALLBACK_URL"]:
         callback = urlsplit(values["FRP_GITHUB_CALLBACK_URL"])
         if callback.scheme != "https" or not callback.hostname or callback.username or callback.password or callback.query or callback.fragment or callback.path != "/api/admin/v1/auth/github/callback":
@@ -149,9 +150,9 @@ def _history_directory(value, destination, *, check_files=True):
     relative = path.relative_to(destination)
     reserved = {"server.toml", "agent.toml", "control.sqlite", "control.sqlite-wal", "control.sqlite-shm",
                 "installation.json", "local.json", "github.secret", "agent.token", "frp.token",
-                "tls.crt", "tls.key", "local.crt", "local.key", "ca.crt", "managed"}
+                "tls.crt", "tls.key", "local.crt", "local.key", "ca.crt"}
     if relative.parts[0] in reserved:
-        raise ValueError("history directory conflicts with a managed runtime file")
+        raise ValueError("history directory conflicts with a runtime file")
     current = path
     while check_files and current != destination:
         if current.is_symlink() or (current.exists() and not current.is_dir()):
@@ -162,13 +163,11 @@ def _history_directory(value, destination, *, check_files=True):
     return str(path)
 
 
-def control_database(path: Path, *, node_name=None, token=None, server_id="local", tasks=None):
+def control_database(path: Path, *, node_name=None, token=None, tasks=None):
     """Create the current schema, with an optional first node and probe document."""
     private(path, "")
     with closing(sqlite3.connect(path)) as database:
-        database.executescript((ROOT / "monitor/control/schema.sql").read_text(encoding="utf-8")
-                              + (ROOT / "monitor/control/audit_retention_schema.sql").read_text(encoding="utf-8")
-                              + "\nPRAGMA user_version=12;\n")
+        database.executescript((ROOT / "monitor/control/schema.sql").read_text(encoding="utf-8"))
         node_id = None
         with database:
             if node_name is not None:
@@ -177,8 +176,6 @@ def control_database(path: Path, *, node_name=None, token=None, server_id="local
                 now = time.time_ns() // 1_000_000
                 cursor = database.execute("INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?)", (node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
                 node_id = str(cursor.lastrowid)
-                binding = {"server_id": server_id, "user": "", "raw_client_id": node_id}
-                database.execute("UPDATE nodes SET frp_binding=? WHERE id=?", (json.dumps(binding), int(node_id)))
                 document = {"version": 1, "nodes": [{"agent_id": node_id, "tasks": tasks or []}]}
                 database.execute("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps(document, ensure_ascii=False),))
         if database.execute("PRAGMA integrity_check").fetchone() != ("ok",):
@@ -187,7 +184,7 @@ def control_database(path: Path, *, node_name=None, token=None, server_id="local
 
 
 def toml_value(value):
-    """Encode TOML strings and string arrays without JSON-only surrogate escapes."""
+    """Encode TOML strings and arrays without JSON-only surrogate escapes."""
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -207,7 +204,7 @@ def github_config(config, staging, destination):
     return (f'githubClientID = {toml_value(config["FRP_GITHUB_CLIENT_ID"])}\n'
             f'githubClientSecretFile = {toml_value(target)}\n'
             f'githubCallbackURL = {toml_value(config["FRP_GITHUB_CALLBACK_URL"])}\n'
-            f'githubAdminUsers = {toml_value(config["FRP_GITHUB_ADMIN_USERS"])}\n')
+            f'githubAdminIDs = {toml_value(config["FRP_GITHUB_ADMIN_IDS"])}\n')
 
 
 def render_auth(directory):
@@ -215,21 +212,9 @@ def render_auth(directory):
             f'auth.tokenSource.file.path = {toml_value(str(directory / "frp.token"))}\n')
 
 
-def initialize_managed_store(staging, destination, enabled):
-    """Opt in only for a new installation; never import or overwrite native files."""
-    if not enabled:
-        return ""
-    root = staging / "managed"
-    root.mkdir(mode=0o700)
-    private(root / "store.json", '{"proxies":[],"visitors":[]}\n')
-    return f'store.path = {toml_value(str(destination / "managed/store.json"))}\n'
-
-
-def installation_metadata(roles, managed=False):
+def installation_metadata(roles):
     """Declare the generated layout without storing any runtime identity or secret."""
     result = {"format": 2, "roles": roles}
-    if managed:
-        result["managed"] = {"version": 1, "root": "managed", "store": "store.json"}
     return json.dumps(result) + "\n"
 
 
@@ -244,21 +229,17 @@ def render_monitor(config, directory, *, bind, server_id, cert_file="", key_file
 
 
 def render_telemetry(config, directory, *, endpoint, server_id, ca_file="", probes=False,
-                     allow_private_probes=False, allow_insecure_loopback=False, manage_config=False):
+                     allow_private_probes=False, allow_insecure_loopback=False):
     q = lambda name: toml_value(str(directory / name))
     return ('\n[telemetry]\nenabled = true\n'
             f'endpoint = {toml_value(endpoint)}\nserverID = {toml_value(server_id)}\n'
             f'tokenFile = {q("agent.token")}\nintervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
             f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\nprobeEnabled = {str(probes).lower()}\nprobeAllowPrivate = {str(allow_private_probes).lower()}\n'
-            + (f'caFile = {q(ca_file)}\n' if ca_file else '')
-            + ('\n[telemetry.configManagement]\nenabled = true\n'
-               f'root = {q("managed")}\n' if manage_config else ''))
+            + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
 
 
-def initialize(destination: Path, *, plain_http=False, probes=False, config=None, manage_config=None):
+def initialize(destination: Path, *, plain_http=False, probes=False, config=None):
     c = settings() if config is None else config
-    if manage_config is None:
-        manage_config = c.get("FRP_CONFIG_MANAGEMENT_ENABLED", False)
     if destination.exists():
         raise ValueError("demo directory exists; use it or select another --directory")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -287,13 +268,12 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
             + auth + render_monitor(c, destination, bind="127.0.0.1", server_id="local",
                 cert_file="" if plain_http else "local.crt", key_file="" if plain_http else "local.key", oauth=oauth))
         scheme = "ws" if plain_http else "wss"
-        managed_store = initialize_managed_store(staging, destination, manage_config)
-        private(staging / "agent.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "{node_id}"\nloginFailExit = false\n'
-            + managed_store + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
+        private(staging / "agent.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n'
+            + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
                 server_id="local", ca_file="" if plain_http else "local.crt", probes=probes,
-                allow_private_probes=probes, allow_insecure_loopback=plain_http, manage_config=manage_config))
+                allow_private_probes=probes, allow_insecure_loopback=plain_http))
         private(staging / "local.json", json.dumps({"url": f'{"http" if plain_http else "https"}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/', "id": node_id}) + "\n")
-        private(staging / "installation.json", installation_metadata(["server", "agent"], manage_config))
+        private(staging / "installation.json", installation_metadata(["server", "agent"]))
         os.rename(staging, destination)
     finally:
         # Remove only files created by this failed initialization, never an existing installation.
@@ -345,7 +325,7 @@ def run_demo(folder: Path):
             raise ValueError("generated FRP configuration verification failed")
     state = json.loads((folder / "local.json").read_text())
     print(f'Local node page: {state["url"]}', flush=True)
-    print(f'Administration: {state["url"]}admin/ (GitHub login; configure an OAuth app and administrator account allowlist)', flush=True)
+    print(f'Administration: {state["url"]}admin/ (GitHub login; configure an OAuth app and numeric administrator IDs)', flush=True)
     print("Press Ctrl-C to stop both processes. Linux metrics are unsupported on macOS.", flush=True)
     processes = []
     logs = []
@@ -355,7 +335,7 @@ def run_demo(folder: Path):
             os.fchmod(log.fileno(), 0o600)
             logs.append(log)
             processes.append(subprocess.Popen([str(binary), "-c", str(folder / f"{name}.toml")], env=environment,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True, umask=0o077))
         while all(p.poll() is None for p in processes):
             time.sleep(0.2)
         raise ValueError("a local process exited; inspect private data directory logs")
@@ -379,16 +359,14 @@ def main():
     parser.add_argument("--directory", default="data/local")
     parser.add_argument("--http", action="store_true", help="init only: explicit plaintext loopback demonstration")
     parser.add_argument("--probes", action="store_true", help="init only: enable a TCP probe to this demonstration's loopback FRP port")
-    parser.add_argument("--manage-config", action=argparse.BooleanOptionalAction, default=None,
-                        help="init only: opt in to managed Store configuration (default: .env or disabled)")
     args = parser.parse_args()
     path = directory(args.directory)
     if args.action == "init":
-        initialize(path, plain_http=args.http, probes=args.probes, manage_config=args.manage_config)
+        initialize(path, plain_http=args.http, probes=args.probes)
         print(f"Initialized private local configuration: {path}")
     else:
-        if args.http or args.probes or args.manage_config is not None:
-            parser.error("--http, --probes and --manage-config/--no-manage-config apply only to init")
+        if args.http or args.probes:
+            parser.error("--http and --probes apply only to init")
         run_demo(path)
 
 

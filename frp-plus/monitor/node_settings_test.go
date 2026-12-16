@@ -215,7 +215,7 @@ func TestTodayDTOUsesControlLocation(t *testing.T) {
 	}
 	defer db.Close()
 	token, _ := randomToken()
-	if _, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("tz"), tokenHash(token), nil); err != nil {
+	if _, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("tz"), tokenHash(token)); err != nil {
 		t.Fatal(err)
 	}
 	// The control store refreshes day boundaries with its own clock, so compare

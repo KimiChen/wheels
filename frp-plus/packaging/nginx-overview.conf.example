@@ -1,0 +1,35 @@
+# On the independent Overview host, include inside http {}. Replace the
+# documentation addresses with your private gateway / operator egress ranges.
+limit_conn_zone $binary_remote_addr zone=frp_overview_sse:1m;
+limit_req_zone $binary_remote_addr zone=frp_overview_read:1m rate=10r/s;
+
+server {
+    listen 443 ssl;
+    server_name status.example.invalid;
+    ssl_certificate /etc/nginx/tls/status.example.invalid/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/status.example.invalid/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    allow 192.0.2.0/24;
+    allow 2001:db8::/32;
+    deny all;
+    limit_req_status 429;
+    limit_conn_status 429;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Connection "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_cache off;
+
+    location = /events/public {
+        limit_conn frp_overview_sse 4;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_pass http://127.0.0.1:7402;
+    }
+    location / {
+        limit_req zone=frp_overview_read burst=30 nodelay;
+        proxy_pass http://127.0.0.1:7402;
+    }
+}

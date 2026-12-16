@@ -10,45 +10,13 @@ import (
 	"time"
 
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/store"
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-type historyPoint struct {
-	At              time.Time              `json:"at"`
-	Samples         int                    `json:"samples"`
-	CoverageSeconds float64                `json:"coverage_seconds"`
-	CPU             *float64               `json:"cpu"`
-	Load            []float64              `json:"load"`
-	MemUsed         *string                `json:"mem_used"`
-	MemTotal        *string                `json:"mem_total"`
-	NetRX           *string                `json:"net_rx"`
-	NetTX           *string                `json:"net_tx"`
-	Fields          map[string]store.Field `json:"fields"`
-}
-type storageState struct {
-	State   string `json:"state"`
-	Dropped uint64 `json:"dropped"`
-}
-type publicProbe struct {
-	ID              string             `json:"id"`
-	Name            string             `json:"name"`
-	IntervalSeconds uint32             `json:"interval_seconds"`
-	LatestAt        *time.Time         `json:"latest_at"`
-	LatencyMS       *float64           `json:"latency_ms"`
-	Samples         int                `json:"samples"`
-	Failures        int                `json:"failures"`
-	FailureRate     *float64           `json:"failure_rate"`
-	Points          []store.ProbePoint `json:"points"`
-}
-type publicHistory struct {
-	NodeID      string         `json:"node_id"`
-	GeneratedAt time.Time      `json:"generated_at"`
-	Window      string         `json:"window"`
-	StepSeconds int64          `json:"step_seconds"`
-	Storage     storageState   `json:"storage"`
-	ProbesState string         `json:"probes_state"`
-	Points      []historyPoint `json:"points"`
-	Probes      []publicProbe  `json:"probes"`
-}
+type historyPoint = shared.HistoryPoint
+type storageState = shared.StorageState
+type publicProbe = shared.PublicProbe
+type publicHistory = shared.PublicHistory
 
 func (s *Service) storageStatus() storageState {
 	out := storageState{State: "disabled"}
@@ -76,12 +44,7 @@ func number(value *string) *float64 {
 	return &n
 }
 func projectPoint(p store.Point) historyPoint {
-	fields := make(map[string]store.Field)
-	for _, key := range []string{"cpu", "load1", "load2", "load3", "mem_used", "mem_total", "swap_used", "swap_total", "disk_used", "disk_total", "net_rx", "net_tx", "uptime", "tcp", "udp", "procs"} {
-		if value, exists := p.Fields[key]; exists {
-			fields[key] = value
-		}
-	}
+	fields := shared.PublicHistoryFields(p.Fields)
 	out := historyPoint{At: p.At, Samples: p.Samples, CoverageSeconds: p.CoverageSeconds, CPU: number(p.Fields["cpu"].Value), MemUsed: p.Fields["mem_used"].Value, MemTotal: p.Fields["mem_total"].Value, NetRX: p.Fields["net_rx"].Value, NetTX: p.Fields["net_tx"].Value, Fields: fields}
 	l1, l2, l3 := number(p.Fields["load1"].Value), number(p.Fields["load2"].Value), number(p.Fields["load3"].Value)
 	if l1 != nil && l2 != nil && l3 != nil {

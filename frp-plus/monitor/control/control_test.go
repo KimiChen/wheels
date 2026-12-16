@@ -51,7 +51,7 @@ func setup(t *testing.T, at time.Time, loc *time.Location) *fixture {
 func (f *fixture) create(cfg NodeConfig) *Node {
 	f.t.Helper()
 	f.serial++
-	n, err := f.s.CreateNode(context.Background(), cfg, fmt.Sprintf("%064x", f.serial), nil)
+	n, err := f.s.CreateNode(context.Background(), cfg, fmt.Sprintf("%064x", f.serial))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -397,11 +397,11 @@ func TestRollbackKeepsCounterAndUsageAtomic(t *testing.T) {
 func TestValidationErrorsAreDistinctFromStorageFailures(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	cfg := DefaultNodeConfig("node")
-	if _, err := f.s.CreateNode(context.Background(), cfg, "secret", nil); !errors.Is(err, ErrInvalid) {
+	if _, err := f.s.CreateNode(context.Background(), cfg, "secret"); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	cfg.TrafficQuotaBytes = ptr("01")
-	if _, err := f.s.CreateNode(context.Background(), cfg, strings.Repeat("a", 64), nil); !errors.Is(err, ErrInvalid) {
+	if _, err := f.s.CreateNode(context.Background(), cfg, strings.Repeat("a", 64)); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Get(context.Background(), "01"); !errors.Is(err, ErrInvalid) {
@@ -411,41 +411,11 @@ func TestValidationErrorsAreDistinctFromStorageFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := f.create(DefaultNodeConfig("node"))
-	if _, err := f.s.CreateNode(context.Background(), n.NodeConfig, n.TokenSHA256, nil); !errors.Is(err, ErrConflict) {
+	if _, err := f.s.CreateNode(context.Background(), n.NodeConfig, n.TokenSHA256); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	if !f.s.Healthy() {
 		t.Fatal("bad administrator input degraded accounting")
-	}
-}
-
-func TestBindingValidationMatchesTrustedConfiguration(t *testing.T) {
-	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
-	n := f.create(DefaultNodeConfig("node"))
-	for _, binding := range []*shared.FRPBinding{
-		{ServerID: "server"},
-		{ServerID: " ", RawClientID: "client"},
-		{ServerID: "server", User: "user\n", RawClientID: "client"},
-		{ServerID: "server", RawClientID: "client\r"},
-	} {
-		if _, err := f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("a", 64), binding); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("created invalid binding %+v: %v", binding, err)
-		}
-		if err := f.s.SetBinding(context.Background(), n.ID, binding, n.ConfigRevision); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("set invalid binding %+v: %v", binding, err)
-		}
-	}
-	// Native FRP's default user is empty; it remains a valid trusted binding.
-	binding := &shared.FRPBinding{ServerID: "server", RawClientID: "client"}
-	if err := f.s.SetBinding(context.Background(), n.ID, binding, n.ConfigRevision); err != nil {
-		t.Fatal(err)
-	}
-	updated, err := f.s.Get(context.Background(), n.ID)
-	if err != nil || updated.ConfigRevision != n.ConfigRevision+1 || *updated.Binding != *binding {
-		t.Fatal(updated, err)
-	}
-	if err := f.s.SetBinding(context.Background(), n.ID, nil, updated.ConfigRevision); err != nil {
-		t.Fatal("cannot clear binding", err)
 	}
 }
 
@@ -462,17 +432,17 @@ func TestNodeLimitIsTransactionalConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := f.s.CreateNode(context.Background(), DefaultNodeConfig("last"), strings.Repeat("a", 64), nil)
+	n, err := f.s.CreateNode(context.Background(), DefaultNodeConfig("last"), strings.Repeat("a", 64))
 	if err != nil || n.ID != "1024" {
 		t.Fatal(n, err)
 	}
-	if _, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64), nil); !errors.Is(err, ErrConflict) {
+	if _, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64)); !errors.Is(err, ErrConflict) {
 		t.Fatal("limit must map to HTTP 409", err)
 	}
 	if err = f.s.DeleteNode(context.Background(), n.ID); err != nil {
 		t.Fatal(err)
 	}
-	n, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64), nil)
+	n, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64))
 	if err != nil || n.ID != "1025" {
 		t.Fatal("capacity did not recover without reusing an ID", n, err)
 	}
@@ -481,7 +451,6 @@ func TestNodeLimitIsTransactionalConflict(t *testing.T) {
 func TestCanceledQueuedCallsDoNotReadWorkerResults(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	n := f.create(DefaultNodeConfig("node"))
-	g := newGroup(t, f.s, "existing", n.ID)
 	tests := []struct {
 		name string
 		run  func(context.Context) (bool, error)
@@ -490,20 +459,11 @@ func TestCanceledQueuedCallsDoNotReadWorkerResults(t *testing.T) {
 		{"nodes", func(ctx context.Context) (bool, error) { v, e := f.s.Nodes(ctx); return v == nil, e }},
 		{"probes", func(ctx context.Context) (bool, error) { v, e := f.s.ReadProbes(ctx); return v == nil, e }},
 		{"create", func(ctx context.Context) (bool, error) {
-			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("queued"), strings.Repeat("c", 64), nil)
+			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("queued"), strings.Repeat("c", 64))
 			return v == nil, e
 		}},
 		{"update", func(ctx context.Context) (bool, error) {
 			v, e := f.s.UpdateNode(ctx, n.ID, n.NodeConfig, nil, false, n.ConfigRevision)
-			return v == nil, e
-		}},
-		{"groups", func(ctx context.Context) (bool, error) { v, e := f.s.Groups(ctx); return v == nil, e }},
-		{"create group", func(ctx context.Context) (bool, error) {
-			v, e := f.s.CreateGroup(ctx, "queued group", []string{n.ID})
-			return v == nil, e
-		}},
-		{"update group", func(ctx context.Context) (bool, error) {
-			v, e := f.s.UpdateGroup(ctx, g.ID, "updated group", []string{n.ID}, g.ConfigRevision)
 			return v == nil, e
 		}},
 	}
@@ -834,7 +794,7 @@ func TestCloseUnblocksCallsWaitingOnAFullQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64), nil)
+	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +885,7 @@ func TestSymlinkAncestorRejectedBeforeCreation(t *testing.T) {
 	}
 }
 
-func TestLargeCountersAndCredentialBindingUniqueness(t *testing.T) {
+func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
 	f := setup(t, at, time.UTC)
 	n := f.create(DefaultNodeConfig("node"))
@@ -937,16 +897,8 @@ func TestLargeCountersAndCredentialBindingUniqueness(t *testing.T) {
 	if err != nil || n.UsedBytes() != "36893488147419103230" {
 		t.Fatal(n, err)
 	}
-	if _, err = f.s.CreateNode(context.Background(), cfg, n.TokenSHA256, nil); err == nil {
+	if _, err = f.s.CreateNode(context.Background(), cfg, n.TokenSHA256); err == nil {
 		t.Fatal("duplicate token allowed")
-	}
-	b := &shared.FRPBinding{ServerID: "fixture", User: "test", RawClientID: "client"}
-	if err = f.s.SetBinding(context.Background(), n.ID, b, n.ConfigRevision); err != nil {
-		t.Fatal(err)
-	}
-	p := f.create(DefaultNodeConfig("two"))
-	if err = f.s.SetBinding(context.Background(), p.ID, b, p.ConfigRevision); err == nil {
-		t.Fatal("duplicate binding allowed")
 	}
 	st, err := os.Stat(f.cfg.Path)
 	if err != nil || st.Mode().Perm() != 0600 {

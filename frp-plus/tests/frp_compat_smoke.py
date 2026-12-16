@@ -163,8 +163,8 @@ def verify_new_pair(agent: Path, server: Path) -> dict:
     for name, binary in (("frp-plus-agent", agent), ("frp-plus-server", server)):
         if frp.digest(frp.read_regular(binary)) != manifest.get("binaries", {}).get(name):
             raise SmokeFailure("new Plus executable does not match its BUILD.json")
-    if not manifest.get("patches", {}).get("0005-frp-observation.patch"):
-        raise SmokeFailure("new Plus build has no native FRP detail patch")
+    if not manifest.get("patches", {}).get("0004-frps-observation.patch"):
+        raise SmokeFailure("new Plus build has no frps observation patch")
     return manifest
 
 

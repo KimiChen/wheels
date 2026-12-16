@@ -18,9 +18,9 @@ import (
 // Egress discovery itself is exercised separately by the address collector;
 // this fixture sends typed observations over the real authenticated WebSocket.
 func TestNetworkBrowserEndToEnd(t *testing.T) {
-	helper, node := os.Getenv("FRP_NETWORK_BROWSER_HELPER"), os.Getenv("FRP_CONFIG_E2E_NODE")
+	helper, node := os.Getenv("FRP_NETWORK_BROWSER_HELPER"), os.Getenv("FRP_BROWSER_NODE")
 	if helper == "" || node == "" {
-		t.Skip("network browser requires FRP_NETWORK_BROWSER_HELPER and FRP_CONFIG_E2E_NODE")
+		t.Skip("network browser requires FRP_NETWORK_BROWSER_HELPER and FRP_BROWSER_NODE")
 	}
 	for _, path := range []string{helper, node} {
 		info, err := os.Stat(path)

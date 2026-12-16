@@ -20,6 +20,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import ops
 import local
+import ops_checkpoint
+from types import SimpleNamespace
 
 
 class OpsTests(unittest.TestCase):
@@ -33,6 +35,67 @@ class OpsTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_manifest_json_rejects_duplicate_deep_and_non_json_values(self):
+        for raw in ('{"format":3,"format":3}', '[' * 1000 + '0' + ']' * 1000,
+                    '{"value":NaN}', '{"value":Infinity}'):
+            with self.subTest(raw=raw[:32]), self.assertRaises(ValueError):
+                ops.strict_json(raw)
+
+    def test_restore_parent_owner_policy_and_directory_replacement(self):
+        self.assertTrue(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40755, st_uid=0), 501))
+        self.assertTrue(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40700, st_uid=501), 501))
+        self.assertFalse(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40755, st_uid=502), 501))
+        self.assertFalse(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o41777, st_uid=0), 501))
+        path = self.root / 'parent'; path.mkdir(mode=0o755)
+        with self.assertRaisesRegex(ValueError, 'parent changed'):
+            with ops_checkpoint.restore_parent(ops, path) as check:
+                path.rename(self.root / 'previous-parent'); path.mkdir(mode=0o755)
+                check()
+        path.rmdir(); path.symlink_to(self.root / 'previous-parent', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'symlinks'):
+            with ops_checkpoint.restore_parent(ops, path):
+                self.fail('symlink parent was accepted')
+
+
+    def test_restore_keeps_client_events_without_reintroducing_legacy_node_fields(self):
+        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as db, db:
+            db.execute("INSERT INTO frps_client_events VALUES (1,'example',?,'demo','cli',0,1,9000000,0,?,1)",
+                       ('a' * 64, '11111111-1111-4111-8111-111111111111'))
+        backup = ops.backup(self.runtime, self.backups / 'events.tar.gz')
+        target = ops.restore(backup, self.root / 'events-restored')
+        with closing(sqlite3.connect(target / 'control.sqlite')) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (13,))
+            self.assertEqual(db.execute('SELECT client_id,online FROM frps_client_events').fetchall(), [('cli', 1)])
+            self.assertNotIn('frp_binding', {r[1] for r in db.execute('PRAGMA table_info(nodes)')})
+
+    def test_pending_legacy_gate_and_unsupported_installation_are_not_omitted(self):
+        marker = self.runtime / 'control.sqlite.restore-gate.json'
+        local.private(marker, '{}')
+        for complete in (False, True):
+            with self.assertRaises(ValueError):
+                ops.backup(self.runtime, self.backups / 'pending.tar.gz', complete=complete, offline=True)
+        marker.unlink()
+        (self.runtime / 'installation.json').write_text('{"format":2,"roles":["agent"],"managed":{}}')
+        with self.assertRaises(ValueError):
+            ops.backup(self.runtime, self.backups / 'legacy-agent.tar.gz')
+
+    def test_rejects_extension_headers_before_unbounded_tar_processing(self):
+        for kind, fmt in [('pax', tarfile.PAX_FORMAT), ('gnu', tarfile.GNU_FORMAT)]:
+            output = self.backups / (kind + '.tar.gz')
+            with tarfile.open(output, 'w:gz', format=fmt) as tar:
+                info = tarfile.TarInfo('BACKUP.json')
+                if kind == 'pax':
+                    info.pax_headers = {'comment': 'x' * (2 * 1024 * 1024)}
+                else:
+                    info.name = 'x' * (2 * 1024 * 1024)
+                tar.addfile(info)
+            output.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, 'USTAR'):
+                ops.restore(output, self.root / 'invalid')
+        reader = ops.BackupReader(io.BytesIO(b'x' * 129), 128)
+        with self.assertRaisesRegex(ValueError, 'size budget'):
+            reader.read(1024 * 1024)
 
     def test_backup_recovers_committed_wal_and_remaps_private_paths(self):
         database = self.runtime / 'control.sqlite'
@@ -158,7 +221,7 @@ class OpsTests(unittest.TestCase):
         secret = self.root / 'github-input'
         local.private(secret, 'example-oauth-secret\n')
         config = local.settings(self.root, {'FRP_GITHUB_CLIENT_ID': 'example-id', 'FRP_GITHUB_CLIENT_SECRET_FILE': str(secret),
-            'FRP_GITHUB_CALLBACK_URL': 'https://monitor.example.invalid/api/admin/v1/auth/github/callback', 'FRP_GITHUB_ADMIN_USERS': 'ExampleAdmin'})
+            'FRP_GITHUB_CALLBACK_URL': 'https://monitor.example.invalid/api/admin/v1/auth/github/callback', 'FRP_GITHUB_ADMIN_IDS': '42'})
         args = argparse.Namespace(directory=str(self.root / 'server🛰'), server_id='primary🛰', bind='127.0.0.1',
             tls_cert=str(certificate_source / 'local.crt'), tls_key=str(certificate_source / 'local.key'))
         with mock.patch.object(ops, 'settings', return_value=config):
@@ -171,7 +234,7 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(monitor['keyFile'], str(folder / 'tls.key'))
         self.assertEqual(monitor['historyDataPath'], '')
         self.assertNotIn('historyEnabled', monitor)
-        self.assertEqual(monitor['githubAdminUsers'], ['exampleadmin'])
+        self.assertEqual(monitor['githubAdminIDs'], [42])
         self.assertEqual(monitor['githubClientSecretFile'], str(folder / 'github.secret'))
         self.assertNotIn('example-oauth-secret', text)
         self.assertFalse((folder / 'admin.token').exists())
@@ -204,21 +267,6 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(config['auth']['tokenSource']['file']['path'], str(folder / 'frp.token'))
         self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
         self.assertNotIn('configManagement', config['telemetry'])
-        args.directory = str(self.root / 'managed-agent')
-        args.manage_config = True
-        with mock.patch.object(ops, 'settings', return_value=local.settings(self.root, {})):
-            ops.agent_init(args)
-        managed_folder = Path(args.directory)
-        managed = tomllib.loads((managed_folder / 'agent.toml').read_text())
-        self.assertEqual(managed['store']['path'], str(managed_folder / 'managed/store.json'))
-        self.assertTrue(managed['telemetry']['configManagement']['enabled'])
-        self.assertEqual((managed_folder / 'managed').stat().st_mode & 0o777, 0o700)
-        self.assertEqual((managed_folder / 'managed/store.json').stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads((managed_folder / 'installation.json').read_text())['managed'],
-                         {'version': 1, 'root': 'managed', 'store': 'store.json'})
-        # Old format 2 must reject rather than silently omit managed recovery state.
-        with self.assertRaises(ValueError):
-            ops.backup(managed_folder, self.backups / 'incomplete-managed.tar.gz')
         args.directory = str(self.root / 'unsafe')
         args.monitor_url = 'ws://127.0.0.1:7401/agent/v1/ws'
         with self.assertRaises(ValueError):
@@ -302,31 +350,9 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT traffic_period_rx_bytes,traffic_adjustment_bytes,private_note FROM nodes').fetchone(), ('9007199254740993', '-3', 'private'))
         db.close()
 
-    def test_backup_preserves_groups_memberships_and_revisions(self):
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            with database:
-                database.execute("INSERT INTO node_groups(id,name,config_revision) VALUES(7,'生产🛰',9)")
-                database.execute("INSERT INTO node_groups(id,name,config_revision) VALUES(8,'empty',2)")
-                database.execute("INSERT INTO node_group_members(group_id,node_id) VALUES(7,1)")
-                database.execute("INSERT INTO node_groups(id,name) VALUES(20,'deleted')")
-                database.execute("DELETE FROM node_groups WHERE id=20")
-            expected_node = database.execute('SELECT * FROM nodes').fetchall()
-        archive = ops.backup(self.runtime, self.backups / 'groups.tar.gz')
-        restored = ops.restore(archive, self.root / 'restored-groups')
-        with closing(sqlite3.connect(restored / 'control.sqlite')) as database:
-            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (12,))
-            self.assertEqual(database.execute('SELECT * FROM nodes').fetchall(), expected_node)
-            self.assertEqual(database.execute('SELECT id,name,config_revision FROM node_groups ORDER BY id').fetchall(),
-                             [(7, '生产🛰', 9), (8, 'empty', 2)])
-            self.assertEqual(database.execute('SELECT group_id,node_id FROM node_group_members').fetchall(), [(7, 1)])
-            cursor = database.execute("INSERT INTO node_groups(name) VALUES('next')")
-            self.assertEqual(cursor.lastrowid, 21)
-            self.assertEqual(database.execute('PRAGMA foreign_key_check').fetchall(), [])
-
     def test_restore_keeps_supported_v4_for_startup_migration_and_rejects_other_versions(self):
         with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            database.executescript('DROP TABLE config_operation_events; DROP TABLE config_operations; '
-                                  'DROP TABLE node_group_members; DROP TABLE node_groups; PRAGMA user_version=4;')
+            database.executescript('PRAGMA user_version=4;')
             expected_node = database.execute('SELECT * FROM nodes').fetchall()
             expected_settings = database.execute('SELECT * FROM settings').fetchall()
         archive = ops.backup(self.runtime, self.backups / 'legacy.tar.gz')
@@ -336,7 +362,7 @@ class OpsTests(unittest.TestCase):
             self.assertEqual(database.execute('SELECT * FROM nodes').fetchall(), expected_node)
             self.assertEqual(database.execute('SELECT * FROM settings').fetchall(), expected_settings)
             self.assertEqual(database.execute("SELECT count(*) FROM sqlite_master WHERE name='node_groups'").fetchone(), (0,))
-        for version, application in ((3, 1179798836), (13, 1179798836), (4, 123), (5, 123)):
+        for version, application in ((3, 1179798836), (14, 1179798836), (4, 123), (5, 123)):
             with self.subTest(version=version, application=application):
                 with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
                     database.executescript(f'PRAGMA user_version={version}; PRAGMA application_id={application};')
@@ -345,71 +371,6 @@ class OpsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unsupported control database'):
                     ops.restore(archive, target)
                 self.assertFalse(target.exists())
-
-    def test_backup_preserves_configuration_operations_and_audit(self):
-        operation = '12345678-1234-4234-8234-123456789abc'
-        digest = 'a' * 64
-        agent = json.dumps({'operation_id': operation, 'base_revision': digest, 'context_revision': digest,
-                            'old_digest': digest, 'candidate_digest': digest, 'state': 'outcome_unknown',
-                            'error_code': 'connection_lost', 'created_at_ms': 1000, 'updated_at_ms': 2000,
-                            'deadline_at_ms': 2000000000000, 'store_persisted': True, 'runtime_applied': True,
-                            'runtime_loaded': False, 'resources_ready': False, 'business_checked': False})
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            with database:
-                database.execute('INSERT INTO config_operations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                 (operation, 1, '10000000-0000-4000-8000-000000000001', digest, digest, 'administrator',
-                                  2000000000000, operation, digest, 'outcome_unknown', 2, 1000, 2000, agent, 2000))
-                database.execute('INSERT INTO config_operation_events(operation_id,version,state,code,changes_json,created_at_ms,actor) '
-                                 'VALUES(?,?,?,?,?,?,?)', (operation, 2, 'outcome_unknown', 'connection_lost', '[]', 2000, 'system:configuration-reconcile'))
-            expected_operations = database.execute('SELECT * FROM config_operations').fetchall()
-            expected_events = database.execute('SELECT * FROM config_operation_events').fetchall()
-        archive = ops.backup(self.runtime, self.backups / 'operations.tar.gz')
-        restored = ops.restore(archive, self.root / 'restored-operations')
-        with closing(sqlite3.connect(restored / 'control.sqlite')) as database:
-            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (12,))
-            self.assertEqual(database.execute('SELECT * FROM config_operations').fetchall(), expected_operations)
-            self.assertEqual(database.execute('SELECT * FROM config_operation_events').fetchall(), expected_events)
-            self.assertEqual(database.execute('PRAGMA foreign_key_check').fetchall(), [])
-            # Restoration cannot accidentally release the unresolved node lease.
-            with self.assertRaises(sqlite3.IntegrityError):
-                database.execute('INSERT INTO config_operations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                                 ('87654321-1234-4234-8234-123456789abc', 1, 'managed-service', digest, '',
-                                  'administrator', 2000000000000, 'other', digest, 'draft', 1, 2000, 2000, None, None))
-
-    def test_backup_preserves_schema_nine_restore_takeover_receipts(self):
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            token = database.execute('SELECT token_sha256 FROM nodes WHERE id=1').fetchone()[0]
-            row = ('12345678-1234-4234-8234-123456789abc', 1, token,
-                   '23456789-1234-4234-8234-123456789abc', '34567890-1234-4234-8234-123456789abc',
-                   '45678901-1234-4234-8234-123456789abc', '', 'a' * 64, 'b' * 64, 'c' * 64,
-                   'pending', 'first-admin', 1000, 1000, 1)
-            database.execute('INSERT INTO config_restores VALUES(' + ','.join('?' for _ in row) + ')', row)
-            database.commit()
-        archive = ops.backup(self.runtime, self.backups / 'restore-receipts.tar.gz')
-        restored = ops.restore(archive, self.root / 'restored-receipts')
-        with closing(sqlite3.connect(restored / 'control.sqlite')) as database:
-            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (12,))
-            self.assertEqual(database.execute('SELECT * FROM config_restores').fetchall(), [row])
-
-    def test_backup_preserves_schema_ten_audit_ledger_and_object_index(self):
-        changes = json.dumps([{'kind': 'proxy', 'name': 'audit-fixture', 'action': 'update',
-                               'fields': ['secretKey']}])
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            with database:
-                database.execute('INSERT INTO config_audit_entries(recorded_at_ms,kind,actor_kind,actor,observer,'
-                                 'node_id,service_id,state,code,object_count,field_count,changes_json,origin_kind,origin_id) '
-                                 "VALUES(2000,'external_drift','unknown','','observer',1,'primary','','source_drift',1,1,?,'audit','fixture')", (changes,))
-                database.execute("INSERT INTO config_audit_objects VALUES(1,'proxy','audit-fixture','update')")
-                database.execute('INSERT INTO config_audit_observations VALUES(1,?,?,2000)', ('primary', 'a' * 64))
-            expected = {table: database.execute('SELECT * FROM ' + table).fetchall()
-                        for table in ('config_audit_entries', 'config_audit_objects', 'config_audit_observations')}
-        archive = ops.backup(self.runtime, self.backups / 'audit-ten.tar.gz')
-        restored = ops.restore(archive, self.root / 'restored-audit-ten')
-        with closing(sqlite3.connect(restored / 'control.sqlite')) as database:
-            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (12,))
-            for table, rows in expected.items():
-                self.assertEqual(database.execute('SELECT * FROM ' + table).fetchall(), rows)
-            self.assertEqual(database.execute('PRAGMA foreign_key_check').fetchall(), [])
 
     def test_old_installation_format_and_missing_control_database_are_rejected(self):
         metadata = self.runtime / 'installation.json'

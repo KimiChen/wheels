@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/extension/frpmonitor/web"
 )
 
@@ -317,7 +318,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	regionID, local, ok := splitID(parts[0])
 	owner := s.byID[regionID]
-	if !ok || owner == nil {
+	if !ok || owner == nil || !owner.publicNode(parts[0]) {
 		http.NotFound(w, r)
 		return
 	}
@@ -372,16 +373,22 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "history unavailable", http.StatusBadGateway)
 		return
 	}
-	var document map[string]json.RawMessage
-	if json.Unmarshal(body, &document) != nil {
+	var document shared.PublicHistory
+	if json.Unmarshal(body, &document) != nil || document.NodeID != local || document.Window != window ||
+		document.GeneratedAt.IsZero() || document.StepSeconds < 1 || document.Points == nil || document.Probes == nil {
 		http.Error(w, "history unavailable", http.StatusBadGateway)
 		return
 	}
-	if answered, ok := stringField(document, "node_id"); !ok || answered != local {
-		http.Error(w, "history unavailable", http.StatusBadGateway)
+	// A node can become private while the regional history query runs.
+	if !owner.publicNode(parts[0]) {
+		http.NotFound(w, r)
 		return
 	}
-	document["node_id"] = json.RawMessage(strconv.Quote(parts[0]))
+	document.NodeID = parts[0]
+	for i := range document.Points {
+		p := &document.Points[i]
+		p.Fields = shared.PublicHistoryFields(p.Fields)
+	}
 	encoded, err := json.Marshal(document)
 	if err != nil {
 		http.Error(w, "history unavailable", http.StatusBadGateway)
@@ -395,6 +402,7 @@ type regionRow struct {
 	Tone         string
 	Label        string
 	LastSnapshot string
+	Generated    string
 	AdminURL     string
 	Nodes        int
 }
@@ -415,7 +423,7 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	rows := make([]regionRow, 0, len(s.regions))
 	for _, source := range s.regions {
 		_, status := source.view(s.staleAfter)
-		row := regionRow{Name: source.name, Nodes: status.Nodes, AdminURL: source.adminURL, LastSnapshot: "—"}
+		row := regionRow{Name: source.name, Nodes: status.Nodes, AdminURL: source.adminURL, LastSnapshot: "—", Generated: "—"}
 		switch status.State {
 		case stateLive:
 			row.Tone, row.Label = "wsk-success", "正常"
@@ -426,6 +434,9 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 		if status.LastSnapshotAt != nil {
 			row.LastSnapshot = status.LastSnapshotAt.Format("2006-01-02 15:04:05")
+		}
+		if status.SourceGeneratedAt != nil {
+			row.Generated = status.SourceGeneratedAt.Format("2006-01-02 15:04:05")
 		}
 		rows = append(rows, row)
 	}

@@ -21,16 +21,9 @@ import (
 // Schema is also used by the development initializer to build an empty database.
 //
 //go:embed schema.sql
-var baseSchema string
+var Schema string
 
-var Schema = baseSchema + "\n" + AuditRetentionMigration + "\nPRAGMA user_version=12;\n"
-
-const groupSchemaMarker = "-- Node groups (schema v5).\n"
-const operationSchemaMarker = "-- Configuration operations (schema v7).\n"
-const observationSchemaMarker = "-- Configuration observations (schema v8).\n"
-const restoreSchemaMarker = "-- Configuration restoration takeovers (schema v9).\n"
-const auditSchemaMarker = "-- Configuration audit ledger (schema v10).\n"
-const tunnelSchemaMarker = "-- Tunnel history (schema v11).\n"
+const tunnelSchemaMarker = "-- Tunnel history.\n"
 const identitySchemaMarker = "-- Database identity;"
 
 type request struct {
@@ -52,7 +45,6 @@ type Store struct {
 	closeOnce       sync.Once
 	migrationBackup string
 	unhealthy       atomic.Bool
-	auditReadMu     sync.Mutex
 	// The worker owns ingestErr; it reports any failed batch through Flush.
 	ingestErr error
 }
@@ -65,10 +57,6 @@ func Open(cfg Config) (*Store, error) {
 // filesystem or SQLite replacement into ordinary traffic/configuration paths.
 func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, string, int) (string, error)) (*Store, error) {
 	if cfg.TunnelRetentionDays < 0 || cfg.TunnelRetentionDays > 365 {
-		return nil, ErrInvalid
-	}
-	cfg.Audit.Complete()
-	if cfg.Audit.Validate() != nil {
 		return nil, ErrInvalid
 	}
 	if cfg.ReportInterval == 0 {
@@ -107,7 +95,7 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	fail := func(err error) (*Store, error) { db.Close(); return nil, err }
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var version, application int
 	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -126,55 +114,16 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 			return fail(errors.New("control database must be a new empty database"))
 		}
 		schemaChange = Schema
-	} else if application != 1179798836 || (version < 4 || version > 12) {
+	} else if application != 1179798836 || (version < 4 || version > 13) {
 		return fail(errors.New("unsupported control database"))
-	} else if version < 12 {
-		if version == 4 {
-			groups, e := schemaSection(groupSchemaMarker, operationSchemaMarker)
-			if e != nil {
-				return fail(e)
-			}
-			schemaChange += groups
+	} else if version < 13 {
+		if err = checkRetiredState(ctx, db, path, version); err != nil {
+			return fail(err)
 		}
-		if version == 4 || version == 5 {
-			schemaChange += "ALTER TABLE nodes DROP COLUMN counter_scope;\n"
+		schemaChange, err = migrateHostAndFRPS(version)
+		if err != nil {
+			return fail(err)
 		}
-		operations, e := schemaSection(operationSchemaMarker, observationSchemaMarker)
-		if e != nil {
-			return fail(e)
-		}
-		if version < 7 {
-			schemaChange += operations
-		}
-		observations, e := schemaSection(observationSchemaMarker, restoreSchemaMarker)
-		if e != nil {
-			return fail(e)
-		}
-		if version < 8 {
-			schemaChange += observations
-		}
-		restores, e := schemaSection(restoreSchemaMarker, auditSchemaMarker)
-		if e != nil {
-			return fail(e)
-		}
-		if version < 9 {
-			schemaChange += restores
-		}
-		audit, e := schemaSection(auditSchemaMarker, tunnelSchemaMarker)
-		if e != nil {
-			return fail(e)
-		}
-		if version < 10 {
-			schemaChange += audit
-		}
-		tunnels, e := schemaSection(tunnelSchemaMarker, identitySchemaMarker)
-		if e != nil {
-			return fail(e)
-		}
-		if version < 11 {
-			schemaChange += tunnels
-		}
-		schemaChange += AuditRetentionMigration + "PRAGMA user_version=12;"
 		migrationBackup, err = backup(ctx, db, path, version)
 		if err != nil {
 			return fail(fmt.Errorf("control migration backup failed: %w", err))
@@ -188,6 +137,17 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 		if _, e = tx.ExecContext(ctx, schemaChange); e != nil {
 			tx.Rollback()
 			return fail(e)
+		}
+		if version != 0 {
+			if e = indexHistoricClients(ctx, tx); e != nil {
+				tx.Rollback()
+				return fail(e)
+			}
+			var violations int
+			if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&violations); e != nil || violations != 0 {
+				tx.Rollback()
+				return fail(errors.New("control migration failed referential integrity check"))
+			}
 		}
 		if e = tx.Commit(); e != nil {
 			return fail(e)
@@ -225,7 +185,7 @@ func (s *Store) MigrationBackupPath() string { return s.migrationBackup }
 // copying the main file would silently omit those records. Delete incomplete
 // images, and durably finish a private recovery image before running any DDL.
 func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, version int) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+fmt.Sprintf(".pre-v12-v%d-", version)+"*.sqlite")
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+fmt.Sprintf(".pre-v13-v%d-", version)+"*.sqlite")
 	if err != nil {
 		return "", errors.New("cannot create private migration backup")
 	}
@@ -565,4 +525,46 @@ func (s *Store) Close() error {
 		s.closeErr = errors.Join(s.ingestErr, s.db.Close())
 	})
 	return s.closeErr
+}
+
+func (s *Store) maintenanceCall(ctx context.Context, fn func(*sql.Tx) error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(s.queue) != 0 {
+		return ErrTunnelBusy
+	}
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return ErrClosed
+	}
+	r := request{ctx: ctx, done: make(chan error, 1), call: func(tx *sql.Tx) error {
+		if len(s.queue) != 0 {
+			return ErrTunnelBusy
+		}
+		return fn(tx)
+	}}
+	select {
+	case <-s.stop:
+		return ErrClosed
+	default:
+	}
+	select {
+	case s.queue <- r:
+	default:
+		return ErrTunnelBusy
+	}
+	select {
+	case err := <-r.done:
+		if err == ErrTunnelBusy {
+			return err
+		}
+		return s.classify(err)
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return ErrClosed
+	}
 }

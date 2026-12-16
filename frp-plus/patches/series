@@ -2,15 +2,5 @@
 0001-monitor-lifecycle.patch
 0002-storage-dependencies.patch
 0003-persistence-shutdown.patch
-0004-frp-reconciliation.patch
-0005-frp-observation.patch
-0006-config-management.patch
-0007-config-migration.patch
-0008-managed-backup-restore.patch
-0009-managed-verification-failure.patch
-0010-frp-tunnel-observation.patch
-0011-managed-dependency-checkpoint.patch
-0012-managed-retention.patch
-0013-backup-relocation.patch
-0014-server-backup-context.patch
-0015-telemetry-reload-values.patch
+0004-frps-observation.patch
+0005-server-backup-context.patch

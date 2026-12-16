@@ -7,43 +7,21 @@ import (
 	"time"
 
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 type nodeConfigs map[string]*control.Node
-type nodeBilling struct {
-	PriceMinor   *string `json:"price_minor"`
-	Currency     *string `json:"currency"`
-	BillingCycle *string `json:"billing_cycle"`
-	ExpiresAtMS  *int64  `json:"expires_at_ms"`
-	RenewalNote  string  `json:"renewal_note"`
-}
-type nodeToday struct {
-	Day      string `json:"day"`
-	Timezone string `json:"timezone"`
-	RXBytes  string `json:"rx_bytes"`
-	TXBytes  string `json:"tx_bytes"`
-	Partial  bool   `json:"partial"`
-}
-type nodePlan struct {
-	QuotaBytes      *string `json:"quota_bytes"`
-	Mode            string  `json:"mode"`
-	ResetMode       string  `json:"reset_mode"`
-	ResetDay        int     `json:"reset_day"`
-	ResetTimezone   string  `json:"reset_timezone"`
-	PeriodStartAtMS *int64  `json:"period_start_at_ms"`
-	PeriodEndAtMS   *int64  `json:"period_end_at_ms"`
-	RXBytes         string  `json:"rx_bytes"`
-	TXBytes         string  `json:"tx_bytes"`
-	UsedBytes       string  `json:"used_bytes"`
-	Partial         bool    `json:"partial"`
-}
+type nodeBilling = shared.PublicBilling
+type nodeToday = shared.PublicToday
+type nodePlan = shared.PublicPlan
+
 type nodeSettings struct {
 	control.NodeConfig
 	ConfigRevision int64 `json:"config_revision"`
 }
 
 func billingDTO(n *control.Node) *nodeBilling {
-	return &nodeBilling{n.PriceMinor, n.Currency, n.BillingCycle, n.ExpiresAtMS, n.RenewalNote}
+	return &nodeBilling{PriceMinor: n.PriceMinor, Currency: n.Currency, BillingCycle: n.BillingCycle, ExpiresAtMS: n.ExpiresAtMS, RenewalNote: n.RenewalNote}
 }
 
 // todayDTO formats the control store's daily counters; loc must be the same
@@ -60,18 +38,19 @@ func todayDTO(n *control.Node, now time.Time, loc *time.Location) *nodeToday {
 	return v
 }
 func planDTO(n *control.Node) *nodePlan {
-	return &nodePlan{n.TrafficQuotaBytes, n.TrafficMode, n.TrafficResetMode, n.TrafficResetDay, n.TrafficResetTimezone, n.TrafficPeriodStartAtMS, n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.UsedBytes(), n.TrafficPeriodPartial}
+	return &nodePlan{
+		QuotaBytes: n.TrafficQuotaBytes, Mode: n.TrafficMode, ResetMode: n.TrafficResetMode,
+		ResetDay: n.TrafficResetDay, ResetTimezone: n.TrafficResetTimezone,
+		PeriodStartAtMS: n.TrafficPeriodStartAtMS, PeriodEndAtMS: n.TrafficPeriodEndAtMS,
+		RXBytes: n.TrafficPeriodRXBytes, TXBytes: n.TrafficPeriodTXBytes,
+		UsedBytes: n.UsedBytes(), Partial: n.TrafficPeriodPartial,
+	}
 }
 func (s *Service) refreshNodes(ctx context.Context) error {
 	nodes, err := s.control.Nodes(ctx)
 	if err != nil {
 		return err
 	}
-	groups, err := s.control.Groups(ctx)
-	if err != nil {
-		return err
-	}
-	s.applyGroups(groups, nil)
 	s.applyNodes(nodes)
 	return nil
 }
@@ -82,7 +61,7 @@ func (s *Service) applyNodes(nodes []*control.Node) {
 	creds := make([]credential, 0, len(nodes))
 	for _, n := range nodes {
 		configs[n.ID] = n
-		creds = append(creds, credential{AgentID: n.ID, Name: n.Name, TokenSHA256: n.TokenSHA256, FRPBinding: n.Binding})
+		creds = append(creds, credential{AgentID: n.ID, Name: n.Name, TokenSHA256: n.TokenSHA256})
 	}
 	s.configs.Store(&configs)
 	s.applyCredentials(creds)
@@ -178,7 +157,6 @@ func (s *Service) refreshCommitted(ctx context.Context) {
 }
 
 func (s *Service) invalidateCredentials() {
-	s.applyGroups(nil, control.ErrClosed)
 	empty := nodeConfigs{}
 	s.configs.Store(&empty)
 	s.applyCredentials(nil)

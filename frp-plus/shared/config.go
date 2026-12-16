@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -14,39 +13,29 @@ const Version = "0.4.0-p4"
 // AgentConfig is embedded in the native frpc configuration as [telemetry].
 // Runtime secrets are loaded from private files, never from these public types.
 type AgentConfig struct {
-	Enabled               bool                    `json:"enabled,omitempty"`
-	Endpoint              string                  `json:"endpoint,omitempty"`
-	TokenFile             string                  `json:"tokenFile,omitempty"`
-	CAFile                string                  `json:"caFile,omitempty"`
-	ServerID              string                  `json:"serverID,omitempty"`
-	Iface                 string                  `json:"iface,omitempty"`
-	IntervalSeconds       int                     `json:"intervalSeconds,omitempty"`
-	AllowInsecureLoopback bool                    `json:"allowInsecureLoopback,omitempty"`
-	ProbeEnabled          bool                    `json:"probeEnabled,omitempty"`
-	ProbeAllowPrivate     bool                    `json:"probeAllowPrivate,omitempty"`
-	PublicIP              *PublicIPConfig         `json:"publicIP,omitempty"`
-	ConfigManagement      *ConfigManagementConfig `json:"configManagement,omitempty"`
+	Enabled               bool            `json:"enabled,omitempty"`
+	Endpoint              string          `json:"endpoint,omitempty"`
+	TokenFile             string          `json:"tokenFile,omitempty"`
+	CAFile                string          `json:"caFile,omitempty"`
+	ServerID              string          `json:"serverID,omitempty"`
+	Iface                 string          `json:"iface,omitempty"`
+	IntervalSeconds       int             `json:"intervalSeconds,omitempty"`
+	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
+	ProbeEnabled          bool            `json:"probeEnabled,omitempty"`
+	ProbeAllowPrivate     bool            `json:"probeAllowPrivate,omitempty"`
+	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
+	// A legacy opt-in must fail even with non-strict native parsing.
+	LegacyStore *struct {
+		Enabled               bool   `json:"enabled"`
+		Root                  string `json:"root,omitempty"`
+		SnapshotRetentionDays int    `json:"snapshotRetentionDays,omitempty"`
+		MaxSnapshotBytes      int64  `json:"maxSnapshotBytes,omitempty"`
+	} `json:"configManagement,omitempty"`
 }
 
-// ConfigManagementConfig is a local startup opt-in. Store.Path remains the
-// native setting; the adapter requires it to be a direct child of Root.
-// Neither management requests nor the browser can choose local file paths.
-type ConfigManagementConfig struct {
-	SnapshotRetentionDays int    `json:"snapshotRetentionDays,omitempty"`
-	MaxSnapshotBytes      int64  `json:"maxSnapshotBytes,omitempty"`
-	Enabled               bool   `json:"enabled,omitempty"`
-	Root                  string `json:"root,omitempty"`
-}
-
-func (c *ConfigManagementConfig) Validate(telemetryEnabled bool) error {
-	if c == nil || !c.Enabled {
-		return nil
-	}
-	if (c.SnapshotRetentionDays != 0 && (c.SnapshotRetentionDays < 1 || c.SnapshotRetentionDays > 366)) || (c.MaxSnapshotBytes != 0 && (c.MaxSnapshotBytes < 1<<20 || c.MaxSnapshotBytes > 1<<30)) {
-		return errors.New("invalid managed snapshot retention or capacity")
-	}
-	if !telemetryEnabled || !configPath(c.Root, true) || !filepath.IsAbs(c.Root) || filepath.Clean(c.Root) != c.Root || filepath.Dir(c.Root) == c.Root {
-		return errors.New("configuration management requires telemetry and an absolute private root")
+func (c AgentConfig) checkLegacyStore() error {
+	if c.LegacyStore != nil && c.LegacyStore.Enabled {
+		return errors.New("managed Store retired: exit with the previous release and verify native frpc configuration first")
 	}
 	return nil
 }
@@ -55,7 +44,7 @@ func (c *AgentConfig) Complete() error {
 	if err := c.PublicIP.Complete(); err != nil {
 		return err
 	}
-	if err := c.ConfigManagement.Validate(c.Enabled); err != nil {
+	if err := c.checkLegacyStore(); err != nil {
 		return err
 	}
 	if !c.Enabled {
@@ -74,7 +63,7 @@ func (c AgentConfig) Validate() error {
 	if err := c.PublicIP.Validate(); err != nil {
 		return err
 	}
-	if err := c.ConfigManagement.Validate(c.Enabled); err != nil {
+	if err := c.checkLegacyStore(); err != nil {
 		return err
 	}
 	if !c.Enabled {
@@ -113,23 +102,24 @@ func (c AgentConfig) Validate() error {
 
 // MonitorConfig is embedded in the native frps configuration as [monitor].
 type MonitorConfig struct {
-	Enabled                bool                `json:"enabled,omitempty"`
-	BindAddr               string              `json:"bindAddr,omitempty"`
-	BindPort               int                 `json:"bindPort,omitempty"`
-	ServerID               string              `json:"serverID,omitempty"`
-	CertFile               string              `json:"certFile,omitempty"`
-	KeyFile                string              `json:"keyFile,omitempty"`
-	ReportIntervalSeconds  int                 `json:"reportIntervalSeconds,omitempty"`
-	DatabaseFile           string              `json:"databaseFile,omitempty"`
-	RetentionDays          int                 `json:"retentionDays,omitempty"`
-	HistoryDataPath        string              `json:"historyDataPath,omitempty"`
-	Audit                  AuditConfig         `json:"audit,omitempty"`
-	GitHubClientID         string              `json:"githubClientID,omitempty"`
-	GitHubClientSecretFile string              `json:"githubClientSecretFile,omitempty"`
-	GitHubCallbackURL      string              `json:"githubCallbackURL,omitempty"`
-	GitHubAdminUsers       []string            `json:"githubAdminUsers,omitempty"`
-	NativeAccess           *NativeAccessConfig `json:"nativeAccess,omitempty"`
-	TrustedProxyCIDRs      []string            `json:"trustedProxyCIDRs,omitempty"`
+	Enabled                bool    `json:"enabled,omitempty"`
+	BindAddr               string  `json:"bindAddr,omitempty"`
+	BindPort               int     `json:"bindPort,omitempty"`
+	ServerID               string  `json:"serverID,omitempty"`
+	CertFile               string  `json:"certFile,omitempty"`
+	KeyFile                string  `json:"keyFile,omitempty"`
+	ReportIntervalSeconds  int     `json:"reportIntervalSeconds,omitempty"`
+	DatabaseFile           string  `json:"databaseFile,omitempty"`
+	RetentionDays          int     `json:"retentionDays,omitempty"`
+	HistoryDataPath        string  `json:"historyDataPath,omitempty"`
+	GitHubClientID         string  `json:"githubClientID,omitempty"`
+	GitHubClientSecretFile string  `json:"githubClientSecretFile,omitempty"`
+	GitHubCallbackURL      string  `json:"githubCallbackURL,omitempty"`
+	GitHubAdminIDs         []int64 `json:"githubAdminIDs,omitempty"`
+	// Older generators emitted an empty login list even with OAuth disabled.
+	// Accept that inert value. A populated list always fails closed.
+	LegacyAdminUsers  []string `json:"githubAdminUsers,omitempty"`
+	TrustedProxyCIDRs []string `json:"trustedProxyCIDRs,omitempty"`
 }
 
 func (c *MonitorConfig) Complete() error {
@@ -151,19 +141,12 @@ func (c *MonitorConfig) Complete() error {
 	if c.RetentionDays == 0 {
 		c.RetentionDays = 7
 	}
-	c.Audit.Complete()
 	return c.Validate()
 }
 
 func (c MonitorConfig) Validate() error {
 	if !c.Enabled {
 		return nil
-	}
-	if err := c.Audit.Validate(); err != nil {
-		return err
-	}
-	if err := c.NativeAccess.Validate(); err != nil {
-		return err
 	}
 	if err := ValidateTrustedProxies(c.TrustedProxyCIDRs); err != nil {
 		return err
@@ -184,10 +167,13 @@ func (c MonitorConfig) Validate() error {
 	if c.HistoryDataPath != "" && (c.RetentionDays < 1 || c.RetentionDays > 365) {
 		return errors.New("monitor retentionDays must be 1..365")
 	}
-	configured := c.GitHubClientID != "" || c.GitHubClientSecretFile != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminUsers) > 0
+	if len(c.LegacyAdminUsers) > 0 {
+		return errors.New("replace githubAdminUsers with numeric githubAdminIDs before upgrading")
+	}
+	configured := c.GitHubClientID != "" || c.GitHubClientSecretFile != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {
-		if !bounded(c.GitHubClientID, 256, false) || !configPath(c.GitHubClientSecretFile, true) || len(c.GitHubAdminUsers) == 0 || len(c.GitHubAdminUsers) > 32 {
-			return errors.New("GitHub client, secret file, callback and administrator usernames are required together")
+		if !bounded(c.GitHubClientID, 256, false) || !configPath(c.GitHubClientSecretFile, true) || len(c.GitHubAdminIDs) == 0 || len(c.GitHubAdminIDs) > 32 {
+			return errors.New("GitHub client, secret file, callback and numeric administrator IDs are required together")
 		}
 		if len(c.GitHubCallbackURL) > 4096 {
 			return errors.New("GitHub callback URL is too long")
@@ -206,15 +192,12 @@ func (c MonitorConfig) Validate() error {
 		if u.Scheme != "https" && !(u.Scheme == "http" && ip != nil && ip.IsLoopback()) {
 			return errors.New("GitHub callback requires HTTPS or literal loopback HTTP")
 		}
-		for _, login := range c.GitHubAdminUsers {
-			if len(login) < 1 || len(login) > 39 || strings.HasPrefix(login, "-") || strings.HasSuffix(login, "-") {
-				return errors.New("invalid GitHub administrator username")
+		seen := make(map[int64]bool, len(c.GitHubAdminIDs))
+		for _, id := range c.GitHubAdminIDs {
+			if id <= 0 || seen[id] {
+				return errors.New("GitHub administrator IDs must be unique positive integers")
 			}
-			for _, ch := range login {
-				if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
-					return errors.New("invalid GitHub administrator username")
-				}
-			}
+			seen[id] = true
 		}
 	}
 	if (c.CertFile == "") != (c.KeyFile == "") {

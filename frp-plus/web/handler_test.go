@@ -40,7 +40,7 @@ func TestStaticMIMEIgnoresHostMappings(t *testing.T) {
 
 func TestStaticAllowlist(t *testing.T) {
 	h := Handler()
-	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-audit.mjs", "/src/admin-audit-data.mjs", "/src/admin-tunnels.mjs", "/src/admin-tunnels-data.mjs", "/src/admin-frp.mjs", "/src/admin-configuration.mjs", "/src/admin-configuration-data.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-addresses.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
+	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-tunnels.mjs", "/src/admin-tunnels-data.mjs", "/src/admin-frp.mjs", "/src/admin-frp-data.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-addresses.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {
@@ -53,7 +53,7 @@ func TestStaticAllowlist(t *testing.T) {
 			t.Fatal("module MIME type")
 		}
 	}
-	for _, path := range []string{"/README.md", "/handler.go", "/assets/", "/assets/../handler.go", "/src/", "/tests/format.test.mjs", "/.env", "/admin", "/admin.html", "/admin/../.env", "/api/public/v1/nodes", "/partials/", "/partials/header.html", "/partials/footer.html", "/partials/admin/dashboard.html", "/partials/admin/nodes.html", "/partials/admin/groups.html"} {
+	for _, path := range []string{"/README.md", "/handler.go", "/assets/", "/assets/../handler.go", "/src/", "/tests/format.test.mjs", "/.env", "/admin", "/admin.html", "/admin/../.env", "/api/public/v1/nodes", "/partials/", "/partials/header.html", "/partials/footer.html", "/partials/admin/dashboard.html", "/partials/admin/nodes.html", "/partials/admin/groups.html", "/src/admin-audit.mjs", "/src/admin-configuration.mjs", "/src/admin-configuration-data.mjs"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusNotFound {
@@ -173,7 +173,7 @@ func TestComposedPageDOM(t *testing.T) {
 	}{
 		{"/", []string{"main", "search-toggle", "node-search-dialog", "node-search", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
 		{"/node/1", []string{"main", "node-empty", "node-detail", "node-history", "connection-notice"}},
-		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "group-form", "probes-form", "server-registry", "create-form", "settings-form", "secret-token", "admin-node-row"}},
+		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "probes-form", "frp-live", "create-form", "settings-form", "secret-token", "admin-node-row"}},
 	}
 	idAttribute := regexp.MustCompile(`\s+id="([^"]+)"`)
 	h := Handler()
@@ -230,7 +230,7 @@ func TestComposedAdminInitialState(t *testing.T) {
 			t.Errorf("%s is exposed before authentication resolves", id)
 		}
 	}
-	for _, panel := range []string{"dashboard", "nodes", "groups", "probes", "frp", "access"} {
+	for _, panel := range []string{"dashboard", "nodes", "probes", "frp"} {
 		opening := htmlElement(t, body, "section", "data-admin-panel", panel)
 		if hidden.MatchString(opening) != (panel != "dashboard") {
 			t.Errorf("unexpected initial visibility of admin panel %s", panel)

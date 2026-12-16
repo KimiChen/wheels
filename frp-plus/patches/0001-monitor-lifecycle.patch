@@ -1,61 +1,49 @@
-diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
---- a/pkg/config/v1/client.go
-+++ b/pkg/config/v1/client.go
-@@ -19,6 +19,8 @@
- 
- 	"github.com/samber/lo"
- 
-+	"github.com/fatedier/frp/extension/frpmonitor/shared"
+diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
+new file mode 100644
+--- /dev/null
++++ b/client/monitor_snapshot_test.go
+@@ -0,0 +1,41 @@
++package client
 +
- 	"github.com/fatedier/frp/pkg/util/util"
- )
- 
-@@ -30,6 +32,7 @@
- }
- 
- type ClientCommonConfig struct {
-+	Telemetry shared.AgentConfig `json:"telemetry,omitempty"`
- 	APIMetadata
- 
- 	Auth AuthClientConfig `json:"auth,omitempty"`
-@@ -83,6 +86,9 @@
- }
- 
- func (c *ClientCommonConfig) Complete() error {
-+	if err := c.Telemetry.Complete(); err != nil {
-+		return err
-+	}
- 	c.ServerAddr = util.EmptyOr(c.ServerAddr, "0.0.0.0")
- 	c.ServerPort = util.EmptyOr(c.ServerPort, 7000)
- 	c.LoginFailExit = util.EmptyOr(c.LoginFailExit, lo.ToPtr(true))
-diff --git a/pkg/config/v1/server.go b/pkg/config/v1/server.go
---- a/pkg/config/v1/server.go
-+++ b/pkg/config/v1/server.go
-@@ -17,11 +17,14 @@
- import (
- 	"github.com/samber/lo"
- 
++import (
 +	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	"github.com/fatedier/frp/pkg/config/source"
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"testing"
++)
 +
- 	"github.com/fatedier/frp/pkg/config/types"
- 	"github.com/fatedier/frp/pkg/util/util"
- )
- 
- type ServerConfig struct {
-+	Monitor shared.MonitorConfig `json:"monitor,omitempty"`
- 	APIMetadata
- 
- 	Auth AuthServerConfig `json:"auth,omitempty"`
-@@ -99,6 +102,9 @@
- }
- 
- func (c *ServerConfig) Complete() error {
-+	if err := c.Monitor.Complete(); err != nil {
-+		return err
++func TestMonitorSnapshotIncludesDisabledAndReloadedProxies(t *testing.T) {
++	disabled := false
++	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "disabled", Type: "tcp", Enabled: &disabled, ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 8000}}}
++	src := source.NewConfigSource()
++	if err := src.ReplaceAll([]v1.ProxyConfigurer{p}, nil); err != nil {
++		t.Fatal(err)
 +	}
- 	if err := c.Auth.Complete(); err != nil {
- 		return err
- 	}
++	common := &v1.ClientCommonConfig{ClientID: "stable-test-client", User: "test-user"}
++	svc, err := NewService(ServiceOptions{Common: common, ConfigSourceAggregator: source.NewAggregator(src)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	svc.common.Telemetry.ServerID = "test-server"
++	snap := svc.monitorSnapshot()
++	if snap.ControlState != "connecting" || len(snap.Proxies) != 1 || snap.Proxies[0].LocalTarget != nil || snap.Proxies[0].Enabled || snap.Proxies[0].Status != "disabled" {
++		t.Fatalf("unexpected snapshot: %+v", snap)
++	}
++	if err := (&shared.Extensions{FRP: &snap}).Validate(); err != nil {
++		t.Fatal(err)
++	}
++	p.Enabled = nil
++	if err := svc.UpdateConfigSource(common, []v1.ProxyConfigurer{p}, nil); err != nil {
++		t.Fatal(err)
++	}
++	next := svc.monitorSnapshot()
++	if !next.Proxies[0].Enabled || next.Proxies[0].Status != "unknown" {
++		t.Fatal("reload did not refresh effective snapshot")
++	}
++	if next.Association.User != "test-user" || *next.Association.RawClientID != "stable-test-client" {
++		t.Fatal("association changed")
++	}
++}
 diff --git a/client/service.go b/client/service.go
 --- a/client/service.go
 +++ b/client/service.go
@@ -63,7 +51,7 @@ diff --git a/client/service.go b/client/service.go
  	"net"
  	"net/http"
  	"os"
-+	"strconv"
++	"reflect"
  	"sync"
  	"sync/atomic"
  	"time"
@@ -137,13 +125,13 @@ diff --git a/client/service.go b/client/service.go
  	svr.reloadMu.Lock()
  	defer svr.reloadMu.Unlock()
  
-+	if common != nil && svr.common != nil && common.Telemetry != svr.common.Telemetry {
++	if common != nil && svr.common != nil && !reflect.DeepEqual(common.Telemetry, svr.common.Telemetry) {
 +		return errors.New("telemetry configuration changes require a process restart")
 +	}
  	cfgSource := svr.configSource
  	if cfgSource == nil {
  		return fmt.Errorf("config source is not available")
-@@ -525,3 +567,88 @@
+@@ -525,3 +567,80 @@
  	}
  	return nil
  }
@@ -204,14 +192,6 @@ diff --git a/client/service.go b/client/service.go
 +			enabled = enabled && selected
 +		}
 +		p := shared.Proxy{Name: base.Name, Type: base.Type, Enabled: enabled, Status: "unknown"}
-+		if base.Plugin.ClientPluginOptions == nil && base.LocalPort > 0 {
-+			ip := base.LocalIP
-+			if ip == "" {
-+				ip = "127.0.0.1"
-+			}
-+			target := net.JoinHostPort(ip, strconv.Itoa(base.LocalPort))
-+			p.LocalTarget = &target
-+		}
 +		if !enabled {
 +			p.Status = "disabled"
 +		} else if connected {
@@ -232,159 +212,94 @@ diff --git a/client/service.go b/client/service.go
 +	}
 +	return out
 +}
-diff --git a/server/service.go b/server/service.go
---- a/server/service.go
-+++ b/server/service.go
-@@ -33,6 +33,7 @@
- 	quic "github.com/quic-go/quic-go"
- 	"github.com/samber/lo"
- 
-+	frpmonitor "github.com/fatedier/frp/extension/frpmonitor/monitor"
- 	"github.com/fatedier/frp/pkg/auth"
- 	v1 "github.com/fatedier/frp/pkg/config/v1"
- 	"github.com/fatedier/frp/pkg/config/v1/validation"
-@@ -153,10 +154,13 @@
- 		}
- 		webServer = ws
- 
--		modelmetrics.EnableMem()
- 		if cfg.EnablePrometheus {
- 			modelmetrics.EnablePrometheus()
- 		}
-+	}
+diff --git a/client/telemetry_reload_test.go b/client/telemetry_reload_test.go
+new file mode 100644
+--- /dev/null
++++ b/client/telemetry_reload_test.go
+@@ -0,0 +1,83 @@
++package client
 +
-+	if cfg.WebServer.Port > 0 || cfg.Monitor.Enabled {
-+		modelmetrics.EnableMem()
- 	}
- 
- 	authRuntime, err := auth.BuildServerAuth(&cfg.Auth)
-@@ -367,6 +371,31 @@
- 	ctx, cancel := context.WithCancel(ctx)
- 	svr.ctx = ctx
- 	svr.cancel = cancel
-+	if svr.cfg.Monitor.Enabled {
-+		done := make(chan struct{})
-+		go func() {
-+			defer close(done)
-+			defer func() {
-+				if recover() != nil {
-+					log.Warnf("frp-plus listener stopped after an internal failure")
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/fatedier/frp/pkg/config"
++	"github.com/fatedier/frp/pkg/config/source"
++	"github.com/fatedier/frp/pkg/policy/security"
++)
++
++func TestReloadFromFileComparesTelemetryValues(t *testing.T) {
++	tests := []struct {
++		name   string
++		change func(map[string]any, map[string]any)
++	}{
++		{name: "identical nested telemetry"},
++		{name: "remove explicit address options", change: func(telemetry, _ map[string]any) { delete(telemetry, "publicIP") }},
++		{name: "disable telemetry", change: func(telemetry, _ map[string]any) { telemetry["enabled"] = false }},
++		{name: "change endpoint", change: func(telemetry, _ map[string]any) { telemetry["endpoint"] = "ws://127.0.0.1:2/agent/v1/ws" }},
++		{name: "change credential file", change: func(telemetry, _ map[string]any) { telemetry["tokenFile"] = filepath.Join(t.TempDir(), "other.token") }},
++		{name: "change server association", change: func(telemetry, _ map[string]any) { telemetry["serverID"] = "other-server" }},
++		{name: "change interval", change: func(telemetry, _ map[string]any) { telemetry["intervalSeconds"] = 2 }},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			root := t.TempDir()
++			path := filepath.Join(root, "frpc.json")
++			discovery := map[string]any{"enabled": false}
++			telemetry := map[string]any{"enabled": true, "endpoint": "ws://127.0.0.1:1/agent/v1/ws", "tokenFile": filepath.Join(root, "agent.token"), "serverID": "test-server", "intervalSeconds": 1, "allowInsecureLoopback": true, "publicIP": discovery}
++			object := map[string]any{"name": "before", "type": "tcp", "localIP": "127.0.0.1", "localPort": 8080}
++			document := map[string]any{"telemetry": telemetry, "proxies": []any{object}}
++			write := func() {
++				t.Helper()
++				data, err := json.Marshal(document)
++				if err != nil || os.WriteFile(path, data, 0600) != nil {
++					t.Fatal("cannot write reload fixture")
 +				}
-+			}()
-+			monitor, err := frpmonitor.Start(ctx, svr.cfg.Monitor)
++			}
++			write()
++			initial, err := config.LoadClientConfigResult(path, true)
 +			if err != nil {
-+				log.Warnf("frp-plus listener initialization failed: %v", err)
++				t.Fatal(err)
++			}
++			cfgSource := source.NewConfigSource()
++			if err := cfgSource.ReplaceAll(initial.Proxies, initial.Visitors); err != nil {
++				t.Fatal(err)
++			}
++			svr := &Service{common: initial.Common, reloadCommon: initial.Common, configFilePath: path, unsafeFeatures: security.NewUnsafeFeatures(nil), aggregator: source.NewAggregator(cfgSource), configSource: cfgSource}
++			object["name"] = "after"
++			if tc.change != nil {
++				tc.change(telemetry, discovery)
++			}
++			write()
++			err = (&serviceConfigManager{svr: svr}).ReloadFromFile(true)
++			if tc.change != nil {
++				if err == nil || !strings.Contains(err.Error(), "telemetry configuration changes require a process restart") {
++					t.Fatalf("startup-only telemetry change was not rejected: %v", err)
++				}
++				if svr.reloadCommon != initial.Common {
++					t.Fatal("rejected startup change mutated reload context")
++				}
++				proxies, _, err := cfgSource.Load()
++				if err != nil || len(proxies) != 1 || proxies[0].GetBaseConfig().Name != "before" {
++					t.Fatal("rejected startup change mutated file source")
++				}
 +				return
 +			}
-+			<-ctx.Done()
-+			monitor.Close()
-+		}()
-+		defer func() {
-+			cancel()
-+			select {
-+			case <-done:
-+			case <-time.After(2 * time.Second):
++			if err != nil {
++				t.Fatalf("equal address options failed reload: %v", err)
 +			}
-+		}()
++			if svr.common != initial.Common || svr.reloadCommon == initial.Common || svr.reloadCommon.Telemetry.PublicIP == initial.Common.Telemetry.PublicIP {
++				t.Fatal("reload did not preserve startup context and independently decoded values")
++			}
++			if len(svr.proxyCfgs) != 1 || svr.proxyCfgs[0].GetBaseConfig().Name != "after" {
++				t.Fatal("native reload did not update the native proxy collection")
++			}
++		})
 +	}
- 
- 	// run dashboard web server.
- 	if svr.webServer != nil {
-diff --git a/pkg/metrics/aggregate/server.go b/pkg/metrics/aggregate/server.go
---- a/pkg/metrics/aggregate/server.go
-+++ b/pkg/metrics/aggregate/server.go
-@@ -18,11 +18,14 @@
- 	"github.com/fatedier/frp/pkg/metrics/mem"
- 	"github.com/fatedier/frp/pkg/metrics/prometheus"
- 	"github.com/fatedier/frp/server/metrics"
-+	"sync"
- )
- 
- // EnableMem start to mark metrics to memory monitor system.
-+var memOnce sync.Once
-+
- func EnableMem() {
--	sm.Add(mem.ServerMetrics)
-+	memOnce.Do(func() { sm.Add(mem.ServerMetrics) })
- }
- 
- // EnablePrometheus start to mark metrics to prometheus.
-@@ -37,56 +40,75 @@
- }
- 
- type serverMetrics struct {
-+	mu sync.RWMutex
- 	ms []metrics.ServerMetrics
- }
- 
- func (m *serverMetrics) Add(sm metrics.ServerMetrics) {
-+	m.mu.Lock()
-+	defer m.mu.Unlock()
- 	m.ms = append(m.ms, sm)
- }
- 
- func (m *serverMetrics) NewClient() {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.NewClient()
- 	}
- }
- 
- func (m *serverMetrics) CloseClient() {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.CloseClient()
- 	}
- }
- 
- func (m *serverMetrics) NewProxy(name string, proxyType string, user string, clientID string) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.NewProxy(name, proxyType, user, clientID)
- 	}
- }
- 
- func (m *serverMetrics) CloseProxy(name string, proxyType string) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.CloseProxy(name, proxyType)
- 	}
- }
- 
- func (m *serverMetrics) OpenConnection(name string, proxyType string) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.OpenConnection(name, proxyType)
- 	}
- }
- 
- func (m *serverMetrics) CloseConnection(name string, proxyType string) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.CloseConnection(name, proxyType)
- 	}
- }
- 
- func (m *serverMetrics) AddTrafficIn(name string, proxyType string, trafficBytes int64) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.AddTrafficIn(name, proxyType, trafficBytes)
- 	}
- }
- 
- func (m *serverMetrics) AddTrafficOut(name string, proxyType string, trafficBytes int64) {
-+	m.mu.RLock()
-+	defer m.mu.RUnlock()
- 	for _, v := range m.ms {
- 		v.AddTrafficOut(name, proxyType, trafficBytes)
- 	}
++}
 diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
 --- a/cmd/frpc/sub/root.go
 +++ b/cmd/frpc/sub/root.go
@@ -473,52 +388,6 @@ diff --git a/cmd/frps/root.go b/cmd/frps/root.go
  		if showVersion {
  			fmt.Println(version.Full())
  			return nil
-diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
-new file mode 100644
---- /dev/null
-+++ b/client/monitor_snapshot_test.go
-@@ -0,0 +1,41 @@
-+package client
-+
-+import (
-+	"github.com/fatedier/frp/extension/frpmonitor/shared"
-+	"github.com/fatedier/frp/pkg/config/source"
-+	v1 "github.com/fatedier/frp/pkg/config/v1"
-+	"testing"
-+)
-+
-+func TestMonitorSnapshotIncludesDisabledAndReloadedProxies(t *testing.T) {
-+	disabled := false
-+	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "disabled", Type: "tcp", Enabled: &disabled, ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 8000}}}
-+	src := source.NewConfigSource()
-+	if err := src.ReplaceAll([]v1.ProxyConfigurer{p}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	common := &v1.ClientCommonConfig{ClientID: "stable-test-client", User: "test-user"}
-+	svc, err := NewService(ServiceOptions{Common: common, ConfigSourceAggregator: source.NewAggregator(src)})
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	svc.common.Telemetry.ServerID = "test-server"
-+	snap := svc.monitorSnapshot()
-+	if snap.ControlState != "connecting" || len(snap.Proxies) != 1 || snap.Proxies[0].Enabled || snap.Proxies[0].Status != "disabled" {
-+		t.Fatalf("unexpected snapshot: %+v", snap)
-+	}
-+	if err := (&shared.Extensions{FRP: &snap}).Validate(); err != nil {
-+		t.Fatal(err)
-+	}
-+	p.Enabled = nil
-+	if err := svc.UpdateConfigSource(common, []v1.ProxyConfigurer{p}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	next := svc.monitorSnapshot()
-+	if !next.Proxies[0].Enabled || next.Proxies[0].Status != "unknown" {
-+		t.Fatal("reload did not refresh effective snapshot")
-+	}
-+	if next.Association.User != "test-user" || *next.Association.RawClientID != "stable-test-client" {
-+		t.Fatal("association changed")
-+	}
-+}
 diff --git a/pkg/config/source/monitor.go b/pkg/config/source/monitor.go
 new file mode 100644
 --- /dev/null
@@ -632,35 +501,104 @@ new file mode 100644
 +		t.Fatal("monitoring changed native load")
 +	}
 +}
-diff --git a/pkg/metrics/aggregate/monitor_test.go b/pkg/metrics/aggregate/monitor_test.go
-new file mode 100644
---- /dev/null
-+++ b/pkg/metrics/aggregate/monitor_test.go
-@@ -0,0 +1,27 @@
-+package aggregate
+diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
+--- a/pkg/config/v1/client.go
++++ b/pkg/config/v1/client.go
+@@ -19,6 +19,8 @@
+ 
+ 	"github.com/samber/lo"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
 +
-+import (
-+	"github.com/fatedier/frp/pkg/metrics/mem"
-+	"sync"
-+	"testing"
-+)
+ 	"github.com/fatedier/frp/pkg/util/util"
+ )
+ 
+@@ -30,6 +32,7 @@
+ }
+ 
+ type ClientCommonConfig struct {
++	Telemetry shared.AgentConfig `json:"telemetry,omitempty"`
+ 	APIMetadata
+ 
+ 	Auth AuthClientConfig `json:"auth,omitempty"`
+@@ -83,6 +86,9 @@
+ }
+ 
+ func (c *ClientCommonConfig) Complete() error {
++	if err := c.Telemetry.Complete(); err != nil {
++		return err
++	}
+ 	c.ServerAddr = util.EmptyOr(c.ServerAddr, "0.0.0.0")
+ 	c.ServerPort = util.EmptyOr(c.ServerPort, 7000)
+ 	c.LoginFailExit = util.EmptyOr(c.LoginFailExit, lo.ToPtr(true))
+diff --git a/pkg/config/v1/server.go b/pkg/config/v1/server.go
+--- a/pkg/config/v1/server.go
++++ b/pkg/config/v1/server.go
+@@ -17,11 +17,14 @@
+ import (
+ 	"github.com/samber/lo"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
 +
-+func TestMonitorMemoryCollectorRegistersOnce(t *testing.T) {
-+	var wg sync.WaitGroup
-+	for i := 0; i < 20; i++ {
-+		wg.Add(1)
-+		go func() { defer wg.Done(); EnableMem(); sm.NewClient(); sm.CloseClient() }()
+ 	"github.com/fatedier/frp/pkg/config/types"
+ 	"github.com/fatedier/frp/pkg/util/util"
+ )
+ 
+ type ServerConfig struct {
++	Monitor shared.MonitorConfig `json:"monitor,omitempty"`
+ 	APIMetadata
+ 
+ 	Auth AuthServerConfig `json:"auth,omitempty"`
+@@ -99,6 +102,9 @@
+ }
+ 
+ func (c *ServerConfig) Complete() error {
++	if err := c.Monitor.Complete(); err != nil {
++		return err
 +	}
-+	wg.Wait()
-+	sm.mu.RLock()
-+	defer sm.mu.RUnlock()
-+	count := 0
-+	for _, m := range sm.ms {
-+		if m == mem.ServerMetrics {
-+			count++
-+		}
+ 	if err := c.Auth.Complete(); err != nil {
+ 		return err
+ 	}
+diff --git a/server/service.go b/server/service.go
+--- a/server/service.go
++++ b/server/service.go
+@@ -33,6 +33,7 @@
+ 	quic "github.com/quic-go/quic-go"
+ 	"github.com/samber/lo"
+ 
++	frpmonitor "github.com/fatedier/frp/extension/frpmonitor/monitor"
+ 	"github.com/fatedier/frp/pkg/auth"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ 	"github.com/fatedier/frp/pkg/config/v1/validation"
+@@ -367,6 +368,31 @@
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	svr.ctx = ctx
+ 	svr.cancel = cancel
++	if svr.cfg.Monitor.Enabled {
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			defer func() {
++				if recover() != nil {
++					log.Warnf("frp-plus listener stopped after an internal failure")
++				}
++			}()
++			monitor, err := frpmonitor.Start(ctx, svr.cfg.Monitor)
++			if err != nil {
++				log.Warnf("frp-plus listener initialization failed: %v", err)
++				return
++			}
++			<-ctx.Done()
++			monitor.Close()
++		}()
++		defer func() {
++			cancel()
++			select {
++			case <-done:
++			case <-time.After(2 * time.Second):
++			}
++		}()
 +	}
-+	if count != 1 {
-+		t.Fatalf("memory collector registered %d times", count)
-+	}
-+}
+ 
+ 	// run dashboard web server.
+ 	if svr.webServer != nil {

@@ -25,6 +25,7 @@ type fakeMonitor struct {
 	mu       sync.Mutex
 	snapshot string
 	paused   bool
+	frozen   bool
 	history  http.HandlerFunc
 	requests []string
 }
@@ -41,9 +42,12 @@ func newFakeMonitor(t *testing.T, snapshot string) *fakeMonitor {
 		defer ticker.Stop()
 		for {
 			m.mu.Lock()
-			current, paused := m.snapshot, m.paused
+			current, paused, frozen := m.snapshot, m.paused, m.frozen
 			m.mu.Unlock()
 			if !paused {
+				if !frozen {
+					current = strings.Replace(current, "2026-01-02T03:04:05.123456789Z", time.Now().UTC().Format(time.RFC3339Nano), 1)
+				}
 				if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", current); err != nil {
 					return
 				}
@@ -290,10 +294,9 @@ func TestTransform(t *testing.T) {
 	if live[0].ID != "3000000042" || live[0].Name != "edge <a>" || live[0].Freshness != "fresh" || len(live[0].Groups) != 1 || live[0].Groups[0] != (groupRef{"3", "香港"}) {
 		t.Fatalf("live node: %+v", live[0])
 	}
-	// Values beyond JavaScript's safe integers and fields unknown to this
-	// service must survive byte-for-byte in meaning.
-	if !strings.Contains(string(live[0].Metrics), `"18446744073709551615"`) || string(live[0].Future) != `{"kept":true}` {
-		t.Fatalf("passthrough lost: %s %s", live[0].Metrics, live[0].Future)
+	// Decimal counters keep all digits. Fields without a public contract stop here.
+	if !strings.Contains(string(live[0].Metrics), `"18446744073709551615"`) || live[0].Future != nil {
+		t.Fatalf("public projection: %s %s", live[0].Metrics, live[0].Future)
 	}
 	if stale[0].Freshness != "stale" || stale[0].Session != "online" || stale[0].Groups[0].Name != "香港"+staleSuffix || stale[1].Freshness != "waiting" {
 		t.Fatalf("stale nodes: %+v", stale)
@@ -337,7 +340,7 @@ func TestTransform(t *testing.T) {
 func manyNodes(n int) []string {
 	nodes := make([]string, n)
 	for i := range nodes {
-		nodes[i] = nodeJSON(fmt.Sprint(i + 1), "n", "online", "fresh")
+		nodes[i] = nodeJSON(fmt.Sprint(i+1), "n", "online", "fresh")
 	}
 	return nodes
 }
@@ -432,7 +435,9 @@ func TestInvalidSnapshotKeepsTheLastValidOne(t *testing.T) {
 	s := startService(t, RegionConfig{ID: 1, Name: "上海", Endpoint: monitor.server.URL})
 	waitFor(t, "first snapshot", func() bool { return len(merged(t, s).Nodes) == 1 })
 
-	monitor.set(func(m *fakeMonitor) { m.snapshot = snapshotJSON(nodeJSON("not-a-number", "device-a", "online", "fresh")) })
+	monitor.set(func(m *fakeMonitor) {
+		m.snapshot = snapshotJSON(nodeJSON("not-a-number", "device-a", "online", "fresh"))
+	})
 	waitFor(t, "invalid snapshot status", func() bool {
 		state := regionStates(t, s)[1]
 		return state.Error != nil && *state.Error == failInvalid && state.State == stateStale
@@ -503,11 +508,11 @@ func TestEventStreamKeepsSendingSnapshots(t *testing.T) {
 
 func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 	shanghai := newFakeMonitor(t, snapshotJSON())
-	hongkong := newFakeMonitor(t, snapshotJSON())
+	hongkong := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "visible", "online", "fresh")))
 	answer := func(nodeID string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			fmt.Fprintf(w, `{"node_id":%q,"generated_at":"2026-01-02T03:04:05Z","window":%q,"step_seconds":60,"storage":{"state":"ready"},"probes_state":"disabled","points":[{"at":"2026-01-02T03:00:00Z","samples":3}],"probes":[]}`, nodeID, r.URL.Query().Get("window"))
+			fmt.Fprintf(w, `{"node_id":%q,"generated_at":"2026-01-02T03:04:05Z","window":%q,"step_seconds":60,"storage":{"state":"ready"},"probes_state":"disabled","points":[{"at":"2026-01-02T03:00:00Z","samples":3,"fields":{"private":{"value":"secret"},"tcp":{"value":"2","samples":3}}}],"probes":[],"private_note":"secret"}`, nodeID, r.URL.Query().Get("window"))
 		}
 	}
 	hongkong.set(func(m *fakeMonitor) { m.history = answer("7") })
@@ -515,6 +520,10 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 		RegionConfig{ID: 1, Name: "上海", Endpoint: shanghai.server.URL},
 		RegionConfig{ID: 3, Name: "香港", Endpoint: hongkong.server.URL})
 
+	waitFor(t, "public region ID", func() bool { return merged(t, s).node("3000000007") != nil })
+	if status, _, _ := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000008/history"); status != http.StatusNotFound {
+		t.Fatalf("hidden node history %d", status)
+	}
 	status, header, body := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000007/history?window=6h")
 	var document struct {
 		NodeID string            `json:"node_id"`
@@ -525,7 +534,7 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 		t.Fatalf("history: %d %s", status, body)
 	}
 	// The browser compares node_id with the ID it requested.
-	if document.NodeID != "3000000007" || document.Window != "6h" || len(document.Points) != 1 {
+	if strings.Contains(string(body), "secret") || !strings.Contains(string(body), `"value":"2"`) || document.NodeID != "3000000007" || document.Window != "6h" || len(document.Points) != 1 {
 		t.Fatalf("history document: %+v", document)
 	}
 	hongkong.set(func(m *fakeMonitor) {
@@ -569,7 +578,9 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 		t.Fatalf("mismatched node_id: status %d", status)
 	}
 	hongkong.set(func(m *fakeMonitor) {
-		m.history = func(w http.ResponseWriter, r *http.Request) { http.Error(w, "try later", http.StatusServiceUnavailable) }
+		m.history = func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "try later", http.StatusServiceUnavailable)
+		}
 	})
 	if status, _, _ := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000007/history?window=1h"); status != http.StatusServiceUnavailable {
 		t.Fatalf("busy monitor: status %d", status)
@@ -623,4 +634,50 @@ func TestStartRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := Start(context.Background(), missing, nil); err == nil {
 		t.Fatal("unreadable caFile was accepted")
 	}
+}
+
+func TestPublicProjectionHidesPrivateFields(t *testing.T) {
+	first := `{"id":"7","name":"public","session":"online","freshness":"fresh",
+        "public_note":"visible","private_note":"secret","token":"secret",
+        "hardware":{"hostname":"secret","ip":"secret"},
+        "metrics":{"boot_id":"secret","net_rx_total":{"value":"9007199254740993","quality":"ok","private":"secret"}},
+        "frp":{"control_state":"connected","proxies":[{"name":"secret"}]},
+        "traffic_plan":{"mode":"sum","private":"secret"},"billing":{"currency":"USD","private":"secret"}}`
+	second := `{"id":"8","name":"secret","session":"online","freshness":"fresh","is_public":false}`
+	view, err := transform(2, "地域", []byte(snapshotJSON(second, first)))
+	if err != nil || view.count != 1 {
+		t.Fatalf("count=%d err=%v", view.count, err)
+	}
+	for _, b := range [][]byte{view.live, view.stale} {
+		data := string(b)
+		if !json.Valid(b) || strings.Contains(data, "secret") || !strings.Contains(data, "visible") ||
+			!strings.Contains(data, "9007199254740993") || !strings.Contains(data, "USD") || !strings.Contains(data, `"mode":"sum"`) {
+			t.Fatalf("unexpected public snapshot %s", data)
+		}
+	}
+}
+
+func TestFrozenSourceDoesNotRenewFreshnessOrRepublishAnOlderNode(t *testing.T) {
+	monitor := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "current", "online", "fresh")))
+	s := startService(t, RegionConfig{ID: 1, Name: "地域", Endpoint: monitor.server.URL})
+	waitFor(t, "active region", func() bool { return regionStates(t, s)[1].State == stateLive })
+	generated := time.Now().UTC().Add(time.Millisecond)
+	frozen := strings.Replace(snapshotJSON(nodeJSON("7", "frozen", "online", "fresh")), "2026-01-02T03:04:05.123456789Z", generated.Format(time.RFC3339Nano), 1)
+	monitor.set(func(m *fakeMonitor) { m.frozen = true; m.snapshot = frozen })
+	waitFor(t, "frozen snapshot", func() bool {
+		row := merged(t, s).node("1000000007")
+		return row != nil && row.Name == "frozen"
+	})
+	waitFor(t, "repeated frame is stale", func() bool { return regionStates(t, s)[1].State == stateStale })
+	status := regionStates(t, s)[1]
+	if status.SourceGeneratedAt == nil || !status.SourceGeneratedAt.Equal(generated) || status.LastSnapshotAt == nil {
+		t.Fatalf("regional clocks: %+v", status)
+	}
+	monitor.set(func(m *fakeMonitor) { m.snapshot = snapshotJSON(nodeJSON("8", "old", "online", "fresh")) })
+	time.Sleep(100 * time.Millisecond)
+	if merged(t, s).node("1000000008") != nil || regionStates(t, s)[1].State != stateStale {
+		t.Fatal("older snapshot replaced current data")
+	}
+	monitor.set(func(m *fakeMonitor) { m.frozen = false; m.snapshot = snapshotJSON() })
+	waitFor(t, "advancing source", func() bool { return regionStates(t, s)[1].State == stateLive && len(merged(t, s).Nodes) == 0 })
 }

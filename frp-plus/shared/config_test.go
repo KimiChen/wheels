@@ -1,34 +1,22 @@
 package shared
 
 import (
-	"path/filepath"
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
-func TestConfigurationManagementRequiresLocalExplicitRoot(t *testing.T) {
-	if err := (&AgentConfig{}).Complete(); err != nil {
-		t.Fatal("legacy disabled telemetry must remain valid", err)
-	}
-	root := filepath.Join(t.TempDir(), "managed")
-	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", TokenFile: "token", ConfigManagement: &ConfigManagementConfig{Enabled: true, Root: root}}
-	if err := a.Complete(); err != nil {
+func TestRetiredStoreRequiresExit(t *testing.T) {
+	var cfg AgentConfig
+	if err := json.Unmarshal([]byte(`{"configManagement":{"enabled":true,"root":"old"}}`), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	a.Enabled = false
-	if a.Complete() == nil || a.Validate() == nil {
-		t.Fatal("write management cannot silently start without telemetry")
+	if cfg.Complete() == nil || cfg.Validate() == nil {
+		t.Fatal("old managed configuration was silently accepted")
 	}
-	a.Enabled = true
-	for _, root := range []string{"", "relative", string(filepath.Separator), root + string(filepath.Separator) + "..", root + "\n"} {
-		a.ConfigManagement.Root = root
-		if a.Validate() == nil {
-			t.Fatalf("accepted invalid managed root %q", root)
-		}
-	}
-	a.ConfigManagement = &ConfigManagementConfig{Enabled: false}
-	if err := a.Validate(); err != nil {
-		t.Fatal("management remains opt-in", err)
+	cfg.LegacyStore.Enabled = false
+	if err := cfg.Complete(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -85,7 +73,7 @@ func TestGitHubCallbackValidation(t *testing.T) {
 		DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
 		GitHubClientID: "client", GitHubClientSecretFile: "secret",
 		GitHubCallbackURL: "https://monitor.example.invalid/api/admin/v1/auth/github/callback",
-		GitHubAdminUsers:  []string{"admin"},
+		GitHubAdminIDs:    []int64{42},
 	}
 	for _, callback := range []string{
 		m.GitHubCallbackURL,
@@ -128,5 +116,34 @@ func TestHistoryConfiguration(t *testing.T) {
 	c.HistoryDataPath = "invalid\x00path"
 	if c.Validate() == nil {
 		t.Fatal("accepted invalid history path")
+	}
+}
+
+func TestNumericAdminIDsNeverFallBackToLogins(t *testing.T) {
+	m := MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1, LegacyAdminUsers: []string{}}
+	if err := m.Validate(); err != nil {
+		t.Fatal("disabled OAuth from legacy generator", err)
+	}
+	m.LegacyAdminUsers = []string{"previous-login"}
+	if m.Validate() == nil {
+		t.Fatal("legacy account names cannot enable login")
+	}
+	m.GitHubClientID = "example"
+	m.GitHubClientSecretFile = "secret"
+	m.GitHubCallbackURL = "https://admin.example.invalid/api/admin/v1/auth/github/callback"
+	m.GitHubAdminIDs = []int64{42}
+	if m.Validate() == nil {
+		t.Fatal("mixed administrator formats were accepted")
+	}
+	m.LegacyAdminUsers = nil
+	for _, ids := range [][]int64{nil, {0}, {-1}, {42, 42}, make([]int64, 33)} {
+		m.GitHubAdminIDs = ids
+		if m.Validate() == nil {
+			t.Fatal("invalid ID list accepted")
+		}
+	}
+	m.GitHubAdminIDs = []int64{42, 9007199254740993}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

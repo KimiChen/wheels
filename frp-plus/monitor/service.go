@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"sort"
@@ -33,10 +32,9 @@ const heartbeat = 5 * time.Second
 const readTimeout = 15 * time.Second
 
 type credential struct {
-	AgentID     string             `json:"agent_id"`
-	Name        string             `json:"name"`
-	TokenSHA256 string             `json:"token_sha256"`
-	FRPBinding  *shared.FRPBinding `json:"frp_binding,omitempty"`
+	AgentID     string `json:"agent_id"`
+	Name        string `json:"name"`
+	TokenSHA256 string `json:"token_sha256"`
 }
 type node struct {
 	credential          credential
@@ -51,18 +49,12 @@ type node struct {
 	networkEnabled      bool
 	connection          connectionAddress
 	metrics             *shared.Metrics
-	frp                 *shared.FRP
-	frpDetail           *shared.FRPDetail
-	frpDetailAt         time.Time
-	frpDetailEnabled    bool
-	tunnelEnabled       bool
-	tunnel              *shared.TunnelSnapshot
-	tunnelAt            time.Time
+	frp                 *PublicFRP
 	probeEnabled        bool
-	configLink          *configLink
 }
 
 type Service struct {
+	clientEventsFailed atomic.Bool
 	// cfg is immutable after Start returns. Reads happen in Start itself or
 	// while holding s.mu; tests adjusting ReportIntervalSeconds also hold s.mu.
 	cfg      shared.MonitorConfig
@@ -93,7 +85,6 @@ type Service struct {
 	adminJSON            atomic.Pointer[adminEncodedSnapshot]
 	control              *control.Store
 	configs              atomic.Pointer[nodeConfigs]
-	groups               atomic.Pointer[groupBook]
 	store                *store.Store
 	storeFailed          bool
 	tasks                atomic.Pointer[probeBook]
@@ -102,8 +93,6 @@ type Service struct {
 	configMu             sync.Mutex
 	credentialError      atomic.Bool
 	admin                *adminState
-	configCoordinator    *configCoordinator
-	serverRestorePending bool // immutable startup latch; offline confirmation requires restart
 	serverProvider       shared.ServerProvider
 	serverSnapshot       atomic.Pointer[shared.ServerSnapshot]
 	tunnelProvider       shared.TunnelProvider
@@ -128,7 +117,7 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	}
 	// Pass the accounting timezone explicitly so the control store and the
 	// today-traffic DTO below can never disagree on day boundaries.
-	db, err := control.Open(control.Config{TunnelRetentionDays: cfg.RetentionDays, Audit: cfg.Audit, Path: cfg.DatabaseFile, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second, Location: time.Local})
+	db, err := control.Open(control.Config{TunnelRetentionDays: cfg.RetentionDays, Path: cfg.DatabaseFile, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second, Location: time.Local})
 	if err != nil {
 		return nil, errors.New("control database unavailable")
 	}
@@ -141,7 +130,6 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 
 	child, cancel := context.WithCancel(ctx)
 	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), streamsAdmin: make(chan struct{}, 64), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
-	s.serverRestorePending = serverRestoreGateAtStart(cfg.DatabaseFile)
 	s.serverProvider, s.tunnelProvider = server, tunnel
 	s.admin, err = newAdmin(cfg)
 	if err != nil {
@@ -189,12 +177,9 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	}
 	s.publishSnapshot(time.Now())
 	s.publishAdminSnapshot()
-	s.configCoordinator = newConfigCoordinator(s)
 	s.tunnelHistory = newTunnelObserver()
-	s.wg.Add(7)
+	s.wg.Add(5)
 	go s.tunnelObserveLoop()
-	go func() { defer s.wg.Done(); s.control.RunAuditMaintenance(s.ctx) }()
-	go s.configReconcileLoop()
 	go s.serverLoop()
 	go s.taskLoop()
 	go func() {
@@ -353,7 +338,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }}
 	// Old servers reject unknown hello capabilities. Advertising on this
 	// authenticated upgrade lets new agents keep their first frame compatible.
-	c, err := up.Upgrade(w, r, configCapabilitiesHeader())
+	c, err := up.Upgrade(w, r, http.Header{shared.CapabilitiesHeader: []string{shared.NetworkCapability}})
 	if err != nil {
 		return
 	}
@@ -381,8 +366,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		n := s.nodes[id]
 		if n != nil && n.conn == c {
 			n.conn = nil
-			n.configLink.stop()
-			n.configLink = nil
 		}
 		s.mu.Unlock()
 	}()
@@ -407,17 +390,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := n.conn
-	n.configLink.stop()
-	var link *configLink
-	var commands <-chan configOutgoing
-	if hasCapability(hello.Capabilities, shared.ConfigManageCapability) || hasCapability(hello.Capabilities, shared.ConfigRestoreCapability) {
-		link = newConfigLink()
-		link.configEnabled = hasCapability(hello.Capabilities, shared.ConfigManageCapability)
-		link.restoreEnabled = hasCapability(hello.Capabilities, shared.ConfigRestoreCapability)
-		commands = link.commands
-	}
-	n.configLink = link
-	defer link.stop()
 	n.conn = c
 	n.sessionID = hello.SessionID
 	n.sequence = 1
@@ -428,13 +400,9 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	n.network, n.networkAt = nil, time.Time{}
 	n.connection = observedConnection(r, s.cfg.TrustedProxyCIDRs, time.Now())
 	n.probeEnabled = hasCapability(hello.Capabilities, "ping.v1")
-	n.frpDetailEnabled = hasCapability(hello.Capabilities, shared.FRPDetailCapability)
-	n.frpDetail, n.frpDetailAt = nil, time.Time{}
-	n.tunnelEnabled = hasCapability(hello.Capabilities, shared.TunnelCapability)
-	n.tunnel, n.tunnelAt = nil, time.Time{}
 	n.frp = nil
 	if hello.Extensions != nil {
-		n.frp = hello.Extensions.FRP
+		n.frp = summarizeFRP(hello.Extensions.FRP)
 	}
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
@@ -501,18 +469,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-s.ctx.Done():
 				return
-			case command := <-commands:
-				ok := false
-				if command.config != nil {
-					ok = s.sendConfigCommand(id, c, link, *command.config, &sequence)
-				}
-				if command.restore != nil {
-					ok = s.sendRestoreCommand(id, c, link, *command.restore, &sequence)
-				}
-				if !ok {
-					c.Close()
-					return
-				}
 			case <-updates.C:
 				if !pushTasks() {
 					c.Close()
@@ -528,7 +484,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 	tokens, last := float64(8), time.Now()
 	rate, burst := float64(2), float64(8)
-	if hasCapability(hello.Capabilities, shared.NetworkCapability) || hasCapability(hello.Capabilities, shared.TunnelCapability) || hasCapability(hello.Capabilities, shared.FRPDetailCapability) || hasCapability(hello.Capabilities, shared.ConfigManageCapability) || hasCapability(hello.Capabilities, shared.ConfigRestoreCapability) {
+	if hasCapability(hello.Capabilities, shared.NetworkCapability) {
 		rate, burst, tokens = 6, 16, 16
 	}
 	if hasCapability(hello.Capabilities, "ping.v1") {
@@ -555,7 +511,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens--
 		frame, err = shared.DecodeFrame(data)
-		if err != nil || (frame.Network == nil && frame.Tunnel == nil && frame.Report == nil && frame.PingResult == nil && frame.FRPDetail == nil && frame.ConfigResult == nil && frame.RestoreResult == nil) {
+		if err != nil || (frame.Network == nil && frame.Report == nil && frame.PingResult == nil) {
 			closeProtocol(c)
 			return
 		}
@@ -566,36 +522,8 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if frame.RestoreResult != nil {
-			if !s.acceptRestoreResult(id, c, now, *frame.RestoreResult) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
-		if frame.ConfigResult != nil {
-			if !s.acceptConfigResult(id, c, now, *frame.ConfigResult) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
 		if frame.PingResult != nil {
 			if !hasCapability(hello.Capabilities, "ping.v1") || !s.acceptProbe(id, c, now, *frame.PingResult) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
-		if frame.Tunnel != nil {
-			if !s.acceptTunnel(id, c, now, *frame.Tunnel) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
-		if frame.FRPDetail != nil {
-			if !s.acceptFRPDetail(id, c, now, *frame.FRPDetail) {
 				closeProtocol(c)
 				return
 			}
@@ -629,7 +557,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		n.frp = nil
 		if report.Extensions != nil {
-			n.frp = report.Extensions.FRP
+			n.frp = summarizeFRP(report.Extensions.FRP)
 		}
 		s.mu.Unlock()
 	}
@@ -642,7 +570,7 @@ func supportedCapabilities(offered []string) []string {
 	accepted := make([]string, 0, len(offered))
 	for _, capability := range offered {
 		switch capability {
-		case "metrics.v1", "frp.v1", "ping.v1", shared.NetworkCapability, shared.TunnelCapability, shared.FRPDetailCapability, shared.ConfigManageCapability, shared.ConfigRestoreCapability:
+		case "metrics.v1", "frp.v1", "ping.v1", shared.NetworkCapability:
 			accepted = append(accepted, capability)
 		}
 	}
@@ -652,66 +580,11 @@ func closeProtocol(c *websocket.Conn) {
 	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid monitor frame"), time.Now().Add(time.Second))
 }
 
-// PublicHardware exposes only the hardware and software summary used by public
-// cards and node details. Do not embed Facts or BrowserFacts: they also contain
-// private host identifiers, addresses and the exact kernel version.
-type PublicHardware struct {
-	OS           shared.Field[string] `json:"os"`
-	Arch         shared.Field[string] `json:"arch"`
-	Virt         shared.Field[string] `json:"virt"`
-	CPUName      shared.Field[string] `json:"cpu_name"`
-	CPUCores     shared.Field[uint32] `json:"cpu_cores"`
-	AgentVersion shared.Field[string] `json:"agent_version"`
-}
+type PublicHardware = shared.PublicHardware
+type PublicMetrics = shared.PublicMetrics
+type PublicFRP = shared.PublicFRP
+type PublicNode = shared.PublicNode
 
-// PublicMetrics deliberately omits boot ID, network interface and FRP associations.
-type PublicMetrics struct {
-	CPU        shared.Field[float64]   `json:"cpu"`
-	Load       shared.Field[[]float64] `json:"load"`
-	MemTotal   shared.Field[string]    `json:"mem_total"`
-	MemUsed    shared.Field[string]    `json:"mem_used"`
-	SwapTotal  shared.Field[string]    `json:"swap_total"`
-	SwapUsed   shared.Field[string]    `json:"swap_used"`
-	DiskTotal  shared.Field[string]    `json:"disk_total"`
-	DiskUsed   shared.Field[string]    `json:"disk_used"`
-	NetRX      shared.Field[string]    `json:"net_rx"`
-	NetTX      shared.Field[string]    `json:"net_tx"`
-	NetRXTotal shared.Field[string]    `json:"net_rx_total"`
-	NetTXTotal shared.Field[string]    `json:"net_tx_total"`
-	Uptime     shared.Field[string]    `json:"uptime"`
-	TCP        shared.Field[string]    `json:"tcp"`
-	UDP        shared.Field[string]    `json:"udp"`
-	Procs      shared.Field[string]    `json:"procs"`
-}
-type PublicFRP struct {
-	Reconciliation string  `json:"reconciliation"`
-	ServerOnline   *bool   `json:"server_online"`
-	Registered     int     `json:"registered"`
-	ControlState   string  `json:"control_state"`
-	ProxyTotal     int     `json:"proxy_total"`
-	ProxyRunning   int     `json:"proxy_running"`
-	TodayRXBytes   *string `json:"today_rx_bytes"`
-	TodayTXBytes   *string `json:"today_tx_bytes"`
-	TrafficScope   string  `json:"traffic_scope"`
-}
-type PublicNode struct {
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	Groups          []NodeGroupRef  `json:"groups"`
-	Session         string          `json:"session"`
-	Freshness       string          `json:"freshness"`
-	LastSeen        *time.Time      `json:"last_seen"`
-	MetricsAt       *time.Time      `json:"metrics_at"`
-	IntervalSeconds int             `json:"interval_seconds"`
-	FRP             PublicFRP       `json:"frp"`
-	Hardware        *PublicHardware `json:"hardware"`
-	Metrics         *PublicMetrics  `json:"metrics"`
-	PublicNote      string          `json:"public_note"`
-	Billing         *nodeBilling    `json:"billing,omitempty"`
-	TrafficToday    *nodeToday      `json:"traffic_today"`
-	TrafficPlan     *nodePlan       `json:"traffic_plan,omitempty"`
-	AccountingState string          `json:"accounting_state"`
-}
 type PublicSnapshot struct {
 	Nodes       []PublicNode `json:"nodes"`
 	GeneratedAt time.Time    `json:"generated_at"`
@@ -720,7 +593,6 @@ type PublicSnapshot struct {
 func (s *Service) snapshot(now time.Time) PublicSnapshot { return s.snapshotFor(now, false) }
 func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 	configs := s.configs.Load()
-	groups := s.groups.Load()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC()}
@@ -733,10 +605,6 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 			continue
 		}
 		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds, FRP: PublicFRP{ControlState: "unknown"}}
-		p.Groups = []NodeGroupRef{}
-		if groups != nil && groups.ByNode[p.ID] != nil {
-			p.Groups = groups.ByNode[p.ID]
-		}
 		p.AccountingState = "ready"
 		if s.control != nil && !s.control.Healthy() {
 			p.AccountingState = "degraded"
@@ -772,7 +640,12 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 		}
 		if n.metrics != nil {
 			m, _ := n.metrics.Browser()
-			p.Metrics = &PublicMetrics{m.CPU, m.Load, m.MemTotal, m.MemUsed, m.SwapTotal, m.SwapUsed, m.DiskTotal, m.DiskUsed, m.NetRX, m.NetTX, m.NetRXTotal, m.NetTXTotal, m.Uptime, m.TCP, m.UDP, m.Procs}
+			p.Metrics = &PublicMetrics{
+				CPU: m.CPU, Load: m.Load, MemTotal: m.MemTotal, MemUsed: m.MemUsed,
+				SwapTotal: m.SwapTotal, SwapUsed: m.SwapUsed, DiskTotal: m.DiskTotal, DiskUsed: m.DiskUsed,
+				NetRX: m.NetRX, NetTX: m.NetTX, NetRXTotal: m.NetRXTotal, NetTXTotal: m.NetTXTotal,
+				Uptime: m.Uptime, TCP: m.TCP, UDP: m.UDP, Procs: m.Procs,
+			}
 			v := n.metricsAt.UTC()
 			p.MetricsAt = &v
 			p.Freshness = "fresh"
@@ -785,78 +658,9 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 			}
 		}
 		if n.frp != nil {
-			p.FRP.ControlState = n.frp.ControlState
-			p.FRP.ProxyTotal = len(n.frp.Proxies)
-			for _, proxy := range n.frp.Proxies {
-				if proxy.Enabled && proxy.Status == "running" {
-					p.FRP.ProxyRunning++
-				}
-			}
+			p.FRP = *n.frp
 		}
 		out.Nodes = append(out.Nodes, p)
-	}
-	// Public reconciliation needs only identity decisions and counts. Avoid
-	// constructing private per-proxy views on this high-frequency path.
-	inputs := make([]ReconcileNode, 0, len(out.Nodes))
-	for _, p := range out.Nodes {
-		n := s.nodes[p.ID]
-		var report *shared.FRP
-		if n.frp != nil {
-			copy := *n.frp
-			copy.Proxies = nil
-			report = &copy
-		}
-		inputs = append(inputs, ReconcileNode{ID: p.ID, Binding: n.credential.FRPBinding, Report: report, Fresh: n.conn != nil && p.Freshness == "fresh"})
-	}
-	server := s.currentServerSnapshot(now)
-	reconciled := Reconcile(server, inputs)
-	states := make(map[string]NodeReconciliation, len(reconciled.Nodes))
-	registered := map[string]int{}
-	for _, node := range reconciled.Nodes {
-		states[node.ID] = node
-	}
-	for _, proxy := range reconciled.Proxies {
-		if proxy.AgentID != nil && proxy.Online {
-			registered[*proxy.AgentID]++
-		}
-	}
-	for i := range out.Nodes {
-		n := &out.Nodes[i]
-		state := states[n.ID]
-		n.FRP.Reconciliation = state.State
-		n.FRP.ServerOnline = state.ServerOnline
-		n.FRP.Registered = registered[n.ID]
-		n.FRP.TrafficScope = reconciled.TrafficScope
-		if state.State == "matched" && reconciled.TrafficScope == "server_local_day" {
-			rx, tx := new(big.Int), new(big.Int)
-			valid := true
-			for _, proxy := range reconciled.Proxies {
-				if proxy.AgentID == nil || *proxy.AgentID != n.ID {
-					continue
-				}
-				if proxy.TodayRXBytes == nil || proxy.TodayTXBytes == nil {
-					valid = false
-					break
-				}
-				prx, ok := new(big.Int).SetString(*proxy.TodayRXBytes, 10)
-				if !ok || prx.Sign() < 0 {
-					valid = false
-					break
-				}
-				ptx, ok := new(big.Int).SetString(*proxy.TodayTXBytes, 10)
-				if !ok || ptx.Sign() < 0 {
-					valid = false
-					break
-				}
-				rx.Add(rx, prx)
-				tx.Add(tx, ptx)
-			}
-			if valid {
-				a, b := rx.String(), tx.String()
-				n.FRP.TodayRXBytes = &a
-				n.FRP.TodayTXBytes = &b
-			}
-		}
 	}
 	if !private {
 		visible := make([]PublicNode, 0, len(out.Nodes))
@@ -962,4 +766,19 @@ func serverTLS(certFile, keyFile string) (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, nil
+}
+
+// Discard legacy agent identities and targets after decoding. Agent health
+// never selects a server client, traffic counter or history series.
+func summarizeFRP(f *shared.FRP) *PublicFRP {
+	if f == nil {
+		return nil
+	}
+	summary := &PublicFRP{ControlState: f.ControlState, ProxyTotal: len(f.Proxies)}
+	for _, p := range f.Proxies {
+		if p.Enabled && p.Status == "running" {
+			summary.ProxyRunning++
+		}
+	}
+	return summary
 }

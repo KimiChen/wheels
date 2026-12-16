@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 const (
@@ -73,9 +75,11 @@ func splitID(global string) (region int, local string, ok bool) {
 // regionalSnapshot holds one monitor's nodes already encoded for publication,
 // so the periodic merge only concatenates bytes.
 type regionalSnapshot struct {
-	live  []byte // comma-separated node objects while the monitor answers
-	stale []byte // the same nodes relabelled once the monitor stopped answering
-	count int
+	generated time.Time           // regional clock, distinct from the local receipt time
+	visible   map[string]struct{} // immutable set of global IDs, used to gate history
+	live      []byte              // comma-separated node objects while the monitor answers
+	stale     []byte              // the same nodes relabelled once the monitor stopped answering
+	count     int
 }
 
 type groupRef struct {
@@ -83,55 +87,44 @@ type groupRef struct {
 	Name string `json:"name"`
 }
 
-func stringField(node map[string]json.RawMessage, key string) (string, bool) {
-	raw := node[key]
-	if len(raw) == 0 || raw[0] != '"' {
-		return "", false
-	}
-	var value string
-	if json.Unmarshal(raw, &value) != nil {
-		return "", false
-	}
-	return value, true
-}
-
-// transform validates a monitor's public snapshot and rewrites what must be
-// globally unique. The browser discards a whole snapshot when a single node is
-// malformed, so anything it would reject is refused here and the previous
-// regional snapshot stays in place. Fields this service does not interpret are
-// passed through untouched, which keeps newer monitors compatible.
+// transform decodes only the regional public schema. Region labels are
+// assigned here, ignoring legacy group names and any unrecognized fields.
+// Reject the entire snapshot on a malformed node to preserve the last good one.
 func transform(regionID int, name string, body []byte) (regionalSnapshot, error) {
 	var doc struct {
-		Nodes       *[]map[string]json.RawMessage `json:"nodes"`
-		GeneratedAt *string                       `json:"generated_at"`
+		Nodes       *[]json.RawMessage `json:"nodes"`
+		GeneratedAt *string            `json:"generated_at"`
 	}
 	if json.Unmarshal(body, &doc) != nil || doc.Nodes == nil || doc.GeneratedAt == nil {
 		return regionalSnapshot{}, errInvalidSnapshot
 	}
-	if _, err := time.Parse(time.RFC3339Nano, *doc.GeneratedAt); err != nil {
+	generated, err := time.Parse(time.RFC3339Nano, *doc.GeneratedAt)
+	if err != nil || generated.IsZero() {
 		return regionalSnapshot{}, errInvalidSnapshot
 	}
 	nodes := *doc.Nodes
 	if len(nodes) > maxRegionNodes {
 		return regionalSnapshot{}, errInvalidSnapshot
 	}
-	// The region replaces the monitor's own groups: in the merged view the
-	// group filter is the region filter.
 	group := strconv.Itoa(regionID)
-	liveGroups, _ := json.Marshal([]groupRef{{ID: group, Name: name}})
-	staleGroups, _ := json.Marshal([]groupRef{{ID: group, Name: name + staleSuffix}})
+	liveGroups := []groupRef{{ID: group, Name: name}}
+	staleGroups := []groupRef{{ID: group, Name: name + staleSuffix}}
 
 	seen := make(map[string]struct{}, len(nodes))
 	var live, stale bytes.Buffer
-	for i, node := range nodes {
-		if node == nil {
+	for _, raw := range nodes {
+		var regional struct {
+			shared.PublicNode
+			// Older controllers might explicitly flag a hidden node.
+			IsPublic *bool `json:"is_public"`
+		}
+		if json.Unmarshal(raw, &regional) != nil || regional.Name == "" {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
-		local, ok := stringField(node, "id")
-		if !ok {
-			return regionalSnapshot{}, errInvalidSnapshot
+		if regional.IsPublic != nil && !*regional.IsPublic {
+			continue
 		}
-		id, ok := globalID(regionID, local)
+		id, ok := globalID(regionID, regional.ID)
 		if !ok {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
@@ -139,40 +132,38 @@ func transform(regionID int, name string, body []byte) (regionalSnapshot, error)
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
 		seen[id] = struct{}{}
-		if _, ok := stringField(node, "name"); !ok {
+		if regional.Session != "online" && regional.Session != "offline" && regional.Session != "waiting" {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
-		session, ok := stringField(node, "session")
-		if !ok || (session != "online" && session != "offline" && session != "waiting") {
-			return regionalSnapshot{}, errInvalidSnapshot
-		}
-		freshness, ok := stringField(node, "freshness")
-		if !ok || (freshness != "fresh" && freshness != "stale" && freshness != "waiting") {
+		if regional.Freshness != "fresh" && regional.Freshness != "stale" && regional.Freshness != "waiting" {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
 
-		node["id"] = json.RawMessage(strconv.Quote(id))
-		node["groups"] = liveGroups
+		node := struct {
+			shared.PublicNode
+			Groups []groupRef `json:"groups"`
+		}{regional.PublicNode, liveGroups}
+		node.ID = id
 		current, err := json.Marshal(node)
 		if err != nil {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
 		// The last known session is kept: an unreachable monitor says nothing
 		// about its devices, so they must not be reported offline.
-		node["groups"] = staleGroups
-		if freshness == "fresh" {
-			node["freshness"] = json.RawMessage(`"stale"`)
+		node.Groups = staleGroups
+		if node.Freshness == "fresh" {
+			node.Freshness = "stale"
 		}
 		outdated, err := json.Marshal(node)
 		if err != nil {
 			return regionalSnapshot{}, errInvalidSnapshot
 		}
-		if i > 0 {
+		if live.Len() > 0 {
 			live.WriteByte(',')
 			stale.WriteByte(',')
 		}
 		live.Write(current)
 		stale.Write(outdated)
 	}
-	return regionalSnapshot{live: live.Bytes(), stale: stale.Bytes(), count: len(nodes)}, nil
+	return regionalSnapshot{live: live.Bytes(), stale: stale.Bytes(), count: len(seen), visible: seen, generated: generated.UTC()}, nil
 }

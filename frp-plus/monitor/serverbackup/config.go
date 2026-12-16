@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fatedier/frp/extension/frpmonitor/agent/configuration"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/config/v1/validation"
 	"github.com/pelletier/go-toml/v2"
@@ -133,7 +132,7 @@ func decodeRaw(path string, data []byte) (map[string]any, error) {
 	return raw, nil
 }
 func decodeConfig(ctx context.Context, p Policy, data []byte, env map[string]string) (map[string]any, *v1.ServerConfig, []TemplateRequirement, error) {
-	rendered, names, e := configuration.RenderBackupTemplate(ctx, data, env)
+	rendered, names, e := renderBackupTemplate(ctx, data, env)
 	if e != nil {
 		return nil, nil, nil, failure("template_invalid")
 	}

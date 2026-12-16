@@ -36,6 +36,11 @@ FAILURE_MARKERS = {
 }
 
 
+# On Linux the peer may send RST before frpc can decode the TLS alert.
+# Only this exact frps handshake error can supply alternative evidence.
+MISSING_CERTIFICATE = {"client_certificate": (b"tls: client didn't provide a certificate",)}
+
+
 class ObservedChild(Child):
     """Keep fixed failure evidence, never arbitrary error strings or secrets."""
     def __init__(self, label, argv, directory, failure_markers=None):
@@ -152,6 +157,10 @@ def config_texts(transport, wire, control_port, datagram_port, remote_port,
               f'allowPorts = [{ports}]\ntransport.tcpMux = {str(mux).lower()}\n'
               f'transport.tls.certFile = {json.dumps(str(cert))}\ntransport.tls.keyFile = {json.dumps(str(key))}\n'
               f'transport.tls.force = {str(transport != "wss").lower()}\n' + common + auth)
+    if negative == "client_certificate":
+        # The native acceptConnection failure is only logged at trace level.
+        # This isolated listener serves one client and retains no raw output.
+        server = server.replace('log.level = "info"', 'log.level = "trace"')
     if transport in ("kcp", "quic"):
         server += f'{transport}BindPort = {datagram_port}\n'
     if mutual_tls:
@@ -179,8 +188,12 @@ def require_rejection(client, server, remote_port, expected, timeout):
     wait_for("explicit native authentication rejection", lambda: client.process.poll() is not None,
              (server,), timeout)
     client.reader.join(timeout=1)
+    rejected = client.failures[expected].is_set()
+    if expected == "client_certificate" and not rejected:
+        rejected = server.failures[expected].wait(timeout=min(timeout, 1))
+        server.ensure_running()
     evidence = {"exit_code": client.process.returncode, "logged_in": client.logged_in.is_set(),
-                "expected_rejection": client.failures[expected].is_set(), "remote_open": port_open(remote_port)}
+                "expected_rejection": rejected, "remote_open": port_open(remote_port)}
     if evidence["logged_in"] or evidence["exit_code"] == 0 or not evidence["expected_rejection"] or evidence["remote_open"]:
         raise SmokeFailure("negative authentication case lacked its expected native rejection: " + json.dumps(evidence))
 
@@ -212,7 +225,8 @@ def run_case(agent, server, transport, wire, timeout, *, negative=None, mux=True
         verify(agent, client_config, "transport client configuration", timeout)
         control.close()
         datagram.close()
-        service = stack.enter_context(observed_child("transport server", server, server_config, root))
+        markers = MISSING_CERTIFICATE if negative == "client_certificate" else None
+        service = stack.enter_context(observed_child("transport server", server, server_config, root, markers))
         wait_for("transport server startup", lambda: port_open(control_port), (service,), timeout)
         if wss:
             _, bridge_text = config_texts("tcp", wire, control_port, datagram_port, wss_port,

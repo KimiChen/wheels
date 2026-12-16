@@ -1,4 +1,5 @@
 """Offline provenance rejection and loopback monitoring-session accounting."""
+from contextlib import closing
 import copy
 import io
 import json
@@ -127,7 +128,7 @@ class CompatibilityTests(unittest.TestCase):
                 initializer.initialize(database)
                 self.assertEqual(compat.database_version(database), 6)
                 # Nothing modifies the original fixture, even after an upgrade.
-                with compat.sqlite3.connect(database) as current:
+                with closing(compat.sqlite3.connect(database)) as current, current:
                     current.execute("PRAGMA user_version=9")
                 self.assertEqual(compat.database_version(database), 9)
                 self.assertIn("user_version=6", (source / "monitor/control/schema.sql").read_text())

@@ -22,7 +22,7 @@
 时间戳均使用 UTC 毫秒或 API 规定的 RFC3339 格式。
 
 管理员只通过 github.com OAuth 登录。`githubClientID`、`githubClientSecretFile`、
-`githubCallbackURL`、`githubAdminUsers` 必须成组配置；允许列表最多 32 个用户名。
+`githubCallbackURL`、`githubAdminIDs` 必须成组配置。允许列表最多 32 个互异的正整数，用户名只用于显示。
 密钥由外部 0600 文件提供，不写入业务表。未配置时不开放管理功能；部分配置或非法
 callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth/github/callback`，
 要求 HTTPS，字面量 loopback 的 HTTP 仅用于本机开发。具体 API 见
@@ -118,14 +118,13 @@ id 对应请求、会话和能力子集匹配。协商拒绝时返回 JSON-RPC e
 `extensions.frp` 可附在 hello/report 上。每次是完整 FRP 快照，包含：
 
 - `association {server_id,user,raw_client_id}`：三元关联键，原生默认 user 允许空串。
-  没有稳定 client ID 时 `raw_client_id:null`，不能临时 ID 冒充稳定绑定。
+  没有稳定 client ID 时 `raw_client_id:null`，不能将临时 ID 当成稳定标识。
 - `version` 为独立 FRP 版本；`control_state` 为 `unknown/connecting/connected/disconnected/error`。
 - `proxies` 为完整数组（允许 `[]`），每项含 `name/type/local_target/enabled/status`。
   `local_target:null` 表示不可用；状态为 `unknown/disabled/starting/running/error/closed`，
   由运行时适配器归一化原生状态。类型支持 tcp/udp/http/https/tcpmux/stcp/sudp/xtcp。
 
-关联用于对账，不能自行重新绑定凭据节点；monitor 根据自己的 Registry/Stats 添加
-注册状态、连接数和隧道流量，agent 不能在此伪报服务端数据。冲突由后续接入器显式报告。
+`association` 只用于兼容已有报告帧。主控只投影连接状态、代理总数及运行数，不使用该声明把主机节点与 frps 注册表关联。原生注册表与代理计数由服务端本地独立采集。
 
 `ping.tasks` 附 `version`（正 uint64）和完整 `tasks` 列表，每项 `id/target/interval`。
 `target` 是 `host:port`（IPv6 用方括号），port=1–65535，interval=5–3600 秒。
@@ -137,29 +136,15 @@ id 对应请求、会话和能力子集匹配。协商拒绝时返回 JSON-RPC e
 
 ## JSON、大小限制与浏览器边界
 
-### 私有 FRP 观察详情
+### 主控本地观测和公开数据
 
-`frp.detail.v1` 与原生 wire v1/v2 无关。新版 monitor 在已认证的 WebSocket 升级响应中
-发送 `X-Frp-Plus-Capabilities: frp.detail.v1`；仅看到该预告且有适配器的 Agent 才在
-旧结构 hello 的 capabilities 中声明它，收到接受后才发送 `frp.detail` 通知。
-没有响应头的旧服务端完全收不到新增能力或字段；新版服务端只授予客户端声明且自身
-支持的能力。首个 hello 和 `extensions.frp` 保持旧契约。
+`ServerSnapshot` 使用服务端实际登记的客户端与代理，`ClientKey` 对地域主控标识、用户、客户端标识及临时标志编码。临时运行标识和同名稳定标识互不合并。`TunnelSnapshot` 只在主控内部传递代理实例、计数和状态事件。这些类型不用于向 Agent 发送转发配置。
 
-详情复用连接 session/递增 sequence（与指标、探测共用序号），但有独立采样和接收时间。
-内容是允许字段组成的私有 DTO：Proxy、Visitor、配置来源与观察修订、最近来源读取时间、
-Dashboard 是否配置监听、传输摘要、入口、固定错误码及恢复时间。秘密、原始配置、
-插件选项、原始错误和文件路径不进入 DTO。锁忙、采集失败和超限分别退化为 busy、unavailable
-或 truncated，非 ready 不携带部分列表；最多 512 个 Proxy、512 个 Visitor、每对象
-32 个入口，详情序列化上限 192 KiB。采样最多一个异步任务、等待 50ms，不积压采样。
+`shared/public.go` 定义地域主控和 Overview 共用的公开节点、账单、套餐、历史和探测结果。主控在编码前应用可见性设置。总览重新解码允许的字段并改写地域及节点编号。未知字段、私有 FRP 观察、令牌、地址和内部探测目标均不会被转发。
 
-管理列表/SSE 只包含 `frp_detail_state` 与 `frp_detail_at`，不广播整份详情；
-`GET /api/admin/v1/nodes/{id}/frp-detail` 使用同源管理员会话鉴权，返回
-`{node_id,state,received_at,detail}` 并禁止缓存。未协商、等待、过期、不可用、超限均
-返回 `detail:null`。公开 API/SSE 保持原有汇总字段，不包含新增详情或管理员公布链接。
+### 公网地址
 
-### 私有地址观察
-
-独立能力 `network.addresses.v1` 采用相同预告/协商机制；通知 `network.addresses` 在
+独立能力 `network.addresses.v1` 由服务端通过已认证的升级响应预告，再通过 hello 协商；通知 `network.addresses` 在
 原有 Meta 后带 `snapshot {ipv4,ipv6,refresh_seconds}`。观察字段为
 `state,address,last_success_at,last_attempt_at,error,source`，全部必填，三个可空字段
 显式为 null。状态为 fresh、stale、unavailable、disabled、warming_up。fresh/stale

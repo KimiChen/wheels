@@ -2,12 +2,9 @@ package monitor
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -15,14 +12,13 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-// Each source holds at most the native frame limit. There is one low-priority
-// worker, not one goroutine per node/report. A busy disk cannot block telemetry.
+// The only source is the local frps. A single low-priority worker persists
+// lifecycle changes separately from the sampler and native socket handling.
 type tunnelObserver struct {
 	mu        sync.RWMutex
 	collector string
-	sources   map[string]*tunnelSourceState
+	source    *tunnelSourceState
 	live      map[string]tunnelLive
-	offset    int
 	status    string
 }
 type tunnelSourceState struct {
@@ -36,71 +32,18 @@ type tunnelSourceState struct {
 type tunnelLive struct {
 	object shared.TunnelObject
 	at     time.Time
-	source string
-}
-type tunnelInput struct {
-	key, node, token, revision, session string
-	at                                  time.Time
-	snapshot                            *shared.TunnelSnapshot
 }
 
 func newTunnelObserver() *tunnelObserver {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	id, err := shared.NewInstanceID()
+	if err != nil {
 		return &tunnelObserver{status: "degraded"}
 	}
-	b[6] = (b[6] & 15) | 64
-	b[8] = (b[8] & 63) | 128
-	id := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
-	return &tunnelObserver{collector: id, sources: map[string]*tunnelSourceState{}, live: map[string]tunnelLive{}, status: "ready"}
+	return &tunnelObserver{collector: id, live: map[string]tunnelLive{}, status: "ready"}
 }
-func (s *Service) tunnelInputs() []tunnelInput {
-	out := make([]tunnelInput, 0, 16)
-	s.mu.Lock()
-	for id, n := range s.nodes {
-		if n.tunnel != nil && n.tunnelEnabled && n.conn != nil {
-			binding, _ := json.Marshal(n.credential.FRPBinding)
-			out = append(out, tunnelInput{key: "client:" + id, node: id, session: n.sessionID, token: n.credential.TokenSHA256, revision: string(binding), at: n.tunnelAt, snapshot: n.tunnel})
-		}
-	}
-	s.mu.Unlock()
-	if v := s.serverTunnelSnapshot.Load(); v != nil {
-		at := time.UnixMilli(v.CollectedAtMS)
-		// An unavailable provider has no native observation timestamp. The
-		// collector records its own discovery time without inventing native time.
-		if v.State != "ready" && v.CollectedAtMS == 0 {
-			at = time.Now()
-		}
-		out = append(out, tunnelInput{key: "server", snapshot: v, at: at})
-	}
-	// Server association can change without a native lifecycle event. The trusted
-	// credential revision is included without retaining any token in history.
-	configs := s.configs.Load()
-	if configs != nil {
-		bindings := map[string]struct {
-			Revision int64
-			Binding  *shared.FRPBinding
-		}{}
-		for id, n := range *configs {
-			bindings[id] = struct {
-				Revision int64
-				Binding  *shared.FRPBinding
-			}{n.ConfigRevision, n.Binding}
-		}
-		revision, _ := json.Marshal(bindings)
-		for i := range out {
-			if out[i].key == "server" {
-				out[i].revision = string(revision)
-			} else if n := (*configs)[out[i].node]; n != nil {
-				out[i].revision = fmt.Sprint(n.ConfigRevision)
-			}
-		}
-	}
-	return out
-}
-func tunnelInputHash(in tunnelInput) string {
+func tunnelInputHash(snapshot *shared.TunnelSnapshot) string {
 	// Counters are deliberately excluded; persist only metadata/state/events.
-	v := *in.snapshot
+	v := *snapshot
 	v.CollectedAtMS = 0
 	v.Objects = append([]shared.TunnelObject(nil), v.Objects...)
 	for i := range v.Objects {
@@ -108,10 +51,7 @@ func tunnelInputHash(in tunnelInput) string {
 		v.Objects[i].Counters.RXBytes = nil
 		v.Objects[i].Counters.TXBytes = nil
 	}
-	data, _ := json.Marshal(struct {
-		Revision, Token, Session string
-		Snapshot                 shared.TunnelSnapshot
-	}{in.revision, in.token, in.session, v})
+	data, _ := json.Marshal(v)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -120,11 +60,21 @@ func (s *Service) tunnelObserveLoop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	gc := 0
+	var lastClientEvent uint64
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case now := <-ticker.C:
+			if v := s.serverSnapshot.Load(); v != nil && len(v.Events) > 0 && v.Events[len(v.Events)-1].Sequence > lastClientEvent {
+				ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+				next, err := s.control.SaveClientEvents(ctx, v.ServerID, s.tunnelHistory.collector, lastClientEvent, v.Events)
+				cancel()
+				if err == nil {
+					lastClientEvent = next
+				}
+				s.clientEventsFailed.Store(err != nil)
+			}
 			s.observeTunnels(now)
 			gc++
 			if gc >= 30 {
@@ -141,130 +91,111 @@ func (s *Service) observeTunnels(now time.Time) {
 	if h == nil || h.collector == "" {
 		return
 	}
-	inputs := s.tunnelInputs()
-	sort.Slice(inputs, func(i, j int) bool { return inputs[i].key < inputs[j].key })
-	current := map[string]bool{}
-	for _, in := range inputs {
-		current[in.key] = true
-	}
-	if len(inputs) > 16 {
-		start := h.offset % len(inputs)
-		batch := make([]tunnelInput, 0, 16)
-		for i := 0; i < 16; i++ {
-			batch = append(batch, inputs[(start+i)%len(inputs)])
-		}
-		h.offset = (start + 16) % len(inputs)
-		inputs = batch
-	}
-	for _, in := range inputs {
-		current[in.key] = true
-		if now.Sub(in.at) > s.tunnelTTL() || in.at.After(now.Add(10*time.Second)) {
-			continue
-		}
-		v := in.snapshot
-		if v.Validate() != nil {
-			continue
-		}
-		hash := tunnelInputHash(in)
-		h.mu.RLock()
-		prior := h.sources[in.key]
-		h.mu.RUnlock()
-		if v.ProcessEpoch == "" && prior != nil && prior.epoch != "" {
-			copy := *v
-			copy.ProcessEpoch = prior.epoch
-			copy.CollectedAtMS = in.at.UnixMilli()
-			v = &copy
-		}
-		if prior == nil || prior.hash != hash || !prior.complete || now.Sub(prior.seen) >= time.Minute {
-			offset := 0
-			if prior != nil && prior.hash == hash {
-				offset = prior.objectOffset
-			}
-			if prior != nil && prior.complete {
-				offset = 0
-			}
-			ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
-			batchResult, err := s.control.IngestTunnelSlice(ctx, control.TunnelBatch{NodeID: in.node, TokenSHA256: in.token, CollectorEpoch: tunnelCollector(h.collector, in.session), ReceivedAtMS: in.at.UnixMilli(), Snapshot: *v}, offset, 64)
-			cancel()
-			if err != nil {
-				h.mu.Lock()
-				if err == control.ErrTunnelCapacity {
-					h.status = "capacity_limited"
-				} else {
-					h.status = "degraded"
-				}
-				h.mu.Unlock()
-				continue
-			}
-			state := &tunnelSourceState{hash: hash, mappings: map[string]control.TunnelMapping{}, seen: now, epoch: v.ProcessEpoch, complete: batchResult.Complete, objectOffset: batchResult.NextObject}
-			if prior != nil && prior.hash == hash {
-				for id, m := range prior.mappings {
-					state.mappings[id] = m
-				}
-			}
-			for _, m := range batchResult.Mappings {
-				state.mappings[m.NativeInstanceID] = m
-			}
-			h.mu.Lock()
-			h.sources[in.key] = state
-			h.status = "ready"
-			h.mu.Unlock()
-			prior = state
-		}
-		h.mu.Lock()
-		// Ready inventory is a coherent set; unavailable/truncated inventory is not
-		// evidence of a close and cannot refresh a previously observed instance.
-		if v.State != "ready" {
-			for id, old := range h.live {
-				if old.source == in.key {
-					old.at = time.Time{}
-					h.live[id] = old
-					if s.store != nil {
-						c := old.object.Counters
-						c.Quality = "unknown"
-						c.RXBytes = nil
-						c.TXBytes = nil
-						s.store.AcceptTunnel(id, in.at, c)
-					}
-				}
-			}
-		}
-		if v.State == "ready" {
-			for _, o := range v.Objects {
-				m, ok := prior.mappings[o.InstanceID]
-				if !ok {
-					continue
-				}
-				old, exists := h.live[m.InstanceID]
-				if exists && !shared.SameTunnelOrigin(old.object, o) {
-					h.status = "degraded"
-					continue
-				}
-				if !exists && len(h.live) >= 1024 {
-					h.status = "capacity_limited"
-					continue
-				}
-				h.live[m.InstanceID] = tunnelLive{object: o, at: in.at, source: in.key}
-				if s.store != nil && (!exists || in.at.After(old.at)) {
-					s.store.AcceptTunnel(m.InstanceID, in.at, o.Counters)
-				}
-			}
-		}
-		h.mu.Unlock()
-	}
+	v := s.serverTunnelSnapshot.Load()
 	h.mu.Lock()
-	for id, l := range h.live {
-		if !current[l.source] || now.Sub(l.at) > time.Minute {
+	for id, live := range h.live {
+		if v == nil || now.Sub(live.at) > time.Minute {
 			delete(h.live, id)
 		}
 	}
-	for key, p := range h.sources {
-		if !current[key] || now.Sub(p.seen) > 10*time.Minute {
-			delete(h.sources, key)
+	if v == nil || h.source != nil && now.Sub(h.source.seen) > 10*time.Minute {
+		h.source = nil
+	}
+	prior := h.source
+	h.mu.Unlock()
+	if v == nil {
+		return
+	}
+	at := time.UnixMilli(v.CollectedAtMS)
+	// A busy registry supplies no timestamp. Record when the gap was seen,
+	// without inventing a native close or advancing the last event sequence.
+	if v.State != "ready" && v.CollectedAtMS == 0 {
+		at = now
+		if prior != nil && prior.epoch != "" {
+			unavailable := *v
+			unavailable.ProcessEpoch = prior.epoch
+			unavailable.CollectedAtMS = at.UnixMilli()
+			v = &unavailable
 		}
 	}
-	h.mu.Unlock()
+	if now.Sub(at) > s.tunnelTTL() || at.After(now.Add(10*time.Second)) {
+		return
+	}
+	hash := tunnelInputHash(v)
+	if prior == nil || prior.hash != hash || !prior.complete || now.Sub(prior.seen) >= time.Minute {
+		offset := 0
+		if prior != nil && prior.hash == hash && !prior.complete {
+			offset = prior.objectOffset
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+		batch, err := s.control.IngestTunnelSlice(ctx, control.TunnelBatch{CollectorEpoch: h.collector, ReceivedAtMS: at.UnixMilli(), Snapshot: *v}, offset, 64)
+		cancel()
+		if err != nil {
+			h.mu.Lock()
+			h.status = "degraded"
+			if err == control.ErrTunnelCapacity {
+				h.status = "capacity_limited"
+			}
+			h.mu.Unlock()
+			return
+		}
+		state := &tunnelSourceState{hash: hash, mappings: map[string]control.TunnelMapping{}, seen: now, epoch: v.ProcessEpoch, complete: batch.Complete, objectOffset: batch.NextObject}
+		if prior != nil && prior.hash == hash {
+			for id, m := range prior.mappings {
+				state.mappings[id] = m
+			}
+		}
+		for _, m := range batch.Mappings {
+			state.mappings[m.NativeInstanceID] = m
+		}
+		h.mu.Lock()
+		h.source = state
+		h.status = "ready"
+		if v.State == "truncated" {
+			h.status = "capacity_limited"
+		}
+		if v.State == "unavailable" {
+			h.status = "degraded"
+		}
+		h.mu.Unlock()
+		prior = state
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if v.State != "ready" {
+		for id, old := range h.live {
+			delete(h.live, id)
+			if s.store != nil {
+				c := old.object.Counters
+				c.Quality, c.ConnectionsQuality = "unknown", "unknown"
+				c.RXBytes, c.TXBytes, c.Connections = nil, nil, nil
+				s.store.AcceptTunnel(id, at, c)
+			}
+		}
+		return
+	}
+	for _, o := range v.Objects {
+		m, ok := prior.mappings[o.InstanceID]
+		if !ok {
+			continue
+		}
+		old, exists := h.live[m.InstanceID]
+		if exists && !shared.SameTunnelOrigin(old.object, o) {
+			h.status = "degraded"
+			continue
+		}
+		if !exists && len(h.live) >= shared.MaxTunnelObjects {
+			h.status = "capacity_limited"
+			continue
+		}
+		h.live[m.InstanceID] = tunnelLive{object: o, at: at}
+		if s.store != nil && (!exists || at.After(old.at)) {
+			s.store.AcceptFRPSInstance(m.InstanceID, at, o)
+		}
+	}
 }
+
 func (s *Service) overlayTunnelInstance(v *control.TunnelInstance, now time.Time) {
 	v.Freshness = "stale"
 	if s.tunnelHistory == nil {
@@ -282,22 +213,17 @@ func (s *Service) overlayTunnelInstance(v *control.TunnelInstance, now time.Time
 	}
 }
 
-func (s *Service) tunnelTTL() time.Duration {
-	s.mu.Lock()
-	interval := s.cfg.ReportIntervalSeconds
-	s.mu.Unlock()
-	return max(10*time.Second, 3*time.Duration(interval)*time.Second)
-}
+func (s *Service) tunnelTTL() time.Duration { return 5 * time.Second }
 
-// Session rotation is a collection discontinuity even when native runtime and
-// sequence have not changed. Only the opaque digest is persisted, never session.
-func tunnelCollector(process, session string) string {
-	if session == "" {
-		return process
+func (s *Service) sampleServerTunnels() {
+	if s.tunnelProvider == nil {
+		return
 	}
-	sum := sha256.Sum256([]byte(process + "\x00" + session))
-	b := sum[:16]
-	b[6] = (b[6] & 15) | 64
-	b[8] = (b[8] & 63) | 128
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+	out := shared.EmptyTunnelSnapshot("server", "unavailable")
+	defer func() { _ = recover(); s.serverTunnelSnapshot.Store(&out) }()
+	v := s.tunnelProvider()
+	if v.Source != "server" || v.Validate() != nil {
+		return
+	}
+	out = v.Clone()
 }

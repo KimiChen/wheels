@@ -39,7 +39,7 @@ class CompleteHistoryTests(unittest.TestCase):
     def backup(self, name='complete.tar.gz'):
         return ops.backup(self.folder, self.backups / name, complete=True, offline=True)
 
-    def test_complete_same_path_atomic_restore_keeps_history_and_sqlite_schema_twelve(self):
+    def test_complete_same_path_atomic_restore_keeps_history_and_sqlite_schema_thirteen(self):
         before = {p.relative_to(self.folder).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.rglob('*') if p.is_file()}
         archive = self.backup()
         after = {p.relative_to(self.folder).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.rglob('*') if p.is_file()}
@@ -58,9 +58,9 @@ class CompleteHistoryTests(unittest.TestCase):
             self.assertEqual((self.folder / name).read_bytes(), before[name][0])
             self.assertEqual((self.folder / name).stat().st_mtime_ns, before[name][1])
         with closing(sqlite3.connect(self.folder / 'control.sqlite')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (12,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (13,))
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
-            self.assertEqual(db.execute('SELECT count(*) FROM config_audit_retention').fetchone(), (1,))
+            self.assertEqual(db.execute('SELECT count(*) FROM frps_client_events').fetchone(), (0,))
 
     def test_wal_commits_are_snapshotted_without_touching_source(self):
         connection = sqlite3.connect(self.folder / 'control.sqlite')
@@ -152,18 +152,16 @@ class CompleteHistoryTests(unittest.TestCase):
             ops.restore(damaged, self.folder, offline=True)
         self.assertFalse(self.folder.exists())
 
-    def test_old_unmanaged_agent_complete_uses_format_two_without_helper(self):
+    def test_generated_agent_complete_uses_format_two_without_helper(self):
         (self.folder / 'installation.json').write_text(local.installation_metadata(['agent']))
         (self.folder / 'server.toml').unlink(); (self.folder / 'control.sqlite').unlink()
-        before = ops.managed_files(self.folder)
-        with mock.patch.object(ops, 'maintenance') as helper:
-            archive = self.backup('old-agent.tar.gz')
-            with archive.open('rb') as source:
-                self.assertEqual(ops.archive_format(source.fileno()), 2)
-            self.folder.rename(self.root / 'old-agent-original')
-            ops.restore(archive, self.folder, offline=True)
-            helper.assert_not_called()
-        self.assertEqual(ops.managed_files(self.folder), before)
+        before = ops.installation_files(self.folder)
+        archive = self.backup('old-agent.tar.gz')
+        with archive.open('rb') as source:
+            self.assertEqual(ops.archive_format(source.fileno()), 2)
+        self.folder.rename(self.root / 'old-agent-original')
+        ops.restore(archive, self.folder, offline=True)
+        self.assertEqual(ops.installation_files(self.folder), before)
         self.assertFalse((self.folder / 'managed').exists())
 
     def test_same_path_master_restore_accepts_safe_0755_parent_and_keeps_private_target(self):

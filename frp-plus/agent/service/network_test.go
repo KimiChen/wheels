@@ -202,7 +202,7 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	cfg.PublicIP = &shared.PublicIPConfig{Enabled: true}
-	s, err := startWithAllProviders(context.Background(), cfg, nil, fixtures(t), nil, nil, nil, nil, worker)
+	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	cfg.IntervalSeconds = 3600
-	s, err := startWithAllProviders(context.Background(), cfg, nil, fixtures(t), nil, nil, nil, nil, worker)
+	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	cfg.IntervalSeconds = 3600
-	s, err := startWithAllProviders(context.Background(), cfg, nil, fixtures(t), nil, nil, nil, nil, worker)
+	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}

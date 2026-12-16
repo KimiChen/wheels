@@ -19,7 +19,7 @@ historyDataPath = "history"
 githubClientID = "fixture-client"
 githubClientSecretFile = "github.secret"
 githubCallbackURL = "https://monitor.example.invalid/api/admin/v1/auth/github/callback"
-githubAdminUsers = ["example-admin"]
+githubAdminIDs = [42]
 `,
 		"yaml": `bindPort: 7000
 monitor:
@@ -29,9 +29,9 @@ monitor:
   githubClientID: fixture-client
   githubClientSecretFile: github.secret
   githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
-  githubAdminUsers: [example-admin]
+  githubAdminIDs: [42]
 `,
-		"json": `{"bindPort":7000,"monitor":{"enabled":true,"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecretFile":"github.secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminUsers":["example-admin"]}}`,
+		"json": `{"bindPort":7000,"monitor":{"enabled":true,"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecretFile":"github.secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42]}}`,
 	}
 	for format, content := range fixtures {
 		t.Run(format, func(t *testing.T) {
@@ -44,7 +44,7 @@ monitor:
 				t.Fatal(err)
 			}
 			m := cfg.Monitor
-			if legacy || cfg.BindPort != 7000 || !m.Enabled || m.DatabaseFile != "control.sqlite" || m.HistoryDataPath != "history" || m.RetentionDays != 7 || len(m.GitHubAdminUsers) != 1 || m.GitHubAdminUsers[0] != "example-admin" || m.BindAddr != "127.0.0.1" {
+			if legacy || cfg.BindPort != 7000 || !m.Enabled || m.DatabaseFile != "control.sqlite" || m.HistoryDataPath != "history" || m.RetentionDays != 7 || len(m.GitHubAdminIDs) != 1 || m.GitHubAdminIDs[0] != 42 || m.BindAddr != "127.0.0.1" {
 				t.Fatal("native loader lost monitoring fields or defaults")
 			}
 		})

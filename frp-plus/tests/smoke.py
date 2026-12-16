@@ -296,6 +296,8 @@ class Child:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            # Match the systemd unit even on hosts with a group-writable default.
+            umask=0o077 if os.name == "posix" else -1,
             start_new_session=(os.name == "posix"),
         )
         self.reader = threading.Thread(target=self._read_output, daemon=True)

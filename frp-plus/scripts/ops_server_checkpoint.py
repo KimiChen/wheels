@@ -27,7 +27,6 @@ CONTEXT_KEYS = {'kind', 'version', 'config_file', 'cwd', 'policy_digest', 'conte
                 'history_path', 'history_enabled', 'log_path', 'template_requirements', 'files'}
 POLICY_KEYS = {'version', 'config_file', 'working_dir', 'roots', 'files'}
 MAX_PLAN = 8 * 1024 * 1024
-ACTIVE_STATES = ('draft', 'validated', 'prepared', 'applying', 'verifying', 'outcome_unknown', 'rolling_back', 'rollback_failed')
 
 
 def encoded(value): return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
@@ -93,7 +92,7 @@ def arguments(policy, env_file=None, source_policy=None, source_env_file=None):
 
 def context_directory(api, folder, result=None):
     api.private_directory(folder)
-    raw = private_bytes(api, folder / 'CONTEXT.json', api.MANAGED_MAX_FILE)
+    raw = private_bytes(api, folder / 'CONTEXT.json', api.MAX_CONTEXT_FILE)
     context = api.strict_json(raw)
     if (not isinstance(context, dict) or set(context) != CONTEXT_KEYS or context['version'] != 1
             or context['kind'] != 'frp-server-context' or not absolute(context['cwd'])
@@ -104,7 +103,7 @@ def context_directory(api, folder, result=None):
             or any(not isinstance(context[key], str) or not api.HEX_DIGEST.fullmatch(context[key]) for key in ('context_revision', 'policy_digest'))
             or not isinstance(context['template_requirements'], list)):
         raise ValueError('invalid native server context')
-    policy = private_bytes(api, folder / 'POLICY.json', api.MANAGED_MAX_FILE)
+    policy = private_bytes(api, folder / 'POLICY.json', api.MAX_CONTEXT_FILE)
     if sha(policy) != context['policy_digest']: raise ValueError('native server policy digest mismatch')
     values = context['files']; seen = set(); total = 0
     if not isinstance(values, list) or not 1 <= len(values) <= 128: raise ValueError('invalid native server context files')
@@ -112,14 +111,14 @@ def context_directory(api, folder, result=None):
     for index, entry in enumerate(values, 1):
         if (not isinstance(entry, dict) or set(entry) != {'path', 'payload', 'size', 'sha256', 'mtime_ns'}
                 or not absolute(entry['path']) or entry['path'] in seen or entry['payload'] != f'context/f{index:06d}'
-                or type(entry['size']) is not int or not 0 <= entry['size'] <= api.MANAGED_MAX_FILE
+                or type(entry['size']) is not int or not 0 <= entry['size'] <= api.MAX_CONTEXT_FILE
                 or type(entry['mtime_ns']) is not int or not 0 < entry['mtime_ns'] < 2**63
                 or not isinstance(entry['sha256'], str) or not api.HEX_DIGEST.fullmatch(entry['sha256'])):
             raise ValueError('invalid native server dependency')
-        data = private_bytes(api, folder / entry['payload'], api.MANAGED_MAX_FILE)
+        data = private_bytes(api, folder / entry['payload'], api.MAX_CONTEXT_FILE)
         if len(data) != entry['size'] or sha(data) != entry['sha256']: raise ValueError('native server dependency changed')
         seen.add(entry['path']); total += len(data); payload[entry['payload']] = data
-        if total > api.MANAGED_MAX_BYTES: raise ValueError('native server context exceeds byte budget')
+        if total > api.MAX_CONTEXT_BYTES: raise ValueError('native server context exceeds byte budget')
     if context['config_file'] not in seen: raise ValueError('native server context lacks its main configuration')
     actual = set()
     for top, dirs, files in os.walk(folder, followlinks=False):
@@ -148,13 +147,14 @@ def capture(api, folder, output, binary, policy, env_file):
 def metadata(api, folder):
     path = folder / 'installation.json'
     if not path.exists() and not path.is_symlink(): return None
-    raw = private_bytes(api, path, api.MANAGED_MAX_FILE)
+    raw = private_bytes(api, path, api.MAX_CONTEXT_FILE)
     value = api.strict_json(raw)
     if value != {'format': 2, 'roles': ['server']}: raise ValueError('explicit server checkpoints require single-server installation metadata')
     return raw, path.stat().st_mtime_ns
 
 
 def database_sources(api, path):
+    api.check_legacy_restore(path)
     api.path_without_links(path)
     if Path(str(path) + '-journal').exists() or Path(str(path) + '-journal').is_symlink():
         raise ValueError('rollback-journal database requires prior clean shutdown')
@@ -244,7 +244,7 @@ def backup(api, folder, output, *, offline, server_binary, policy, env_file=None
                 'directories': directories, 'files': values}
             entries(api, manifest, folder)
             raw = encoded(manifest)
-            if len(raw) > api.MANAGED_MAX_FILE: raise ValueError('server checkpoint manifest exceeds budget')
+            if len(raw) > api.MAX_CONTEXT_FILE: raise ValueError('server checkpoint manifest exceeds budget')
             def before_publish():
                 check_history()
                 again_context, again_payload = capture(api, folder, temporary / 'rechecked', server_binary, policy, env_file)
@@ -272,10 +272,10 @@ def entries(api, manifest, folder):
     values = validate_entries(api, manifest['files'], api.MAX_TOTAL, api.MAX_FILE, allowed)
     names = {v['path'] for v in values}
     if not {'CONTEXT.json', 'POLICY.json', 'control/control.sqlite'} <= names: raise ValueError('incomplete server checkpoint')
-    if any(v['size'] > api.MANAGED_MAX_FILE for v in values if not v['path'].startswith(('control/', 'history/'))):
+    if any(v['size'] > api.MAX_CONTEXT_FILE for v in values if not v['path'].startswith(('control/', 'history/'))):
         raise ValueError('server context payload exceeds budget')
     directories = manifest['directories']
-    if (not isinstance(directories, list) or len(values) + len(directories) > api.MANAGED_MAX_FILES
+    if (not isinstance(directories, list) or len(values) + len(directories) > api.MAX_ARCHIVE_FILES
             or any(not isinstance(d, str) or not relative(d) for d in directories) or len(set(directories)) != len(directories)
             or directories and not manifest['history_exists']): raise ValueError('invalid server history directory inventory')
     for name in [v['path'][8:] for v in values if v['path'].startswith('history/')] + directories:
@@ -313,7 +313,7 @@ def authorized(path, policy, directory=False):
 
 
 def check_input_files(api, *paths):
-    return {str(Path(path).absolute()): private_bytes(api, Path(path).absolute(), api.MANAGED_MAX_FILE) for path in paths if path is not None}
+    return {str(Path(path).absolute()): private_bytes(api, Path(path).absolute(), api.MAX_CONTEXT_FILE) for path in paths if path is not None}
 
 
 def _write_file(api, path, data, stamp=None):
@@ -336,7 +336,7 @@ def check_archive_context(api, checkpoint, manifest, temporary):
     source = temporary / 'sealed-source'; source.mkdir(mode=0o700)
     for entry in manifest['files']:
         if entry['path'] in ('CONTEXT.json', 'POLICY.json') or entry['path'].startswith('context/'):
-            raw = private_bytes(api, checkpoint / entry['path'], api.MANAGED_MAX_FILE)
+            raw = private_bytes(api, checkpoint / entry['path'], api.MAX_CONTEXT_FILE)
             if sha(raw) != entry['sha256'] or len(raw) != entry['size']: raise ValueError('sealed server context changed')
             (source / entry['path']).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _write_file(api, source / entry['path'], raw)
@@ -511,7 +511,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
     if not offline: raise ValueError('server restoration requires explicit --offline acknowledgement')
     folder = api.path_without_links(folder)
     entries(api, manifest, Path(manifest['original_directory']))
-    raw_manifest = private_bytes(api, checkpoint / 'SERVER.json', api.MANAGED_MAX_FILE)
+    raw_manifest = private_bytes(api, checkpoint / 'SERVER.json', api.MAX_CONTEXT_FILE)
     if api.strict_json(raw_manifest) != manifest: raise ValueError('staged server manifest changed')
     archive_digest = sha(raw_manifest)
     pins = Pins(api); lock = None
@@ -531,12 +531,8 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 named = os.stat(plan_path / '.lock', follow_symlinks=False)
                 if (named.st_dev, named.st_ino) != (lock_info.st_dev, lock_info.st_ino): raise ValueError('server restore lease was replaced')
             existing = api.strict_json(private_bytes(api, plan_path / 'PLAN.json', MAX_PLAN)) if (plan_path / 'PLAN.json').exists() else None
-            if existing is not None and (not isinstance(existing, dict) or set(existing) != {'version', 'checkpoint_id', 'manifest_digest', 'target', 'context_revision', 'policy_sha256', 'gate', 'entries', 'directories', 'history_path', 'history_exists'}):
+            if existing is not None and (not isinstance(existing, dict) or set(existing) != {'version', 'checkpoint_id', 'manifest_digest', 'target', 'context_revision', 'policy_sha256', 'entries', 'directories', 'history_path', 'history_exists'}):
                 raise ValueError('invalid durable server restore plan')
-            marker = {'version': 1, 'kind': 'frp-server-restore-gate', 'checkpoint_id': manifest['checkpoint_id'],
-                'context_revision': target['context_revision'], 'policy_sha256': target['policy_digest'],
-                'created_at_ms': existing['gate']['created_at_ms'] if existing else time.time_ns() // 1_000_000}
-            marker_bytes = encoded(marker); stamp = marker['created_at_ms'] * 1_000_000
             files = []; sources = {}
             def add(path, source, entry, kind):
                 if any(value['target'] == str(path) for value in files): raise ValueError('server target path collision')
@@ -546,7 +542,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 add(Path(entry['path']), source, entry, 'context')
             manifest_entries = {value['path']: value for value in manifest['files']}
             if 'aux/installation.json' in manifest_entries:
-                meta = private_bytes(api, checkpoint / 'aux/installation.json', api.MANAGED_MAX_FILE)
+                meta = private_bytes(api, checkpoint / 'aux/installation.json', api.MAX_CONTEXT_FILE)
                 if api.strict_json(meta) != {'format': 2, 'roles': ['server']}: raise ValueError('invalid archived server installation metadata')
                 add(folder / 'installation.json', checkpoint / 'aux/installation.json', manifest_entries['aux/installation.json'], 'context')
             add(database, checkpoint / 'control/control.sqlite', manifest_entries['control/control.sqlite'], 'database')
@@ -560,8 +556,6 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 if name.startswith('history/'):
                     if history is None: raise ValueError('archived history lacks an authorized target')
                     add(history / name[8:], checkpoint / name, entry, 'history')
-            marker_source = temporary / 'gate.json'; api.private(marker_source, marker_bytes.decode())
-            add(gate, marker_source, {'size': len(marker_bytes), 'sha256': sha(marker_bytes), 'mtime_ns': stamp}, 'gate')
             files.sort(key=lambda value: value['target'])
             directory_paths = {str(folder)}
             if history is not None and manifest['history_exists']:
@@ -572,7 +566,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                     directory_paths.add(str(parent)); parent = parent.parent
             plan = {'version': 1, 'checkpoint_id': manifest['checkpoint_id'], 'manifest_digest': archive_digest,
                 'target': str(folder), 'context_revision': target['context_revision'], 'policy_sha256': target['policy_digest'],
-                'gate': marker, 'entries': files, 'directories': sorted(directory_paths),
+                'entries': files, 'directories': sorted(directory_paths),
                 'history_path': str(history) if history is not None else '', 'history_exists': manifest['history_exists']}
             if len(encoded(plan)) > MAX_PLAN: raise ValueError('server restore plan exceeds budget')
             if existing is not None and existing != plan: raise ValueError('server restore plan or local authorization changed')
@@ -615,7 +609,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 parent = staged(Path(value['target'])).parent
                 if not parent.exists(): mkdir_authorized(api, parent, authorization, pins)
                 pins.pin(parent, trusted=True)
-            ordered = sorted(files, key=lambda value: (value['kind'] != 'gate', value['kind'] == 'database', value['target']))
+            ordered = sorted(files, key=lambda value: (value['kind'] == 'database', value['target']))
             for value in ordered:
                 lease_check(); check_data_sidecars()
                 destination = staged(Path(value['target']))
@@ -638,140 +632,10 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 if (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino): raise ValueError('published server installation changed')
                 pins.pin(folder)
             lease_check()
-            completed = {'version': 1, 'checkpoint_id': manifest['checkpoint_id'], 'manifest_digest': archive_digest, 'state': 'installed_gated'}
+            completed = {'version': 1, 'checkpoint_id': manifest['checkpoint_id'], 'manifest_digest': archive_digest, 'state': 'installed'}
             if not (plan_path / 'PUBLISHED.json').exists(): _write_file(api, plan_path / 'PUBLISHED.json', encoded(completed))
             elif api.strict_json(private_bytes(api, plan_path / 'PUBLISHED.json', 8192)) != completed: raise ValueError('server publication receipt changed')
-            return {'code': 'ok', 'checkpoint_id': manifest['checkpoint_id'], 'state': 'installed_gated', 'restart_required': True}
+            return {'code': 'ok', 'checkpoint_id': manifest['checkpoint_id'], 'state': 'installed', 'restart_required': True}
     finally:
         if lock is not None: os.close(lock)
         pins.close()
-
-
-def evaluate_confirmation(api, states, receipts):
-    """Mirror control.EvaluateServerRestoreConfirmation; never repair DB facts."""
-    import unicodedata
-    out = {'ready': False, 'code': 'invalid_operation_state', 'active_operations': 0,
-           'receipts': len(receipts), 'completed': 0, 'superseded': 0}
-    valid_states = set(ACTIVE_STATES) | {'confirmed', 'rejected', 'conflict', 'failed', 'cancelled', 'rolled_back'}
-    for state, count in states.items():
-        if state not in valid_states or type(count) is not int or count < 0 or count > 2**63 - 1: return out
-        if state in ACTIVE_STATES:
-            out['active_operations'] += count
-            if out['active_operations'] > 2**63 - 1: return out
-    def fail(code): out['code'] = code; return out
-    if out['active_operations']: return fail('active_operations')
-    if len(receipts) > 10000: return fail('receipt_limit')
-    identities, epochs, services, children, complete = set(), set(), set(), {}, set()
-    def identity(value): return isinstance(value, str) and api.UUID.fullmatch(value) is not None
-    def digest(value): return isinstance(value, str) and api.HEX_DIGEST.fullmatch(value) is not None
-    for index, item in enumerate(receipts):
-        node = str(item['node_id']); creator = item['creator']
-        valid = (re.fullmatch(r'[1-9][0-9]*', node) is not None and int(node) <= 2**63 - 1
-            and all(identity(item[key]) for key in ('id', 'service_id', 'epoch', 'backup_service_id'))
-            and (item['replaced_service_id'] == '' or identity(item['replaced_service_id']))
-            and item['service_id'] not in (item['backup_service_id'], item['replaced_service_id'])
-            and all(digest(item[key]) for key in ('manifest_digest', 'context_revision', 'store_digest', 'token_sha256'))
-            and item['state'] in ('pending', 'acknowledged')
-            and isinstance(creator, str) and creator != '' and creator.strip() == creator and len(creator.encode()) <= 128
-            and not any(unicodedata.category(char) == 'Cc' for char in creator)
-            and all(type(item[key]) is int and 0 < item[key] <= 2**63 - 1 for key in ('created_at_ms', 'updated_at_ms', 'version'))
-            and item['updated_at_ms'] >= item['created_at_ms'])
-        if not valid or item['id'] in identities or (node, item['epoch']) in epochs or (node, item['service_id']) in services:
-            return fail('invalid_receipt')
-        identities.add(item['id']); epochs.add((node, item['epoch'])); services.add((node, item['service_id']))
-        at = item['confirmed_at_ms']
-        if at is not None:
-            if type(at) is not int or not 0 < at <= 2**63 - 1 or at < item['created_at_ms']:
-                return fail('invalid_completion')
-            if item['state'] == 'acknowledged': complete.add(index); out['completed'] += 1
-        if item['replaced_service_id']:
-            children.setdefault((node, item['replaced_service_id']), []).append(index)
-    for index, item in enumerate(receipts):
-        if index in complete: continue
-        token = item['token_sha256']; seen = set(); at = index; depth = 0
-        while True:
-            if at in seen: return fail('receipt_chain_cycle')
-            seen.add(at); current = receipts[at]
-            if current['token_sha256'] != token or current['current_token_sha256'] != token: return fail('receipt_binding')
-            if at in complete: out['superseded'] += 1; break
-            if depth >= 128: return fail('receipt_chain_limit')
-            next_values = children.get((str(current['node_id']), current['service_id']), [])
-            if not next_values:
-                return fail('receipt_acknowledgement_required' if current['confirmed_at_ms'] is not None else 'receipt_unresolved')
-            if len(next_values) != 1: return fail('receipt_chain_ambiguous')
-            next_index = next_values[0]
-            if receipts[next_index]['created_at_ms'] < current['created_at_ms']: return fail('receipt_chain_order')
-            at = next_index; depth += 1
-    out['ready'], out['code'] = True, 'ok'
-    return out
-
-
-def database_confirmation(api, path):
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
-        db.execute('PRAGMA query_only=ON'); db.execute('BEGIN')
-        api.integrity_check(db, time.monotonic() + 30)
-        if db.execute('PRAGMA application_id').fetchone() != (1179798836,) or db.execute('PRAGMA user_version').fetchone() != (12,):
-            raise ValueError('server confirmation requires the current database schema after native startup migration')
-        states = dict(db.execute('SELECT state,COUNT(*) FROM config_operations GROUP BY state LIMIT 16'))
-        orphan = db.execute('SELECT EXISTS(SELECT 1 FROM config_restore_completions c LEFT JOIN config_restores r ON r.id=c.receipt_id WHERE r.id IS NULL)').fetchone()[0]
-        if orphan: raise ValueError('server ledger confirmation refused: invalid_completion')
-        columns = ['id', 'node_id', 'service_id', 'epoch', 'backup_service_id', 'replaced_service_id', 'manifest_digest', 'context_revision', 'store_digest', 'state', 'creator', 'created_at_ms', 'updated_at_ms', 'version', 'token_sha256']
-        sql = ('SELECT ' + ','.join('r.' + name for name in columns) + ',c.confirmed_at_ms,n.token_sha256 '
-            'FROM config_restores r LEFT JOIN config_restore_completions c ON c.receipt_id=r.id '
-            'LEFT JOIN nodes n ON n.id=r.node_id ORDER BY r.id LIMIT 10001')
-        receipts = [dict(zip(columns + ['confirmed_at_ms', 'current_token_sha256'], row)) for row in db.execute(sql)]
-        result = evaluate_confirmation(api, states, receipts)
-        if not result['ready']: raise ValueError('server ledger confirmation refused: ' + result['code'])
-        return result
-
-
-def confirm(api, folder, checkpoint_id, *, offline, agents_reviewed, server_binary, policy, env_file=None):
-    if not offline or not agents_reviewed: raise ValueError('server confirmation requires --offline and --agents-reviewed')
-    if not isinstance(checkpoint_id, str) or api.UUID.fullmatch(checkpoint_id) is None: raise ValueError('invalid server checkpoint identity')
-    folder = api.private_directory(folder); pins = Pins(api)
-    try:
-        with restore_parent(api, folder.parent), tempfile.TemporaryDirectory(prefix='.frp-server-confirm-', dir=folder.parent) as temp:
-            temporary = Path(temp); inputs = check_input_files(api, policy, env_file)
-            context, payload = capture(api, folder, temporary / 'context', server_binary, policy, env_file)
-            local = normalized_policy(api, inputs[str(Path(policy).absolute())])
-            if normalized_policy(api, payload['POLICY.json']) != local: raise ValueError('server confirmation policy mismatch')
-            database = Path(context['database_file']); gate = Path(str(database) + '.restore-gate.json')
-            receipt = Path(str(database) + '.restore-completed-' + checkpoint_id + '.json')
-            pins.pin(database.parent, trusted=True)
-            history = Path(context['history_path']) if context['history_enabled'] else None
-            with history_lease(api, history) as (history_fd, check_history):
-                marker_bytes = private_bytes(api, gate, 8192) if gate.exists() or gate.is_symlink() else None
-                marker = api.strict_json(marker_bytes) if marker_bytes is not None else None
-                keys = {'version', 'kind', 'checkpoint_id', 'context_revision', 'policy_sha256', 'created_at_ms'}
-                if marker_bytes is not None and (not isinstance(marker, dict) or set(marker) != keys or marker['version'] != 1
-                        or marker['kind'] != 'frp-server-restore-gate' or marker['checkpoint_id'] != checkpoint_id
-                        or marker['context_revision'] != context['context_revision'] or marker['policy_sha256'] != context['policy_digest']
-                        or type(marker['created_at_ms']) is not int or marker['created_at_ms'] <= 0):
-                    raise ValueError('server restore gate or current context differs')
-                prior = api.strict_json(private_bytes(api, receipt, 8192)) if receipt.exists() or receipt.is_symlink() else None
-                if marker is None and prior is None: raise ValueError('server restore gate is missing')
-                if prior is not None and (not isinstance(prior, dict) or set(prior) != {'version', 'kind', 'checkpoint_id', 'context_revision', 'policy_sha256', 'gate_sha256', 'confirmed_at_ms', 'state'}
-                        or prior['version'] != 1 or prior['kind'] != 'frp-server-restore-completion' or prior['checkpoint_id'] != checkpoint_id
-                        or prior['context_revision'] != context['context_revision'] or prior['policy_sha256'] != context['policy_digest']
-                        or prior['state'] != 'confirmed_requires_restart' or type(prior['confirmed_at_ms']) is not int or prior['confirmed_at_ms'] <= 0
-                        or not isinstance(prior['gate_sha256'], str) or not api.HEX_DIGEST.fullmatch(prior['gate_sha256'])
-                        or marker_bytes is not None and prior['gate_sha256'] != sha(marker_bytes)):
-                    raise ValueError('server completion receipt differs from this restore')
-                original_db = snapshot_database(api, database, temporary / 'verified.sqlite', temporary)
-                database_confirmation(api, temporary / 'verified.sqlite')
-                again, again_payload = capture(api, folder, temporary / 'rechecked', server_binary, policy, env_file)
-                if context != again or payload != again_payload or inputs != check_input_files(api, policy, env_file) or original_db != database_sources(api, database):
-                    raise ValueError('server context or ledger changed during offline confirmation')
-                check_history(); pins.check()
-                if marker_bytes is not None and private_bytes(api, gate, 8192) != marker_bytes: raise ValueError('server restore gate changed')
-                if prior is None:
-                    completed = {'version': 1, 'kind': 'frp-server-restore-completion', 'checkpoint_id': checkpoint_id,
-                        'context_revision': context['context_revision'], 'policy_sha256': context['policy_digest'],
-                        'gate_sha256': sha(marker_bytes), 'confirmed_at_ms': time.time_ns() // 1_000_000, 'state': 'confirmed_requires_restart'}
-                    _write_file(api, receipt, encoded(completed))
-                if marker_bytes is not None:
-                    pins.check(); check_history()
-                    if private_bytes(api, gate, 8192) != marker_bytes: raise ValueError('server restore gate changed')
-                    gate.unlink(); api.sync_directory(gate.parent)
-                return {'code': 'ok', 'checkpoint_id': checkpoint_id, 'state': 'confirmed', 'restart_required': True}
-    finally: pins.close()

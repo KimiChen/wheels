@@ -15,9 +15,10 @@ import (
 )
 
 type tunnelSample struct {
-	series   string
-	at       time.Time
-	counters shared.TunnelCounters
+	createdAtMS int64
+	series      string
+	at          time.Time
+	counters    shared.TunnelCounters
 }
 type tunnelBaseline struct {
 	at           time.Time
@@ -61,6 +62,16 @@ func tunnelNumber(p *string) (uint64, bool) {
 	return v, e == nil && strconv.FormatUint(v, 10) == *p
 }
 func (s *Store) AcceptTunnel(series string, at time.Time, c shared.TunnelCounters) bool {
+	return s.acceptTunnel(series, at, c, 0)
+}
+
+// A newly-created native instance starts its own counters at zero. Retain
+// short transfers completed between registration and the first periodic tick.
+func (s *Store) AcceptFRPSInstance(series string, at time.Time, o shared.TunnelObject) bool {
+	return s.acceptTunnel(series, at, o.Counters, o.CreatedAtMS)
+}
+
+func (s *Store) acceptTunnel(series string, at time.Time, c shared.TunnelCounters, createdAtMS int64) bool {
 	if !validNode(series) || !validAt(at) {
 		return false
 	}
@@ -89,16 +100,19 @@ func (s *Store) AcceptTunnel(series string, at time.Time, c shared.TunnelCounter
 	c.RXBytes = copyValue(c.RXBytes)
 	c.TXBytes = copyValue(c.TXBytes)
 	c.Connections = copyValue(c.Connections)
-	return s.offer(event{tunnel: &tunnelSample{series: series, at: at, counters: c}})
+	return s.offer(event{tunnel: &tunnelSample{series: series, at: at, counters: c, createdAtMS: createdAtMS}})
 }
 func tunnelRow(field, series string, at int64, value float64) storage.MetricRow {
-	return storage.MetricRow{MetricNameRaw: storage.MarshalMetricNameRaw(nil, []prompb.Label{{Name: "__name__", Value: "frpmonitor_tunnel_" + field}, {Name: "tunnel_series_id", Value: series}}), Timestamp: at, Value: value}
+	return observationRow("tunnel_series_id", series, field, at, value)
+}
+func observationRow(label, series, field string, at int64, value float64) storage.MetricRow {
+	return storage.MetricRow{MetricNameRaw: storage.MarshalMetricNameRaw(nil, []prompb.Label{{Name: "__name__", Value: "frpmonitor_tunnel_" + field}, {Name: label, Value: series}}), Timestamp: at, Value: value}
 }
 func (s *Store) consumeTunnel(v tunnelSample) {
 	if s.tunnelBaselines == nil {
 		s.tunnelBaselines = map[string]tunnelBaseline{}
 	}
-	if len(s.tunnelBaselines) >= 1024 {
+	if len(s.tunnelBaselines) >= shared.MaxTunnelObjects {
 		if _, ok := s.tunnelBaselines[v.series]; !ok {
 			var oldest string
 			var at time.Time
@@ -126,6 +140,15 @@ func (s *Store) consumeTunnel(v tunnelSample) {
 	rx, rok := tunnelNumber(c.RXBytes)
 	tx, tok := tunnelNumber(c.TXBytes)
 	good := c.Quality == "ok" && rok && tok
+	if !exists && good && v.createdAtMS > 0 && c.Epoch != "" && (c.Accounting == "stream_io" || c.Accounting == "datagram") {
+		created := time.UnixMilli(v.createdAtMS)
+		// A resumed collector must not charge a long-running instance's
+		// lifetime traffic to a single current bucket.
+		if elapsed := v.at.Sub(created); elapsed > 0 && elapsed <= 5*time.Second {
+			old = tunnelBaseline{at: created, epoch: c.Epoch, good: true}
+			exists = true
+		}
+	}
 	add := func(field string, value float64) {
 		s.rows = append(s.rows, tunnelRow(field, v.series, v.at.UnixMilli(), value))
 	}
@@ -180,7 +203,13 @@ func (s *Store) consumeTunnel(v tunnelSample) {
 }
 
 func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.Time, step time.Duration) (TunnelHistoryResult, error) {
-	from, to, step, err := queryRange(series, from, to, step)
+	if !validNode(series) {
+		return TunnelHistoryResult{}, errors.New("invalid tunnel series")
+	}
+	return s.observationHistory(ctx, "tunnel_series_id", series, from, to, step)
+}
+func (s *Store) observationHistory(ctx context.Context, label, series string, from, to time.Time, step time.Duration) (TunnelHistoryResult, error) {
+	from, to, step, err := bucketRange(from, to, step)
 	if err != nil {
 		return TunnelHistoryResult{}, err
 	}
@@ -189,11 +218,12 @@ func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.
 	rx := make([]float64, count)
 	tx := make([]float64, count)
 	means := make([]average, count)
+	partial, partialConnections := make([]bool, count), make([]bool, count)
 	gapRows := map[int64]map[string]float64{}
 	for i := 0; i < count; i++ {
 		out.Points = append(out.Points, TunnelPoint{AtMS: from.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
 	}
-	err = s.scanTunnel(ctx, series, from, to, func(field string, at int64, value float64) error {
+	err = s.scanTunnel(ctx, label, series, from, to, func(field string, at int64, value float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
 		if idx < 0 || idx >= count {
 			return errors.New("invalid tunnel history bucket")
@@ -229,6 +259,10 @@ func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.
 			default:
 				g[field] += value
 			}
+		case "partial":
+			partial[idx] = true
+		case "partial_connections":
+			partialConnections[idx] = true
 		case "marker":
 		default:
 			return errors.New("invalid tunnel history field")
@@ -245,10 +279,13 @@ func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.
 			v := means[i].value
 			p.Connections = &v
 			p.ConnectionsQuality = "ok"
+			if partialConnections[i] {
+				p.ConnectionsQuality = "partial"
+			}
 		}
 		if p.Samples > 0 && p.CoverageSeconds > 0 {
 			p.Quality = "partial"
-			if p.CoverageSeconds >= step.Seconds() {
+			if !partial[i] && p.CoverageSeconds >= step.Seconds() {
 				p.Quality = "ok"
 			}
 			p.RXRecordedBytes = number(rx[i])
@@ -289,7 +326,7 @@ func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.
 	return out, nil
 }
 
-func (s *Store) scanTunnel(ctx context.Context, series string, from, to time.Time, visit func(string, int64, float64) error) (err error) {
+func (s *Store) scanTunnel(ctx context.Context, label, series string, from, to time.Time, visit func(string, int64, float64) error) (err error) {
 	parent := ctx
 	defer func() {
 		if recover() != nil {
@@ -311,7 +348,7 @@ func (s *Store) scanTunnel(ctx context.Context, series string, from, to time.Tim
 		return ErrClosed
 	}
 	tfs := storage.NewTagFilters()
-	if err = tfs.Add([]byte("tunnel_series_id"), []byte(series), false, false); err != nil {
+	if err = tfs.Add([]byte(label), []byte(series), false, false); err != nil {
 		return err
 	}
 	tr := storage.TimeRange{MinTimestamp: from.UnixMilli(), MaxTimestamp: to.UnixMilli() - 1}

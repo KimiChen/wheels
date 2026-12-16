@@ -4,7 +4,7 @@ import {expiryState} from "./admin-overview.mjs";
 import {adminAddresses, addressSelectionText} from "./admin-addresses.mjs";
 
 // One display model for directory rows; keep byte arithmetic in planText's BigInt path.
-export function directoryRow(node, groups = [], now = Date.now()) {
+export function directoryRow(node, now = Date.now()) {
   const summary = [`#${node.id}`, cardHardwareText({os: node.facts?.os})];
   if (node.settings?.is_public === false) summary.push("隐藏");
   const plan = planText(node.traffic_plan), unlimited = node.traffic_plan?.quota_bytes === null;
@@ -12,7 +12,6 @@ export function directoryRow(node, groups = [], now = Date.now()) {
   const addresses = adminAddresses(node);
   return {
     summary: summary.join(" · "),
-    groups: groups.filter(group => group.node_ids.includes(node.id)).map(group => group.name),
     session: ({online: "在线", offline: "离线", waiting: "等待"})[node.session] ?? "—",
     ipv4: addressSelectionText(addresses.ipv4), ipv6: addressSelectionText(addresses.ipv6), addresses,
     plan: {

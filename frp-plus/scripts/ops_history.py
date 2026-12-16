@@ -85,8 +85,8 @@ def tree(api, root_fd, output=None):
     def walk(fd, prefix):
         nonlocal total
         parent_info = os.fstat(fd); _directory(parent_info)
-        names = _names(fd, api.MANAGED_MAX_FILES)
-        if len(names) > api.MANAGED_MAX_FILES or len(files) + len(directories) + len(names) > api.MANAGED_MAX_FILES:
+        names = _names(fd, api.MAX_ARCHIVE_FILES)
+        if len(names) > api.MAX_ARCHIVE_FILES or len(files) + len(directories) + len(names) > api.MAX_ARCHIVE_FILES:
             raise ValueError('history exceeds file budget')
         for name in names:
             if time.monotonic() > deadline: raise ValueError('history capture exceeded time budget')
@@ -129,7 +129,7 @@ def tree(api, root_fd, output=None):
                 files.append({'path': 'history/' + path, 'size': size, 'mtime_ns': before.st_mtime_ns, 'sha256': digest.hexdigest()})
             if not _same(before, os.stat(name, dir_fd=fd, follow_symlinks=False)):
                 raise ValueError('history entry changed during capture')
-        if names != _names(fd, api.MANAGED_MAX_FILES) or not _same(parent_info, os.fstat(fd)):
+        if names != _names(fd, api.MAX_ARCHIVE_FILES) or not _same(parent_info, os.fstat(fd)):
             raise ValueError('history directory changed during capture')
     walk(root_fd, '')
     return files, directories
@@ -138,7 +138,7 @@ def tree(api, root_fd, output=None):
 def database_valid(api, path):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         api.integrity_check(db, time.monotonic() + 30)
-        if db.execute('PRAGMA application_id').fetchone() != (1179798836,) or db.execute('PRAGMA user_version').fetchone()[0] not in range(4, 13):
+        if db.execute('PRAGMA application_id').fetchone() != (1179798836,) or db.execute('PRAGMA user_version').fetchone()[0] not in range(4, 14):
             raise ValueError('unsupported control database schema')
 
 
@@ -165,6 +165,7 @@ def disk_digest(api, path, target=None):
 
 
 def database_sources(api, folder):
+    api.check_legacy_restore(folder / 'control.sqlite')
     values = {}
     for name in ('control.sqlite', 'control.sqlite-wal'):
         path = folder / name
@@ -175,13 +176,12 @@ def database_sources(api, folder):
 
 def backup(api, folder, output, *, offline):
     if not offline: raise ValueError('complete backup requires explicit stopped-process acknowledgement')
-    context = api.managed_files(folder)
+    context = api.installation_files(folder)
     metadata = api.strict_json(context['installation.json'])
     if 'server' not in metadata['roles']:
-        # Original generated non-managed Agents have no history or Store. Their
+        # Generated Agents have no history or Store. Their
         # closed top-level file set remains representable by the legacy format.
         return api.backup(folder, output, offline=True)
-    if metadata.get('managed') is not None: raise ValueError('combined managed roles are unsupported')
     if any(b'{{' in context[name] or b'}}' in context[name] for name in ('server.toml', 'agent.toml') if name in context):
         raise ValueError('dynamic configuration dependencies are unsupported')
     config = tomllib.loads(context['server.toml'].decode())
@@ -189,7 +189,7 @@ def backup(api, folder, output, *, offline):
         raise ValueError('complete master backup requires the generated local database')
     history = config['monitor'].get('historyDataPath', '')
     before_root = folder.stat(); _directory(before_root)
-    for name in context: _file((folder / name).stat(), api.MANAGED_MAX_FILE)
+    for name in context: _file((folder / name).stat(), api.MAX_CONTEXT_FILE)
     context_stamps = {name: (folder / name).stat().st_mtime_ns for name in context}
     with history_lease(api, folder, history) as (history_path, history_fd, check_lease), tempfile.TemporaryDirectory(prefix='.frp-complete-', dir=output.parent) as temp:
         temporary = Path(temp); checkpoint = temporary / 'checkpoint'; checkpoint.mkdir(mode=0o700)
@@ -218,11 +218,11 @@ def backup(api, folder, output, *, offline):
                     'state': 'persisted_offline'}
         entries(api, manifest, folder)
         raw = json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()
-        if len(raw) > api.MANAGED_MAX_FILE: raise ValueError('master manifest exceeds size budget')
+        if len(raw) > api.MAX_CONTEXT_FILE: raise ValueError('master manifest exceeds size budget')
         payload = [(entry['path'], checkpoint / entry['path']) for entry in values]
         def before_publish():
             check_lease()
-            if (context != api.managed_files(folder) or context_stamps != {name: (folder / name).stat().st_mtime_ns for name in context}
+            if (context != api.installation_files(folder) or context_stamps != {name: (folder / name).stat().st_mtime_ns for name in context}
                     or database_sources(api, folder) != original_database or not _same(before_root, folder.stat())):
                 raise ValueError('master sources changed during stopped backup')
             if history_fd is not None and tree(api, history_fd) != (history_files, directories):
@@ -250,10 +250,10 @@ def entries(api, manifest, folder):
     names = {v['path'] for v in values}
     if not {'context/server.toml', 'context/installation.json', 'control/control.sqlite'} <= names:
         raise ValueError('incomplete master checkpoint')
-    if any(v['size'] > api.MANAGED_MAX_FILE for v in values if v['path'].startswith('context/')):
+    if any(v['size'] > api.MAX_CONTEXT_FILE for v in values if v['path'].startswith('context/')):
         raise ValueError('master configuration exceeds budget')
     dirs = manifest['directories']
-    if (not isinstance(dirs, list) or len(dirs) > api.MANAGED_MAX_FILES or len(dirs) + len(values) > api.MANAGED_MAX_FILES
+    if (not isinstance(dirs, list) or len(dirs) > api.MAX_ARCHIVE_FILES or len(dirs) + len(values) > api.MAX_ARCHIVE_FILES
             or len(set(dirs)) != len(dirs) or any(not relative(d) for d in dirs)
             or dirs and not manifest['history_exists']):
         raise ValueError('invalid master directory inventory')
@@ -292,9 +292,9 @@ def restore(api, checkpoint, manifest, folder):
                 if size != entry['size'] or digest.hexdigest() != entry['sha256']: raise ValueError('staged master payload changed')
                 os.utime(target_fd, ns=(entry['mtime_ns'], entry['mtime_ns'])); os.fsync(target_fd)
             finally: os.close(source_fd); os.close(target_fd)
-        config = api.managed_files(stage, final)
+        config = api.installation_files(stage, final)
         metadata = api.strict_json(config['installation.json'])
-        if 'server' not in metadata['roles'] or metadata.get('managed') is not None: raise ValueError('unsupported master profile')
+        if 'server' not in metadata['roles']: raise ValueError('unsupported master profile')
         live = tomllib.loads(config['server.toml'].decode())
         expected_history = str(final / history) if history else ''
         if (live.get('monitor', {}).get('databaseFile') != str(final / 'control.sqlite')

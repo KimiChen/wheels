@@ -200,7 +200,7 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("Synthetic node"), hex.EncodeToString(digest[:]), nil)
+	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("Synthetic node"), hex.EncodeToString(digest[:]))
 	if err != nil {
 		t.Fatal(err)
 	}

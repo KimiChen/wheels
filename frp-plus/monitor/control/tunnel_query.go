@@ -12,19 +12,13 @@ import (
 )
 
 type TunnelFilter struct {
-	NodeID     string `json:"node_id"`
-	Kind       string `json:"kind"`
-	Source     string `json:"source"`
-	InstanceID string `json:"instance_id"`
-	FromMS     int64  `json:"from_ms"`
-	ToMS       int64  `json:"to_ms"`
-}
-type TunnelOperationLink struct {
-	OperationID string                  `json:"operation_id"`
-	State       string                  `json:"state"`
-	Relation    string                  `json:"relation"`
-	CreatedAtMS int64                   `json:"created_at_ms"`
-	Changes     []ConfigOperationChange `json:"changes"`
+	ClientKey        string `json:"client_key"`
+	NativeInstanceID string `json:"native_instance_id"`
+	Kind             string `json:"kind"`
+	Source           string `json:"source"`
+	InstanceID       string `json:"instance_id"`
+	FromMS           int64  `json:"from_ms"`
+	ToMS             int64  `json:"to_ms"`
 }
 type TunnelPage struct {
 	Items          []Tunnel `json:"items"`
@@ -39,11 +33,10 @@ type TunnelInstancePage struct {
 	EventsPruned   bool             `json:"events_pruned"`
 }
 type TunnelEventPage struct {
-	Items          []TunnelHistoryEvent  `json:"items"`
-	NextCursor     string                `json:"next_cursor"`
-	RetainedFromMS int64                 `json:"retained_from_ms"`
-	EventsPruned   bool                  `json:"events_pruned"`
-	OperationLinks []TunnelOperationLink `json:"operation_links"`
+	Items          []TunnelHistoryEvent `json:"items"`
+	NextCursor     string               `json:"next_cursor"`
+	RetainedFromMS int64                `json:"retained_from_ms"`
+	EventsPruned   bool                 `json:"events_pruned"`
 }
 type tunnelCursor struct {
 	Version int    `json:"v"`
@@ -53,7 +46,7 @@ type tunnelCursor struct {
 }
 
 func tunnelPageInput(filter TunnelFilter, cursor string, limit int, key string) (*tunnelCursor, error) {
-	if limit < 1 || limit > 200 || filter.NodeID != "" && !validID(filter.NodeID) || filter.InstanceID != "" && !validID(filter.InstanceID) || filter.Kind != "" && filter.Kind != "proxy" && filter.Kind != "visitor" || filter.Source != "" && filter.Source != "server" && filter.Source != "client" || filter.FromMS < 0 || filter.ToMS < 0 || filter.ToMS != 0 && (filter.ToMS <= filter.FromMS || filter.ToMS-filter.FromMS > 31*86400000) {
+	if filter.ClientKey != "" && !shared.ValidClientKey(filter.ClientKey) || filter.NativeInstanceID != "" && !shared.ValidInstanceID(filter.NativeInstanceID) || limit < 1 || limit > 200 || filter.InstanceID != "" && !validID(filter.InstanceID) || filter.Kind != "" && filter.Kind != "proxy" || filter.Source != "" && filter.Source != "server" || filter.FromMS < 0 || filter.ToMS < 0 || filter.ToMS != 0 && (filter.ToMS <= filter.FromMS || filter.ToMS-filter.FromMS > 31*86400000) {
 		return nil, ErrInvalid
 	}
 	c := &tunnelCursor{Version: 1, Hash: tunnelHash(struct {
@@ -122,7 +115,6 @@ func scanTunnelInstance(row tunnelScanner) (TunnelInstance, error) {
 	out.Counters = o.Counters
 	out.Accounting = o.Counters.Accounting
 	out.ByteScope = o.Counters.ByteScope
-	out.ServiceID = o.ServiceID
 	out.CreatedAtMS = o.CreatedAtMS
 	out.ClosedAtMS = o.ClosedAtMS
 	out.Freshness = "stale"
@@ -148,22 +140,26 @@ func (s *Store) ListTunnels(ctx context.Context, f TunnelFilter, cursor string, 
 			where += " AND tunnel_id<?"
 			args = append(args, c.Last)
 		}
-		if f.NodeID != "" {
-			where += " AND node_id=?"
-			args = append(args, f.NodeID)
+		if f.ClientKey != "" {
+			where += " AND client_key=?"
+			args = append(args, f.ClientKey)
+		}
+		if f.NativeInstanceID != "" {
+			where += " AND tunnel_id IN(SELECT tunnel_id FROM tunnel_instances WHERE native_instance_id=?)"
+			args = append(args, f.NativeInstanceID)
 		}
 		if f.Kind != "" {
 			where += " AND kind=?"
 			args = append(args, f.Kind)
 		}
 		args = append(args, limit+1)
-		rows, e := tx.Query(`SELECT tunnel_id,node_id,binding_epoch,server_id,user_name,raw_client_id,kind,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
+		rows, e := tx.Query(`SELECT tunnel_id,client_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
 		for rows.Next() {
 			var t Tunnel
-			if e = rows.Scan(&t.TunnelID, &t.NodeID, &t.BindingEpoch, &t.ServerID, &t.User, &t.RawClientID, &t.Kind, &t.RawName, &t.IdentityQuality); e != nil {
+			if e = rows.Scan(&t.TunnelID, &t.ClientKey, &t.ServerID, &t.User, &t.RawClientID, &t.Kind, &t.RawName, &t.IdentityQuality); e != nil {
 				rows.Close()
 				return e
 			}
@@ -210,7 +206,7 @@ func (s *Store) ListTunnels(ctx context.Context, f TunnelFilter, cursor string, 
 }
 
 func (s *Store) ListTunnelInstances(ctx context.Context, id string, f TunnelFilter, cursor string, limit int) (*TunnelInstancePage, error) {
-	if !validID(id) || f.NodeID != "" || f.Kind != "" || f.InstanceID != "" || f.FromMS != 0 || f.ToMS != 0 {
+	if !validID(id) || f.Kind != "" || f.InstanceID != "" || f.FromMS != 0 || f.ToMS != 0 {
 		return nil, ErrInvalid
 	}
 	c, err := tunnelPageInput(f, cursor, limit, "instances:"+id)
@@ -287,14 +283,14 @@ func (s *Store) GetTunnelInstance(ctx context.Context, tid, id string) (TunnelIn
 }
 
 func (s *Store) ListTunnelEvents(ctx context.Context, id string, f TunnelFilter, cursor string, limit int) (*TunnelEventPage, error) {
-	if !validID(id) || f.NodeID != "" || f.Kind != "" || f.Source != "" {
+	if !validID(id) || f.Kind != "" || f.Source != "" {
 		return nil, ErrInvalid
 	}
 	c, err := tunnelPageInput(f, cursor, limit, "events:"+id)
 	if err != nil {
 		return nil, err
 	}
-	p := &TunnelEventPage{Items: []TunnelHistoryEvent{}, OperationLinks: []TunnelOperationLink{}}
+	p := &TunnelEventPage{Items: []TunnelHistoryEvent{}}
 	err = s.call(ctx, func(tx *sql.Tx) error {
 		if e := requireTunnel(tx, id); e != nil {
 			return e
@@ -323,7 +319,7 @@ func (s *Store) ListTunnelEvents(ctx context.Context, id string, f TunnelFilter,
 			args = append(args, f.ToMS)
 		}
 		args = append(args, limit+1)
-		rows, e := tx.Query(`SELECT e.event_id,e.instance_id,i.generation,COALESCE(i.source,CASE WHEN e.source_key='server' THEN 'server' ELSE 'client' END),e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
+		rows, e := tx.Query(`SELECT e.event_id,e.instance_id,i.generation,COALESCE(i.source,'server'),e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
@@ -334,7 +330,6 @@ func (s *Store) ListTunnelEvents(ctx context.Context, id string, f TunnelFilter,
 				rows.Close()
 				return e
 			}
-			v.OperationRelation = "none"
 			if state.Valid {
 				if json.Unmarshal([]byte(state.String), &v.State) != nil {
 					rows.Close()
@@ -353,47 +348,6 @@ func (s *Store) ListTunnelEvents(ctx context.Context, id string, f TunnelFilter,
 			p.NextCursor = tunnelNext(c, p.Items[limit-1].EventID)
 		}
 		p.RetainedFromMS, p.EventsPruned, e = tunnelRetention(tx)
-		if e != nil {
-			return e
-		}
-		// Only declared object changes within this immutable binding interval and
-		// actual managed service identity can be associated. This is not causality.
-		var objectKind, objectName string
-		if e = tx.QueryRow(`SELECT kind,raw_name FROM tunnels WHERE tunnel_id=?`, id).Scan(&objectKind, &objectName); e != nil {
-			return e
-		}
-		rows, e = tx.Query(`SELECT DISTINCT o.operation_id,o.state,o.created_at_ms,a.changes_json FROM tunnels t JOIN tunnel_binding_epochs b ON b.binding_epoch=t.binding_epoch JOIN tunnel_instances i ON i.tunnel_id=t.tunnel_id AND i.source='client' JOIN config_operations o ON o.node_id=t.node_id AND o.service_id=json_extract(i.origin_json,'$.service_id') AND o.created_at_ms>=b.started_at_ms AND(b.ended_at_ms IS NULL OR o.created_at_ms<b.ended_at_ms) JOIN config_audit_entries a ON a.operation_id=o.operation_id JOIN config_audit_objects obj ON obj.audit_id=a.audit_id AND obj.kind=t.kind AND obj.name=t.raw_name WHERE t.tunnel_id=? ORDER BY o.created_at_ms DESC LIMIT 50`, id)
-		if e != nil {
-			return e
-		}
-		seen := map[string]bool{}
-		for rows.Next() {
-			var l TunnelOperationLink
-			var data string
-			if e = rows.Scan(&l.OperationID, &l.State, &l.CreatedAtMS, &data); e != nil {
-				rows.Close()
-				return e
-			}
-			if seen[l.OperationID] {
-				continue
-			}
-			seen[l.OperationID] = true
-			l.Relation = "declared_change"
-			var changes []ConfigOperationChange
-			if json.Unmarshal([]byte(data), &changes) != nil {
-				rows.Close()
-				return ErrInvalid
-			}
-			l.Changes = []ConfigOperationChange{}
-			for _, c := range changes {
-				if c.Kind == objectKind && c.Name == objectName {
-					l.Changes = append(l.Changes, c)
-				}
-			}
-			p.OperationLinks = append(p.OperationLinks, l)
-		}
-		e = rows.Err()
-		rows.Close()
 		return e
 	})
 	return p, err

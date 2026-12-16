@@ -21,9 +21,8 @@ var ErrTunnelBusy = errors.New("tunnel history busy")
 var ErrTunnelCapacity = fmt.Errorf("%w: tunnel history capacity exceeded", ErrConflict)
 
 type Tunnel struct {
+	ClientKey        string           `json:"client_key"`
 	TunnelID         string           `json:"tunnel_id"`
-	NodeID           *string          `json:"node_id"`
-	BindingEpoch     string           `json:"binding_epoch"`
 	ServerID         string           `json:"server_id"`
 	User             string           `json:"user"`
 	RawClientID      *string          `json:"raw_client_id"`
@@ -46,7 +45,6 @@ type TunnelInstance struct {
 	Counters         shared.TunnelCounters `json:"counters"`
 	Accounting       string                `json:"accounting"`
 	ByteScope        string                `json:"byte_scope"`
-	ServiceID        string                `json:"service_id"`
 	CreatedAtMS      int64                 `json:"created_at_ms"`
 	ClosedAtMS       *int64                `json:"closed_at_ms"`
 	LastObservedAtMS int64                 `json:"last_observed_at_ms"`
@@ -54,24 +52,21 @@ type TunnelInstance struct {
 }
 
 type TunnelHistoryEvent struct {
-	EventID           string              `json:"event_id"`
-	InstanceID        *string             `json:"instance_id"`
-	Generation        *string             `json:"generation"`
-	Source            string              `json:"source"`
-	Code              string              `json:"code"`
-	State             *shared.TunnelState `json:"state"`
-	TimeBasis         string              `json:"time_basis"`
-	OccurredAtMS      *int64              `json:"occurred_at_ms"`
-	ReceivedAtMS      int64               `json:"received_at_ms"`
-	OperationID       string              `json:"operation_id"`
-	OperationRelation string              `json:"operation_relation"`
+	EventID      string              `json:"event_id"`
+	InstanceID   *string             `json:"instance_id"`
+	Generation   *string             `json:"generation"`
+	Source       string              `json:"source"`
+	Code         string              `json:"code"`
+	State        *shared.TunnelState `json:"state"`
+	TimeBasis    string              `json:"time_basis"`
+	OccurredAtMS *int64              `json:"occurred_at_ms"`
+	ReceivedAtMS int64               `json:"received_at_ms"`
 }
 
 type TunnelBatch struct {
-	// NodeID and TokenSHA256 come from the authenticated connection, not wire.
-	NodeID, TokenSHA256, CollectorEpoch string
-	ReceivedAtMS                        int64
-	Snapshot                            shared.TunnelSnapshot
+	CollectorEpoch string
+	ReceivedAtMS   int64
+	Snapshot       shared.TunnelSnapshot
 }
 
 type TunnelMapping struct{ NativeInstanceID, InstanceID, TunnelID, Generation, SourceKey string }
@@ -87,53 +82,6 @@ func tunnelStateKey(o shared.TunnelObject) string {
 		Closed             *int64
 		Bytes, Connections string
 	}{o.State, o.ClosedAtMS, o.Counters.Quality, o.Counters.ConnectionsQuality})
-}
-func tunnelSameBinding(b *shared.FRPBinding, i shared.TunnelIdentity) bool {
-	return b != nil && i.Quality == "stable" && i.RawClientID != nil && b.ServerID == i.ServerID && b.User == i.User && b.RawClientID == *i.RawClientID
-}
-
-type tunnelOwner struct {
-	node    *string
-	epoch   string
-	binding *shared.FRPBinding
-}
-
-func tunnelOwners(tx *sql.Tx, b TunnelBatch) (map[string]tunnelOwner, tunnelOwner, error) {
-	owners := map[string]tunnelOwner{}
-	var agent tunnelOwner
-	rows, err := tx.Query(`SELECT n.id,n.token_sha256,e.binding_epoch,e.binding_json FROM nodes n JOIN tunnel_binding_epochs e ON e.node_id=n.id AND e.ended_at_ms IS NULL`)
-	if err != nil {
-		return nil, agent, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, token, epoch string
-		var data sql.NullString
-		if err = rows.Scan(&id, &token, &epoch, &data); err != nil {
-			return nil, agent, err
-		}
-		o := tunnelOwner{node: &id, epoch: epoch}
-		if data.Valid {
-			o.binding = new(shared.FRPBinding)
-			if json.Unmarshal([]byte(data.String), o.binding) != nil {
-				return nil, agent, ErrInvalid
-			}
-			owners[tunnelHash(o.binding)] = o
-		}
-		if id == b.NodeID {
-			if token != b.TokenSHA256 {
-				return nil, agent, ErrConflict
-			}
-			agent = o
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return nil, agent, err
-	}
-	if b.Snapshot.Source == "client" && agent.node == nil {
-		return nil, agent, ErrNotFound
-	}
-	return owners, agent, nil
 }
 
 // IngestTunnels is deliberately low priority. It never queues behind an existing
@@ -159,7 +107,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 	if offset < 0 || offset > len(b.Snapshot.Objects) || budget < 1 || budget > shared.MaxTunnelObjects+shared.MaxTunnelEvents {
 		return result, ErrInvalid
 	}
-	if b.Snapshot.Validate() != nil || !shared.ValidConfigOperationID(b.CollectorEpoch) || b.ReceivedAtMS <= 0 || b.Snapshot.Source == "client" && (!validID(b.NodeID) || validateHash(b.TokenSHA256) != nil) || b.Snapshot.Source == "server" && (b.NodeID != "" || b.TokenSHA256 != "") {
+	if b.Snapshot.Validate() != nil || !shared.ValidInstanceID(b.CollectorEpoch) || b.ReceivedAtMS <= 0 {
 		return result, ErrInvalid
 	}
 	if b.Snapshot.ProcessEpoch == "" {
@@ -172,14 +120,8 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 	out := []TunnelMapping{}
 	remaining := budget
 	err := s.maintenanceCall(ctx, func(tx *sql.Tx) error {
-		owners, agent, err := tunnelOwners(tx, b)
-		if err != nil {
-			return err
-		}
+		var err error
 		sourceKey := "server"
-		if agent.node != nil {
-			sourceKey = "client:" + *agent.node + ":" + agent.epoch
-		}
 		snap := b.Snapshot
 		var rowsCount int
 		if err = tx.QueryRow(`SELECT count(*) FROM tunnel_events`).Scan(&rowsCount); err != nil {
@@ -243,30 +185,17 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 		}
 		mappings := map[string]TunnelMapping{}
 		upsert := func(o shared.TunnelObject) (TunnelMapping, error) {
-			var owner tunnelOwner
-			if snap.Source == "client" {
-				owner = agent
-			} else if o.Identity.RawClientID != nil {
-				owner = owners[tunnelHash(&shared.FRPBinding{ServerID: o.Identity.ServerID, User: o.Identity.User, RawClientID: *o.Identity.RawClientID})]
-			}
 			keyIdentity := o.Identity
-			keyIdentity.Protocol = ""
 			quality := o.Identity.Quality
-			// Unbound or mismatching Agent claims remain scoped to this native instance.
 			isolated := ""
-			if snap.Source == "client" && !tunnelSameBinding(owner.binding, o.Identity) || quality != "stable" {
+			if quality != "stable" {
 				quality = "instance_only"
 				isolated = sourceKey + ":" + snap.ProcessEpoch + ":" + o.InstanceID
 			}
-			epoch := owner.epoch
-			if epoch == "" {
-				epoch = "0"
-			}
 			logical := tunnelHash(struct {
-				Epoch    string
 				Identity shared.TunnelIdentity
 				Isolated string
-			}{epoch, keyIdentity, isolated})
+			}{keyIdentity, isolated})
 			var tid string
 			err := tx.QueryRow(`SELECT tunnel_id FROM tunnels WHERE logical_key=?`, logical).Scan(&tid)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -277,11 +206,11 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 				if count >= MaxTunnelInstances {
 					return TunnelMapping{}, ErrTunnelCapacity
 				}
-				var node any
-				if owner.node != nil {
-					node = *owner.node
+				key := ""
+				if o.Identity.RawClientID != nil {
+					key = shared.ClientKey(o.Identity.ServerID, o.Identity.User, *o.Identity.RawClientID, o.Identity.Temporary)
 				}
-				res, e := tx.Exec(`INSERT INTO tunnels(logical_key,node_id,binding_epoch,server_id,user_name,raw_client_id,kind,raw_name,identity_quality,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, logical, node, epoch, o.Identity.ServerID, o.Identity.User, o.Identity.RawClientID, o.Identity.Kind, o.Identity.RawName, quality, b.ReceivedAtMS)
+				res, e := tx.Exec(`INSERT INTO tunnels(client_key,logical_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?)`, key, logical, o.Identity.ServerID, o.Identity.User, o.Identity.RawClientID, o.Identity.Kind, o.Identity.RawName, quality, b.ReceivedAtMS)
 				if e != nil {
 					return TunnelMapping{}, e
 				}
@@ -290,12 +219,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 			} else if err != nil {
 				return TunnelMapping{}, err
 			}
-			// Binding epochs are part of the source scope on both sides. A controller
-			// rebind ends association, not native forwarding; it must never move history.
 			instanceSource := sourceKey
-			if snap.Source == "server" {
-				instanceSource += "::" + epoch
-			}
 			var iid, generation, origin, stateKey string
 			err = tx.QueryRow(`SELECT instance_id,generation,origin_json,state_key FROM tunnel_instances WHERE source_key=? AND process_epoch=? AND native_instance_id=?`, instanceSource, snap.ProcessEpoch, o.InstanceID).Scan(&iid, &generation, &origin, &stateKey)
 			data, _ := json.Marshal(o)
@@ -396,6 +320,10 @@ func (s *Store) PruneTunnels(ctx context.Context) error {
 		return ErrTunnelBusy
 	}
 	return s.maintenanceCall(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM frps_client_events WHERE event_id IN(
+    SELECT event_id FROM frps_client_events WHERE occurred_at_ms<? ORDER BY event_id LIMIT 512)`, s.cfg.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
+			return err
+		}
 		var count int
 		if err := tx.QueryRow(`SELECT count(*) FROM tunnel_events`).Scan(&count); err != nil {
 			return err

@@ -50,6 +50,27 @@ class TransportFixtureTests(unittest.TestCase):
                     with self.assertRaises(SmokeFailure):
                         fixture.require_rejection(child, server, 1, "untrusted_ca", 1)
 
+    def test_mtls_requires_specific_evidence_when_client_loses_alert(self):
+        kind = "client_certificate"
+        child = SimpleNamespace(process=SimpleNamespace(returncode=1, poll=lambda: 1),
+                                reader=SimpleNamespace(join=lambda **_: None), logged_in=threading.Event(),
+                                failures={kind: threading.Event()})
+        for message, accepted in ((b"connection reset by peer", False), (b"tls: bad certificate", False),
+                                  (b"tls: client didn't provide a certificate", True)):
+            server = fixture.ObservedChild.__new__(fixture.ObservedChild)
+            server.ensure_running = lambda: None
+            server.failure_markers = fixture.MISSING_CERTIFICATE
+            server.failures = {kind: threading.Event()}
+            server.registered, server.logged_in = threading.Event(), threading.Event()
+            server.process = SimpleNamespace(stdout=Chunks([message[:8], message[8:]]))
+            server._read_output()
+            with self.subTest(message=message), patch.object(fixture, "port_open", return_value=False):
+                if accepted:
+                    fixture.require_rejection(child, server, 1, kind, .1)
+                else:
+                    with self.assertRaises(SmokeFailure):
+                        fixture.require_rejection(child, server, 1, kind, .1)
+
     def test_business_payload_is_exact(self):
         with fixture.transport_echo_server() as port:
             fixture.require_payload(port)

@@ -33,11 +33,17 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件为常规�
 探测默认关闭，显式启用才协商 `ping.v1`；私网额外授权与 DNS/拨号/队列限额见
 [probe/README.md](probe/README.md)。只有配置的目标会被测量，不执行远程命令。
 
+## 原生配置与监控
+
+Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 仅保留只读运行状态，主控中的主机摘要显示是否连接、代理总数和运行数。客户端上报不决定当前 frps 代理的归属。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
+
+旧安装如启用 `[telemetry.configManagement]`，先使用它的原版本完成未决操作并退出托管。核对原生 `store.path` 和实际文件后移除旧段。新版拒绝启动仍启用托管的 Agent，避免静默跳过未完成的状态恢复。
+
 ## 公网出口地址
 
 本机网卡地址仍由 `Facts()` 采集；公网出口由 `address/` 独立后台获取。公网出口用于描述
 Agent 发起连接时外部服务观测到的地址，NAT 下可与本机内网地址不同，不证明此地址能接收入站连接。
-FRP 隧道的访问入口沿用原生配置和运行状态，节点身份继续使用已有凭据及 clientID。
+FRP 隧道的访问入口沿用原生配置和运行状态，节点身份只使用监控凭据。clientID 用于原生 FRP 登记。
 
 缺省未配置 `[telemetry.publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
 IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，禁用环境代理和重定向，

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 const columns = `id,name,public_note,private_note,is_public,publish_billing,publish_traffic_plan,
@@ -22,30 +20,24 @@ traffic_reset_mode,traffic_reset_day,traffic_reset_timezone,traffic_period_start
 traffic_period_end_at_ms,traffic_period_rx_bytes,traffic_period_tx_bytes,traffic_adjustment_bytes,
 traffic_period_partial,traffic_day,traffic_today_rx_bytes,traffic_today_tx_bytes,traffic_today_partial,
 counter_boot_id,counter_interface,counter_rx_bytes,counter_tx_bytes,counter_received_at_ms,
-config_revision,created_at_ms,updated_at_ms,token_sha256,frp_binding`
+config_revision,created_at_ms,updated_at_ms,token_sha256`
 
 type scanner interface{ Scan(...any) error }
 
 func scanNode(row scanner) (*Node, error) {
 	n := new(Node)
-	var binding *string
 	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic, &n.PublishBilling, &n.PublishTrafficPlan,
 		&n.PriceMinor, &n.Currency, &n.BillingCycle, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
 		&n.TrafficResetMode, &n.TrafficResetDay, &n.TrafficResetTimezone, &n.TrafficPeriodStartAtMS,
 		&n.TrafficPeriodEndAtMS, &n.TrafficPeriodRXBytes, &n.TrafficPeriodTXBytes, &n.TrafficAdjustmentBytes,
 		&n.TrafficPeriodPartial, &n.TrafficDay, &n.TrafficTodayRXBytes, &n.TrafficTodayTXBytes, &n.TrafficTodayPartial,
 		&n.CounterBootID, &n.CounterInterface, &n.CounterRXBytes, &n.CounterTXBytes, &n.CounterReceivedAtMS,
-		&n.ConfigRevision, &n.CreatedAtMS, &n.UpdatedAtMS, &n.TokenSHA256, &binding)
+		&n.ConfigRevision, &n.CreatedAtMS, &n.UpdatedAtMS, &n.TokenSHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
-	}
-	if binding != nil {
-		if err = json.Unmarshal([]byte(*binding), &n.Binding); err != nil {
-			return nil, err
-		}
 	}
 	return n, nil
 }
@@ -58,18 +50,13 @@ func readNode(tx *sql.Tx, id string) (*Node, error) {
 }
 
 func nodeArgs(n *Node) []any {
-	var binding any
-	if n.Binding != nil {
-		data, _ := json.Marshal(n.Binding)
-		binding = string(data)
-	}
 	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic, n.PublishBilling, n.PublishTrafficPlan,
 		n.PriceMinor, n.Currency, n.BillingCycle, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
 		n.TrafficResetMode, n.TrafficResetDay, n.TrafficResetTimezone, n.TrafficPeriodStartAtMS,
 		n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes,
 		n.TrafficPeriodPartial, n.TrafficDay, n.TrafficTodayRXBytes, n.TrafficTodayTXBytes, n.TrafficTodayPartial,
 		n.CounterBootID, n.CounterInterface, n.CounterRXBytes, n.CounterTXBytes, n.CounterReceivedAtMS,
-		n.ConfigRevision, n.CreatedAtMS, n.UpdatedAtMS, n.TokenSHA256, binding}
+		n.ConfigRevision, n.CreatedAtMS, n.UpdatedAtMS, n.TokenSHA256}
 }
 
 func saveNode(tx *sql.Tx, n *Node) error {
@@ -166,21 +153,11 @@ func validateHash(hash string) error {
 	return nil
 }
 
-func validateBinding(b *shared.FRPBinding) error {
-	if b != nil && b.Validate() != nil {
-		return fmt.Errorf("%w: invalid FRP binding", ErrInvalid)
-	}
-	return nil
-}
-
-func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string, binding *shared.FRPBinding) (*Node, error) {
+func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string) (*Node, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
 	if err := validateHash(hash); err != nil {
-		return nil, err
-	}
-	if err := validateBinding(binding); err != nil {
 		return nil, err
 	}
 	var result *Node
@@ -193,7 +170,7 @@ func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string, bin
 			return fmt.Errorf("%w: node limit exceeded", ErrConflict)
 		}
 		now := s.cfg.Now()
-		n := &Node{NodeConfig: cfg, TokenSHA256: hash, Binding: binding, TrafficPeriodRXBytes: "0", TrafficPeriodTXBytes: "0", TrafficAdjustmentBytes: "0", TrafficTodayRXBytes: "0", TrafficTodayTXBytes: "0", ConfigRevision: 1, CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli()}
+		n := &Node{NodeConfig: cfg, TokenSHA256: hash, TrafficPeriodRXBytes: "0", TrafficPeriodTXBytes: "0", TrafficAdjustmentBytes: "0", TrafficTodayRXBytes: "0", TrafficTodayTXBytes: "0", ConfigRevision: 1, CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli()}
 		s.refresh(n, now)
 		args := nodeArgs(n)[1:]
 		res, err := tx.Exec("INSERT INTO nodes ("+strings.Join(strings.Split(columns, ",")[1:], ",")+") VALUES ("+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+")", args...)
@@ -346,25 +323,6 @@ func (s *Store) RotateToken(ctx context.Context, id, hash string) error {
 	})
 }
 
-func (s *Store) SetBinding(ctx context.Context, id string, binding *shared.FRPBinding, expectedRevision int64) error {
-	if err := validateBinding(binding); err != nil {
-		return err
-	}
-	return s.call(ctx, func(tx *sql.Tx) error {
-		n, err := readNode(tx, id)
-		if err != nil {
-			return err
-		}
-		if expectedRevision <= 0 || n.ConfigRevision != expectedRevision {
-			return ErrConflict
-		}
-		n.Binding = binding
-		n.ConfigRevision++
-		n.UpdatedAtMS = s.cfg.Now().UnixMilli()
-		return saveNode(tx, n)
-	})
-}
-
 type probeDocument struct {
 	Version uint64            `json:"version"`
 	Nodes   []json.RawMessage `json:"nodes"`
@@ -467,12 +425,6 @@ func (s *Store) DeleteNode(ctx context.Context, id string) error {
 			if _, err = tx.Exec("UPDATE settings SET probe_json=? WHERE id=1", string(data)); err != nil {
 				return err
 			}
-		}
-		// Membership changes invalidate an editor's earlier group snapshot.
-		// The following node deletion removes these links through foreign keys.
-		if _, err = tx.Exec(`UPDATE node_groups SET config_revision=config_revision+1
- WHERE id IN (SELECT group_id FROM node_group_members WHERE node_id=?)`, id); err != nil {
-			return err
 		}
 		_, err = tx.Exec("DELETE FROM nodes WHERE id=?", id)
 		return err

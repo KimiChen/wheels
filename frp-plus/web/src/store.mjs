@@ -1,7 +1,7 @@
 import {UNKNOWN, decimal, percent} from "./format.mjs";
 import {validNodeID, nodeGroups, hardwareValue} from "./node-data.mjs";
 
-export const ALL_GROUPS = "all", UNGROUPED = "ungrouped";
+export const ALL_GROUPS = "all";
 export const groupKey = id => `group:${id}`;
 
 // Identity is the server-generated numeric SQLite ID, transmitted as a decimal string.
@@ -11,25 +11,22 @@ export function snapshot(data) {
   for (const node of data.nodes) {
     if (!node || !validNodeID(node.id) || seen.has(node.id) || typeof node.name !== "string" ||
         !["online", "offline", "waiting"].includes(node.session) || !["fresh", "stale", "waiting"].includes(node.freshness)) throw new Error("invalid node");
-    if (node.groups !== undefined && (!Array.isArray(node.groups) || nodeGroups(node).length !== node.groups.length)) throw new Error("invalid node groups");
+    if (node.groups !== undefined && (!Array.isArray(node.groups) || node.groups.length > 1 || nodeGroups(node).length !== node.groups.length)) throw new Error("invalid node groups");
     seen.add(node.id);
   }
   return data;
 }
-// The public nodes are the entire source of the directory and counts. Groups
-// belonging only to hidden nodes can never enter this list.
+// Overview supplies one region per node. Regional monitors have no filter.
 export function groupOptions(nodes) {
   const groups = new Map();
-  let ungrouped = 0;
   for (const node of nodes) {
     const memberships = nodeGroups(node);
-    if (!memberships.length) ungrouped++;
     for (const group of memberships) {
       if (!groups.has(group.id)) groups.set(group.id, {key: groupKey(group.id), name: group.name, count: 0});
       groups.get(group.id).count++;
     }
   }
-  return [{key: ALL_GROUPS, name: "全部", count: nodes.length}, {key: UNGROUPED, name: "未分组", count: ungrouped},
+  return [{key: ALL_GROUPS, name: "全部", count: nodes.length},
     ...[...groups].sort(([a], [b]) => BigInt(a) < BigInt(b) ? -1 : 1).map(([, group]) => group)];
 }
 export function resolveGroupSelection(selected, options) { return options.some(group => group.key === selected) ? selected : ALL_GROUPS; }
@@ -39,7 +36,7 @@ export function select(nodes, query = "", selectedGroup = ALL_GROUPS) {
     if (!node.name.toLocaleLowerCase("zh-CN").includes(text)) return false;
     if (selectedGroup === ALL_GROUPS) return true;
     const groups = nodeGroups(node);
-    return selectedGroup === UNGROUPED ? groups.length === 0 : groups.some(group => groupKey(group.id) === selectedGroup);
+    return groups.some(group => groupKey(group.id) === selectedGroup);
   });
 }
 export const sortOptions = [

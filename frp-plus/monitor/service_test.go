@@ -234,7 +234,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig(name), tokenHash(token), nil)
+	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig(name), tokenHash(token))
 	if err != nil {
 		t.Fatal(err)
 	}

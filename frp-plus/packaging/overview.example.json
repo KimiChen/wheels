@@ -1,0 +1,26 @@
+{
+  "bindAddr": "127.0.0.1",
+  "bindPort": 7402,
+  "pushIntervalSeconds": 2,
+  "staleAfterSeconds": 15,
+  "regions": [
+    {
+      "id": 1,
+      "name": "香港",
+      "endpoint": "https://hk.example.invalid",
+      "adminURL": "https://hk.example.invalid/admin/"
+    },
+    {
+      "id": 2,
+      "name": "日本",
+      "endpoint": "https://jp.example.invalid",
+      "adminURL": "https://jp.example.invalid/admin/"
+    },
+    {
+      "id": 3,
+      "name": "美国",
+      "endpoint": "https://us.example.invalid",
+      "adminURL": "https://us.example.invalid/admin/"
+    }
+  ]
+}
