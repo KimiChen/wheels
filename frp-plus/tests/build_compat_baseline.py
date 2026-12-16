@@ -16,6 +16,9 @@ from build_original import frp
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_COMMIT = "23851a2298eac85e384c8ba61cb9ba89710d24e5"
+# The fixed revision predates the overview overlay; its inventory is checked
+# against the overlay set it was built from, not the current one.
+BASELINE_OVERLAYS = ("agent", "monitor", "shared", "web")
 
 
 def baseline_archive(root: Path = ROOT) -> bytes:
@@ -45,7 +48,7 @@ def verify_baseline(agent: Path, server: Path, manifest_path: Path, root: Path =
         archived = Path(temp)
         frp.extract_archive(archive, archived)
         expected_patches = {name: frp.digest(data) for name, data in frp.patch_inputs(archived)}
-        expected_overlays = {name: frp.digest(data) for name, (data, _) in frp.overlay_inputs(archived).items()}
+        expected_overlays = {name: frp.digest(data) for name, (data, _) in frp.overlay_inputs(archived, BASELINE_OVERLAYS).items()}
         if (manifest.get("upstream") != frp.load_lock(archived) or manifest.get("patches") != expected_patches
                 or manifest.get("overlays") != expected_overlays):
             raise frp.PipelineError("Old Plus inputs differ from the fixed revision")

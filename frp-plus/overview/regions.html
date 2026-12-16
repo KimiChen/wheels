@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+  <title>FRP Plus · 地域主控</title>
+  <script src="/assets/theme.js"></script><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/script.js"></script>
+</head>
+<body class="fm-page">
+  <a class="wsk-skip-link" href="#main">跳到主要内容</a>
+  <svg class="wsk-icon-sprite fm-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-7h5"/></symbol>
+    <symbol id="arrow-left" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></symbol>
+    <symbol id="theme" viewBox="0 0 24 24"><path d="M20.7 13.5A9 9 0 0 1 10.5 3.3 9 9 0 1 0 20.7 13.5Z"/></symbol>
+  </defs></svg>
+  <header class="wsk-topbar fm-topbar"><div class="fm-topbar-inner">
+    <div class="fm-top-brand"><a class="wsk-brand fm-brand" href="/" aria-label="FRP Plus 首页"><span class="wsk-brand-mark fm-brand-mark"><svg class="wsk-icon" aria-hidden="true"><use href="#pulse"/></svg></span><span>FRP <b>Plus</b></span></a><span class="fm-top-label">地域主控</span></div>
+    <div class="fm-top-actions">
+      <a class="fm-top-link" href="/" aria-label="状态面板" title="状态面板"><svg class="wsk-icon" aria-hidden="true"><use href="#arrow-left"/></svg><span>状态面板</span></a>
+      <button class="wsk-icon-button fm-theme" data-theme-toggle data-js-only type="button" aria-label="切换主题"><svg class="wsk-icon" aria-hidden="true"><use href="#theme"/></svg></button>
+    </div>
+  </div></header>
+  <main id="main" tabindex="-1">
+    <div class="wsk-page-head"><div><h1>地域主控</h1><p>汇总面板只读。节点、凭据、探测和 FRP 详情在各地域主控的管理页维护。</p></div></div>
+    <div class="wsk-table-wrap"><table class="wsk-table">
+      <thead><tr><th scope="col">地域</th><th scope="col">数据状态</th><th scope="col">节点数</th><th scope="col">最近快照（UTC）</th><th scope="col">管理页</th></tr></thead>
+      <tbody>
+        {{range .Regions}}<tr>
+          <th scope="row">{{.Name}}</th>
+          <td><span class="wsk-badge {{.Tone}}">{{.Label}}</span></td>
+          <td>{{.Nodes}}</td>
+          <td>{{.LastSnapshot}}</td>
+          <td>{{if .AdminURL}}<a href="{{.AdminURL}}" rel="noopener noreferrer">打开管理页</a>{{else}}未配置{{end}}</td>
+        </tr>{{end}}
+      </tbody>
+    </table></div>
+  </main>
+  <footer class="fm-footer"><div class="fm-footer-inner">
+    <span class="fm-footer-copyright">© 2026 FRP Plus · Built with FRP Plus.</span>
+    <a class="fm-footer-source" href="https://github.com/KimiChen/wheels/tree/main/frp-plus" target="_blank" rel="noopener noreferrer">KimiChen / frp-plus</a>
+  </div></footer>
+</body>
+</html>

@@ -2,7 +2,8 @@
 
 基于 FRP 的主机与隧道监控。节点运行 `frp-plus-agent`（frpc + 采集），主控运行
 `frp-plus-server`（frps + API + 网页），各一个进程。原生穿透、Dashboard 和
-wire v1/v2 保留；监控使用独立 HTTPS/WSS，不经自身隧道。
+wire v1/v2 保留；监控使用独立 HTTPS/WSS，不经自身隧道。多个主控可由独立的
+`frp-plus-overview` 合并成一个只读总览，见[多主控汇总](#多主控汇总)。
 
 系统采用 SQLite 配置与业务存储、内存实时状态、可选内嵌 VictoriaMetrics 历史和
 GitHub 管理登录。当前控制库为 v12，支持从 v4 至 v11 升级，保留节点、凭据和当前流量。
@@ -825,6 +826,20 @@ Service、绑定区间及声明的对象变更关联为 `declared_change`，不�
 当前状态新鲜度独立于主机指标；主控重启后的持久摘要先显示 stale，收到新观察才恢复
 fresh。历史查询有 3 秒预算、固定字段和有界结果，不返回原生配置或原始错误文本。
 
+## 多主控汇总
+
+按地域各部署一个主控时，`frp-plus-overview` 从每个主控的 `/events/public` 读取公开快照，
+用相同格式重新提供 `/api/public/v1/nodes`、`/events/public` 和节点历史接口，并直接使用
+主控内嵌的公开网页，因此总览与单个主控的首页、节点详情是同一套界面。
+
+- 节点 ID 改写为 `地域编号 × 10 亿 + 主控内 ID`，保证跨主控唯一且仍是纯数字。
+- 节点分组替换为所属地域，页面上的分组筛选即地域筛选；主控自己的分组不进入总览。
+- 主控失联时保留其最后一份快照并标为数据过期，分组名加“（主控失联）”，不把设备判为离线。
+- 只读：不接入 Agent、没有数据库和管理功能；`/admin/` 列出各地域主控及其管理页链接。
+
+各主控互不依赖，汇总程序停止只影响总览页面。配置、合并规则、接口和部署边界见
+[overview/README.md](overview/README.md)。
+
 ## 模块与职责
 
 | 模块 | 职责与详细说明 |
@@ -834,6 +849,7 @@ fresh。历史查询有 3 秒预算、固定字段和有界结果，不返回原
 | `monitor/control` | SQLite 配置、当前流量账本、审计、隧道事件及串行事务 |
 | [monitor/store](monitor/store/README.md) | 可选主机、TCP 探测与隧道指标历史，有界异步队列和窗口聚合 |
 | [shared](shared/README.md) | 帧、质量标记、会话/序号、浏览器整数表示和可信绑定契约 |
+| [overview](overview/README.md) | 独立程序 `frp-plus-overview`：合并多个主控的公开数据，复用同一套公开网页 |
 | [web](web/README.md) | 嵌入式 HTML/CSS/ES Modules 页面，复用 web-standard-kit，无 CDN 或 Node 运行服务 |
 | [scripts](scripts/README.md) | 固定源码构建、本地初始化；[发布与备份](packaging/README.md) |
 
@@ -1027,7 +1043,7 @@ TCP 探测不是 ICMP 丢包检测；默认只允许公网单播，私网/回环
 ## 构建与验证
 
 固定源码身份见 [upstream.lock](upstream.lock)。[补丁](patches/README.md) 只修改必要
-上游接入点，Overlay 映射 `agent/monitor/shared/web`；源码缓存不提交。运行程序不需要
+上游接入点，Overlay 映射 `agent/monitor/shared/web/overview`；源码缓存不提交。运行程序不需要
 Node.js、独立 TSDB 或外部网页资源。
 
 ```sh

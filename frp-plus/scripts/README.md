@@ -25,7 +25,7 @@ python3 scripts/frp.py package
 | --- | --- |
 | `prepare` | 严格校验锁文件，获取并核验上游 annotated tag 和 Commit，在临时目录应用补丁和映射扩展，成功后发布源码树 |
 | `test` | 重新 prepare，运行 `pkg/config/...`、`pkg/msg/...`、`pkg/util/...`、`pkg/metrics/...`、`client/...`（含 Proxy/Visitor）、`server/...` 和所有 `extension/frpmonitor/...` 本机 Go 测试；不运行 Docker/e2e |
-| `build` | 重新 prepare，构建原生 frpc/frps Dashboard，再构建 Linux amd64 和 arm64 两套二进制 |
+| `build` | 重新 prepare，构建原生 frpc/frps Dashboard，再构建 Linux amd64 和 arm64 两套二进制（各含 agent、server、overview 三个程序） |
 | `build --native` | 使用本机 OS/架构，供本地 smoke；支持 macOS/Linux amd64/arm64 |
 | `build --target linux/amd64` | 只构建指定目标；可重复 `--target`，不能与 `--native` 同用 |
 | `package` | 重新完成两个 Linux 目标的构建，生成两个 tar.gz 及外部 `SHA256SUMS` |
@@ -54,7 +54,7 @@ python3 scripts/frp.py package
 .cache/go-mod/                   Go module 缓存
 .cache/npm/                      npm 缓存
 .cache/web-assets/               原生 Dashboard 编译结果缓存
-dist/linux-amd64/               frp-plus-agent、frp-plus-server、BUILD.json
+dist/linux-amd64/               frp-plus-agent、frp-plus-server、frp-plus-overview、BUILD.json
 dist/linux-arm64/               同上
 dist/<本机OS>-<本机架构>/         --native 产物
 ```
@@ -70,8 +70,10 @@ dist/<本机OS>-<本机架构>/         --native 产物
   旧的已验证树，但命令仍失败。未带工具元数据的目录不会被删除。
 - `patches/series` 按列出的顺序应用补丁，先 `git apply --check` 再应用。
   文件名必须为 `0001-name.patch` 形式，不允许重复项、路径穿越或补丁 symlink。
-- 仅将 `agent/`、`monitor/`、`shared/`、`web/` 映射到
+- 仅将 `agent/`、`monitor/`、`shared/`、`web/`、`overview/` 映射到
   `extension/frpmonitor/`；使用上游 `github.com/fatedier/frp` module。
+  `frp-plus-overview` 从 `extension/frpmonitor/overview/cmd/frp-plus-overview` 构建，
+  不带 frpc/frps 构建标签，只依赖标准库和内嵌公开网页。
   扩展中的 symlink、`.env*`、依赖目录和嵌套 Go module 会被拒绝。
 - 原生 Dashboard 来自同一固定上游源码的 `web/frpc` 与 `web/frps`，使用该树
   的 `web/package-lock.json` 执行 `npm ci` 及两个 workspace 的 `npm run build`。
@@ -86,11 +88,11 @@ dist/<本机OS>-<本机架构>/         --native 产物
   构建脚本/补丁/扩展摘要、原生网页资源摘要以及二进制摘要。
 - 重现构建要求相同源码、依赖、操作系统、Go/Node/npm 工具链及构建条件；不承诺
   不同工具链版本逐字节相同。tar.gz 文件排序、权限、所有者和时间戳固定。
-- 每个架构的两个二进制均成功后才替换其目录。构建失败时旧架构产物可能保留，
+- 每个架构的三个二进制均成功后才替换其目录。构建失败时旧架构产物可能保留，
   多架构构建也可能只完成前一个目标；应以命令退出码和最终 JSON 为成功依据，
   不将失败后残留目录当作本轮成功产物。
 
-发布包只包含两个二进制、`BUILD.json`、`LICENSE`、`LICENSE.monitor-probe`、`THIRD_PARTY_NOTICES.md`、
+发布包只包含三个二进制、`BUILD.json`、`LICENSE`、`LICENSE.monitor-probe`、`THIRD_PARTY_NOTICES.md`、
 `upstream.lock`、SQLite/TSDB 依赖许可证 `licenses/`、`scripts/ops.py`、`scripts/local.py`、
 `monitor/control/schema.sql`、
 `packaging/README.md`、`packaging/nginx.conf.example`、`.env.example`、说明及包内 `SHA256SUMS`。许可证使用

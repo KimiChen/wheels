@@ -47,7 +47,7 @@ class CompatibilityTests(unittest.TestCase):
                 "tag_object": "1" * 40, "commit": "2" * 40, "license": "Apache-2.0"}
         files = {"upstream.lock": "".join(f"{key} = {json.dumps(value)}\n" for key, value in lock.items()).encode(),
                  "patches/series": b"0001-fixture.patch\n", "patches/0001-fixture.patch": b"archived patch",
-                 **{name + "/fixture": name.encode() for name in frp.OVERLAYS}}
+                 **{name + "/fixture": name.encode() for name in baseline.BASELINE_OVERLAYS}}
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode="w") as archive:
             for name, data in files.items():
@@ -61,7 +61,7 @@ class CompatibilityTests(unittest.TestCase):
         manifest = {"plus_baseline": {"commit": baseline.BASELINE_COMMIT, "source_verified_clean": True,
                                       "archive_sha256": frp.digest(data)}, "upstream": lock,
                     "patches": {"0001-fixture.patch": frp.digest(files["patches/0001-fixture.patch"])},
-                    "overlays": {name + "/fixture": frp.digest(name.encode()) for name in frp.OVERLAYS},
+                    "overlays": {name + "/fixture": frp.digest(name.encode()) for name in baseline.BASELINE_OVERLAYS},
                     "binaries": {"frp-plus-agent": frp.digest(agent.read_bytes()), "frp-plus-server": frp.digest(server.read_bytes())}}
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return agent, server, manifest_path, manifest, data

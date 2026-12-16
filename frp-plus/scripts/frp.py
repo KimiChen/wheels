@@ -21,7 +21,15 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFICIAL_REPOSITORY = "https://github.com/fatedier/frp.git"
-OVERLAYS = ("agent", "monitor", "shared", "web")
+OVERLAYS = ("agent", "monitor", "shared", "web", "overview")
+# Product name, Go package and build tag. The overview is a separate program in
+# the same module: it reuses the embedded web application but links no FRP code.
+BINARIES = (
+    ("frp-plus-agent", "./cmd/frpc", "frpc"),
+    ("frp-plus-server", "./cmd/frps", "frps"),
+    ("frp-plus-overview", "./extension/frpmonitor/overview/cmd/frp-plus-overview", ""),
+)
+BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
 BASELINE = "P4 SQLite node control, GitHub administration and optional embedded TSDB"
 LOCK_KEYS = {"schema_version", "repository", "tag", "tag_object", "commit", "license"}
@@ -156,9 +164,10 @@ def patch_inputs(root: Path) -> list[tuple[str, bytes]]:
     return result
 
 
-def overlay_inputs(root: Path) -> dict[str, tuple[bytes, int]]:
+def overlay_inputs(root: Path, names: tuple[str, ...] = OVERLAYS) -> dict[str, tuple[bytes, int]]:
+    # names lets a caller inventory an older revision that predates a later overlay.
     result = {}
-    for name in OVERLAYS:
+    for name in names:
         directory = root / name
         if directory.is_symlink() or not directory.is_dir():
             raise PipelineError(f"Missing or symlink overlay directory: {name}")
@@ -453,13 +462,13 @@ class Pipeline:
             staging = Path(tempfile.mkdtemp(prefix=".build-", dir=self.output))
             try:
                 target_env = {**env, "GOOS": goos, "GOARCH": goarch, "SOURCE_DATE_EPOCH": str(prepared["source_date_epoch"])}
-                for name, command in (("frp-plus-agent", "frpc"), ("frp-plus-server", "frps")):
+                for name, package, tag in BINARIES:
                     print(f"Building {name} ({target}, P4 monitoring)...", file=sys.stderr, flush=True)
                     run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
-                         "-tags", command, "-o", str(staging / name), "./cmd/" + command], cwd=self.source, env=target_env, capture=False)
+                         *(("-tags", tag) if tag else ()), "-o", str(staging / name), package], cwd=self.source, env=target_env, capture=False)
                 manifest = {key: value for key, value in prepared.items() if key != "source_dir"}
                 manifest.update({"target": target, "go_version": toolchain, "native_web_assets": assets,
-                                 "binaries": {name: digest(read_regular(staging / name)) for name in ("frp-plus-agent", "frp-plus-server")}})
+                                 "binaries": {name: digest(read_regular(staging / name)) for name in BINARY_NAMES}})
                 (staging / "BUILD.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
                 if destination.exists():
                     shutil.rmtree(destination)
@@ -476,7 +485,7 @@ class Pipeline:
         for directory in built["output_dirs"]:
             source = Path(directory)
             manifest = json.loads(read_regular(source / "BUILD.json"))
-            payload = {name: read_regular(source / name) for name in ("frp-plus-agent", "frp-plus-server", "BUILD.json")}
+            payload = {name: read_regular(source / name) for name in (*BINARY_NAMES, "BUILD.json")}
             payload.update({name: read_regular(self.root / name) for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "upstream.lock")})
             payload["LICENSE.monitor-probe"] = read_regular(self.root / "agent/collect/LICENSE.monitor-probe")
             license_dir = self.root / "monitor/store/licenses"
@@ -489,6 +498,7 @@ class Pipeline:
             payload["README.txt"] = ("frp-plus P4: " + BASELINE + ".\nThese executables retain native frpc/frps CLI and configuration.\n"
                                       "Monitoring is opt-in via [telemetry]/[monitor]; use private credentials and verified TLS.\n"
                                       "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
+                                      "frp-plus-overview is a separate read-only page merging the public data of several monitors.\n"
                                       "Operations and systemd instructions: packaging/README.md; tools require Python 3.11+.\n"
                                       "Build provenance and exact Go version: BUILD.json.\n").encode("utf-8")
             for name in ("scripts/ops.py", "scripts/ops_checkpoint.py", "scripts/ops_history.py", "scripts/ops_server_checkpoint.py", "scripts/local.py", "packaging/README.md", "packaging/backup-set.example.json", "packaging/nginx.conf.example", ".env.example"):
@@ -508,7 +518,7 @@ class Pipeline:
                             for name, data in sorted(payload.items()):
                                 info = tarfile.TarInfo(basename + "/" + name)
                                 info.size = len(data)
-                                info.mode = 0o755 if name in ("frp-plus-agent", "frp-plus-server") else 0o644
+                                info.mode = 0o755 if name in BINARY_NAMES else 0o644
                                 info.mtime = manifest["source_date_epoch"]
                                 archive.addfile(info, io.BytesIO(data))
                 os.replace(temporary, path)

@@ -297,7 +297,7 @@ class PipelineTests(unittest.TestCase):
         pipeline.output.mkdir()
         directory = pipeline.output / "linux-amd64"
         directory.mkdir()
-        for name in ("frp-plus-agent", "frp-plus-server"):
+        for name in frp.BINARY_NAMES:
             (directory / name).write_bytes(b"fixture-binary")
         (directory / "BUILD.json").write_text(json.dumps({"target": "linux/amd64", "source_date_epoch": 1234567890}))
         # Without monitor/store/licenses, packaging must fail rather than omit licenses.
@@ -329,7 +329,7 @@ class PipelineTests(unittest.TestCase):
         for target in ("linux/amd64", "linux/arm64"):
             directory = pipeline.output / target.replace("/", "-")
             directory.mkdir()
-            for name in ("frp-plus-agent", "frp-plus-server"):
+            for name in frp.BINARY_NAMES:
                 (directory / name).write_bytes(b"fixture-binary")
             (directory / "BUILD.json").write_text(json.dumps({"target": target, "source_date_epoch": 1234567890}))
             (directory / ".env").write_text("do-not-package")

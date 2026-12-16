@@ -1,6 +1,7 @@
 # 发布与恢复
 
-`python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含两个二进制、
+`python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含三个二进制
+（`frp-plus-agent`、`frp-plus-server` 及可选使用的 `frp-plus-overview`）、
 固定上游记录、构建信息、校验和、许可原文、下列运维工具、两个控制库 schema SQL、组备份清单模板及 `.env.example`。
 包不包含运行时目录、Token、证书、数据库或本地 `.env`。
 二进制运行不需要 Node、Python 或 SQLite CLI；初始化和备份工具需要 Python 3.11+
@@ -118,6 +119,66 @@ Agent 将两处 `server` 改为 `agent`。生成器只输出unit，安装/启用
 发布前分别验证目标架构的构建、配置与采样。源码 `tests/monitor_smoke.py` 验证控制库、
 数字节点 ID、公开接口和 agent 接入；GitHub OAuth 与管理权限由服务端测试覆盖。
 测试机地址与凭据不写入公开文档。
+
+## 多主控汇总面板
+
+多个地域各有主控时，可在任意一台能访问这些主控的机器上运行 `frp-plus-overview`，
+得到一个只读总览。它不保存数据、不接入 Agent，停止或损坏不影响任何主控；合并规则、
+全部配置项和接口见源码仓库的 `overview/README.md`。
+
+配置是单个 JSON 文件（以下域名为占位值），`id` 确定后不要改给其他地域：
+
+```json
+{
+  "bindAddr": "127.0.0.1",
+  "bindPort": 7402,
+  "regions": [
+    {"id": 1, "name": "上海", "endpoint": "https://sh.example.invalid", "adminURL": "https://sh.example.invalid/admin/"},
+    {"id": 3, "name": "香港", "endpoint": "https://hk.example.invalid", "adminURL": "https://hk.example.invalid/admin/"}
+  ]
+}
+```
+
+```sh
+/opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json
+/opt/frp-plus/frp-plus-overview -c /etc/frp-plus/overview.json
+```
+
+`ops.py systemd` 只生成 server/agent 两种角色，汇总程序使用下面的最小 unit。它没有
+运行目录，只需读取配置文件：
+
+```ini
+[Unit]
+Description=frp-plus overview
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=frp-plus
+ExecStartPre=/opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json
+ExecStart=/opt/frp-plus/frp-plus-overview -c /etc/frp-plus/overview.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+部署时注意三点：
+
+- 页面没有登录。程序默认只监听回环，对外提供时放在 HTTPS 反代后面并按需加来源白名单
+  或统一登录；`/events/public` 需关闭代理缓冲，写法与主控模板中的同名 location 相同。
+- 只有设为公开的节点才会出现在总览里。若不希望主控的公开接口对所有人开放，在各主控的
+  nginx 上把 `/api/public/` 与 `/events/public` 限定为只放行汇总程序所在机器的 IP。
+- 汇总程序对每个主控保持 1 条 SSE 连接，访客的历史查询都从它的 IP 转发，共用主控模板
+  对单一来源的限额。
+
+`GET /api/overview/v1/regions` 返回各地域的数据状态（`connecting`、`live`、`stale`），
+可供外部监控对主控失联报警。
 
 ## 一致备份与恢复
 
