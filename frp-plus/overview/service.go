@@ -361,7 +361,11 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	case http.StatusNotFound:
 		http.NotFound(w, r)
 		return
-	case http.StatusServiceUnavailable:
+	case http.StatusServiceUnavailable, http.StatusTooManyRequests:
+		// A regional reverse proxy limits requests per client address, and
+		// every forwarded query arrives from this service's address. Its 429
+		// therefore means the region is busy, not that the visitor asked too
+		// often or that the answer is broken.
 		http.Error(w, "try later", http.StatusServiceUnavailable)
 		return
 	default:

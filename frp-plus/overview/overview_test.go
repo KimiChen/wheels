@@ -585,6 +585,15 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 	if status, _, _ := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000007/history?window=1h"); status != http.StatusServiceUnavailable {
 		t.Fatalf("busy monitor: status %d", status)
 	}
+	// The regional reverse proxy answers 429 when it rate-limits this service.
+	hongkong.set(func(m *fakeMonitor) {
+		m.history = func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		}
+	})
+	if status, _, _ := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000007/history?window=1h"); status != http.StatusServiceUnavailable {
+		t.Fatalf("rate-limited monitor: status %d", status)
+	}
 }
 
 func TestPagesComeFromTheMonitorWebApplication(t *testing.T) {
