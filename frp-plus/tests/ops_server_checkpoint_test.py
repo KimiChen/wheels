@@ -246,7 +246,6 @@ class NativeServerCheckpointTests(unittest.TestCase):
                   'env_file': self.target_env, 'source_env_file': self.source_env}
         result = ops.restore(self.archive, self.target, **kwargs)
         self.assertEqual(result['state'], 'installed')
-        self.assertFalse((self.target_data / 'control.sqlite.restore-gate.json').exists())
         self.assertEqual((self.target_files / '404.html').read_text(), '<html>retained page</html>')
         self.assertTrue((self.target_data / 'history/empty').is_dir())
         self.assertEqual((self.target_data / 'history/persisted').read_text(), 'offline fixture')

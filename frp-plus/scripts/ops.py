@@ -37,6 +37,9 @@ MAX_CONTEXT_BYTES = 64 * 1024 * 1024
 MAX_CONTEXT_FILE = 1024 * 1024
 MAINTENANCE_TIMEOUT = 60
 HEX_DIGEST = re.compile(r'[0-9a-f]{64}')
+# application_id and user_version of a control database this release wrote. They
+# equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
+DATABASE_IDENTITY = ((1179798836,), (13,))
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 PATH_KEYS = frozenset(('path', 'tokenFile', 'caFile', 'certFile', 'keyFile',
                        'githubClientSecretFile', 'databaseFile', 'historyDataPath'))
@@ -218,14 +221,7 @@ def installation_files(folder, reference_directory=None):
     return files
 
 
-def check_legacy_restore(database):
-    marker = Path(str(database) + '.restore-gate.json')
-    if marker.exists():
-        raise ValueError('finish pending restoration with the original release before backup')
-
-
 def database_snapshot(source, target):
-    check_legacy_restore(source)
     # WAL-aware online backup; never copy the live database/WAL files separately.
     if stat.S_IMODE(source.stat().st_mode) != 0o600:
         raise ValueError('database must be a 0600 file')
@@ -449,9 +445,7 @@ def restore(archive_path, directory, *, offline=False, policy=None, source_polic
         if db.exists():
             with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as connection:
                 integrity_check(connection, time.monotonic() + 30)
-                # Database identity constants; must match monitor/control/schema.sql
-                # and the startup check in monitor/control/store.go.
-                if connection.execute('PRAGMA application_id').fetchone() != (1179798836,) or connection.execute('PRAGMA user_version').fetchone()[0] not in range(4, 14):
+                if (connection.execute('PRAGMA application_id').fetchone(), connection.execute('PRAGMA user_version').fetchone()) != DATABASE_IDENTITY:
                     raise ValueError('unsupported control database schema')
         # Generated TOML uses JSON-compatible quoted strings for file paths.
         for name in ('server.toml', 'agent.toml'):

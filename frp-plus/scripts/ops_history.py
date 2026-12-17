@@ -125,7 +125,7 @@ def tree(api, root_fd, output=None):
 def database_valid(api, path):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
         api.integrity_check(db, time.monotonic() + 30)
-        if db.execute('PRAGMA application_id').fetchone() != (1179798836,) or db.execute('PRAGMA user_version').fetchone()[0] not in range(4, 14):
+        if (db.execute('PRAGMA application_id').fetchone(), db.execute('PRAGMA user_version').fetchone()) != api.DATABASE_IDENTITY:
             raise ValueError('unsupported control database schema')
 
 
@@ -152,7 +152,6 @@ def disk_digest(api, path, target=None):
 
 
 def database_sources(api, folder):
-    api.check_legacy_restore(folder / 'control.sqlite')
     values = {}
     for name in ('control.sqlite', 'control.sqlite-wal'):
         path = folder / name
@@ -166,8 +165,8 @@ def backup(api, folder, output, *, offline):
     context = api.installation_files(folder)
     metadata = api.strict_json(context['installation.json'])
     if 'server' not in metadata['roles']:
-        # Generated Agents have no history or Store. Their
-        # closed top-level file set remains representable by the legacy format.
+        # Generated Agents have no history. Their closed top-level file set
+        # fits the plain archive format.
         return api.backup(folder, output, offline=True)
     if any(b'{{' in context[name] or b'}}' in context[name] for name in ('server.toml', 'agent.toml') if name in context):
         raise ValueError('dynamic configuration dependencies are unsupported')

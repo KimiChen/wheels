@@ -215,7 +215,7 @@ func reserved(path, database string) bool {
 			return true
 		}
 	}
-	return database != "" && (path == database+"-wal" || path == database+"-shm" || path == database+"-journal" || path == database+".restore-gate.json" || strings.HasPrefix(path, database+".restore-completed-"))
+	return database != "" && (path == database+"-wal" || path == database+"-shm" || path == database+"-journal")
 }
 func dependencies(p Policy, c *v1.ServerConfig) ([]string, string, string, string, error) {
 	values := []string{c.Transport.TLS.CertFile, c.Transport.TLS.KeyFile, c.Transport.TLS.TrustedCaFile, c.Custom404Page, c.Monitor.CertFile, c.Monitor.KeyFile, c.Monitor.GitHubClientSecretFile}
@@ -263,7 +263,7 @@ func dependencies(p Policy, c *v1.ServerConfig) ([]string, string, string, strin
 	if reserved(db, "") || reserved(history, "") || reserved(log, "") || reserved(log, db) {
 		return nil, "", "", "", failure("dependency_conflict")
 	}
-	dataPaths := []string{db, history, log, db + ".restore-gate.json"}
+	dataPaths := []string{db, history, log}
 	for i, a := range dataPaths {
 		if a == "" {
 			continue

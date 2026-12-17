@@ -270,7 +270,7 @@ func TestStaticLiteralIndexAndBusinessIdentity(t *testing.T) {
 	}
 }
 func TestReservedProofsAndEnvironmentInputs(t *testing.T) {
-	for _, suffix := range []string{".restore-gate.json", ".restore-completed-012345.json", "-wal", "-shm", "-journal"} {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		t.Run(suffix, func(t *testing.T) {
 			p, _, env, _ := fixture(t, "json", false)
 			raw, _ := os.ReadFile(p.ConfigFile)
@@ -280,7 +280,7 @@ func TestReservedProofsAndEnvironmentInputs(t *testing.T) {
 			raw, _ = json.Marshal(v)
 			testWrite(t, p.ConfigFile, raw)
 			if _, e := Capture(context.Background(), p, env, nil); e == nil {
-				t.Fatal("restore/database sidecar captured as ordinary dependency")
+				t.Fatal("database sidecar captured as ordinary dependency")
 			}
 		})
 	}

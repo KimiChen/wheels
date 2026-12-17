@@ -145,8 +145,6 @@ class ServerBackupNativeTest(unittest.TestCase):
                                    policy=target_policy, source_env_file=env_file, env_file=env_file)
             self.assertEqual(restored['state'], 'installed')
             target_database = target_data / 'control.sqlite'
-            gate = Path(str(target_database) + '.restore-gate.json')
-            self.assertFalse(gate.exists())
             self.assertNotIn(str(source), (destination / 'server.toml').read_text())
             self.assertIn('{{ .Envs.FRP_RESTORE_TEST_PASSWORD }}', (destination / 'server.toml').read_text())
             with closing(sqlite3.connect(target_database)) as db:

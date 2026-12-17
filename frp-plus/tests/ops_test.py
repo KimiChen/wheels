@@ -51,7 +51,7 @@ class OpsTests(unittest.TestCase):
             ops_checkpoint.check_restore_parent(self.root / 'missing-parent')
 
 
-    def test_restore_keeps_client_events_without_reintroducing_legacy_node_fields(self):
+    def test_restore_keeps_client_events(self):
         with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as db, db:
             db.execute("INSERT INTO frps_client_events VALUES (1,'example',?,'demo','cli',0,1,9000000,0,?,1)",
                        ('a' * 64, '11111111-1111-4111-8111-111111111111'))
@@ -60,18 +60,11 @@ class OpsTests(unittest.TestCase):
         with closing(sqlite3.connect(target / 'control.sqlite')) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (13,))
             self.assertEqual(db.execute('SELECT client_id,online FROM frps_client_events').fetchall(), [('cli', 1)])
-            self.assertNotIn('frp_binding', {r[1] for r in db.execute('PRAGMA table_info(nodes)')})
 
-    def test_pending_legacy_gate_and_unsupported_installation_are_not_omitted(self):
-        marker = self.runtime / 'control.sqlite.restore-gate.json'
-        local.private(marker, '{}')
-        for complete in (False, True):
-            with self.assertRaises(ValueError):
-                ops.backup(self.runtime, self.backups / 'pending.tar.gz', complete=complete, offline=True)
-        marker.unlink()
+    def test_unknown_installation_metadata_is_not_backed_up(self):
         (self.runtime / 'installation.json').write_text('{"format":2,"roles":["agent"],"managed":{}}')
         with self.assertRaises(ValueError):
-            ops.backup(self.runtime, self.backups / 'legacy-agent.tar.gz')
+            ops.backup(self.runtime, self.backups / 'unknown-metadata.tar.gz')
 
     def test_rejects_extension_headers_before_unbounded_tar_processing(self):
         for kind, fmt in [('pax', tarfile.PAX_FORMAT), ('gnu', tarfile.GNU_FORMAT)]:
@@ -312,19 +305,8 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT traffic_period_rx_bytes,traffic_adjustment_bytes,private_note FROM nodes').fetchone(), ('9007199254740993', '-3', 'private'))
         db.close()
 
-    def test_restore_keeps_supported_v4_for_startup_migration_and_rejects_other_versions(self):
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
-            database.executescript('PRAGMA user_version=4;')
-            expected_node = database.execute('SELECT * FROM nodes').fetchall()
-            expected_settings = database.execute('SELECT * FROM settings').fetchall()
-        archive = ops.backup(self.runtime, self.backups / 'legacy.tar.gz')
-        restored = ops.restore(archive, self.root / 'legacy-restored')
-        with closing(sqlite3.connect(restored / 'control.sqlite')) as database:
-            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (4,))
-            self.assertEqual(database.execute('SELECT * FROM nodes').fetchall(), expected_node)
-            self.assertEqual(database.execute('SELECT * FROM settings').fetchall(), expected_settings)
-            self.assertEqual(database.execute("SELECT count(*) FROM sqlite_master WHERE name='node_groups'").fetchone(), (0,))
-        for version, application in ((3, 1179798836), (14, 1179798836), (4, 123), (5, 123)):
+    def test_restore_rejects_databases_from_other_releases(self):
+        for version, application in ((12, 1179798836), (14, 1179798836), (13, 123)):
             with self.subTest(version=version, application=application):
                 with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
                     database.executescript(f'PRAGMA user_version={version}; PRAGMA application_id={application};')

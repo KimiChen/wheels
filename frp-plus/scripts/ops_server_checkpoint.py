@@ -142,7 +142,6 @@ def metadata(api, folder):
 
 
 def database_sources(api, path):
-    api.check_legacy_restore(path)
     if Path(str(path) + '-journal').exists():
         raise ValueError('rollback-journal database requires prior clean shutdown')
     values = {}
@@ -457,7 +456,6 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             target, payload, authorization = transform(api, checkpoint, manifest, folder, temporary, server_binary,
                                                        policy, source_policy, env_file, source_env_file)
             database = Path(target['database_file']); history = Path(target['history_path']) if target['history_enabled'] else None
-            gate = Path(str(database) + '.restore-gate.json')
             plan_path = folder.parent / ('.frp-server-restore-' + manifest['checkpoint_id'])
             if folder.exists() and not (plan_path / 'PLAN.json').exists(): raise ValueError('move the stopped master aside before restoration')
             plan_path, lock = plan_lock(api, folder, manifest['checkpoint_id'])
@@ -479,7 +477,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             add(database, checkpoint / 'control/control.sqlite', manifest_entries['control/control.sqlite'], 'database')
             if not authorized(database, authorization) or (history is not None and not authorized(history, authorization, True)):
                 raise ValueError('server data destination is unauthorized')
-            if any(Path(value['target']) == gate or (history is not None and within(Path(value['target']), history)) for value in files):
+            if any(history is not None and within(Path(value['target']), history) for value in files):
                 raise ValueError('server data paths overlap ordinary dependencies')
             if history is not None and (within(database, history) or within(history, database)):
                 raise ValueError('server data paths overlap')
@@ -503,7 +501,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             if existing is not None and existing != plan: raise ValueError('server restore plan or local authorization changed')
             if existing is None:
                 if folder.exists(): raise ValueError('server target installation already exists')
-                for path in (database, gate, *(Path(str(database) + suffix) for suffix in ('-wal', '-shm', '-journal'))):
+                for path in (database, *(Path(str(database) + suffix) for suffix in ('-wal', '-shm', '-journal'))):
                     if path.exists(): raise ValueError('server target database or sidecar already exists')
                 if history is not None and history.exists(): raise ValueError('server target history already exists')
                 for value in files:
