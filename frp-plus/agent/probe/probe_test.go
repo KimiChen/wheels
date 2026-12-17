@@ -65,7 +65,7 @@ func TestMeasureDNSAndFallbackSemantics(t *testing.T) {
 		return a, nil
 	}}}
 	got, present := e.measure(context.Background(), "probe.example:443")
-	if !present || got != 17 || len(attempts) != 2 || attempts[1] != "1.1.1.1:443" {
+	if !present || got != 17.9 || len(attempts) != 2 || attempts[1] != "1.1.1.1:443" {
 		t.Fatalf("DNS/previous failure counted in latency: %v %v %v", got, present, attempts)
 	}
 	e.dep.dial = func(context.Context, string, string) (net.Conn, error) {

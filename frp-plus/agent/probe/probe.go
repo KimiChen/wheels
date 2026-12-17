@@ -265,7 +265,10 @@ func (e *Engine) measure(ctx context.Context, target string) (float64, bool) {
 			return 0, false
 		}
 		if err == nil && withinDeadline {
-			return float64(elapsed.Milliseconds()), true
+			// Microsecond resolution: whole milliseconds would report every
+			// nearby target as 0 ms and hide differences the history chart
+			// draws with one decimal.
+			return float64(elapsed.Microseconds()) / 1000, true
 		}
 	}
 	return -1, attempted

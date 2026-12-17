@@ -4,7 +4,7 @@
 [monitor-probe/agent 的固定版本](https://github.com/monitor-probe/agent/blob/cebc5383abb5963abeb722877a2d82c1a7aea5c6/src/main.rs)，未复制 Rust 源码。
 
 `probeEnabled` 默认关闭；开启后才协商 `ping.v1`。DNS 限时 900ms，每地址 TCP
-握手限时 900ms，最多尝试解析顺序中的三个地址。成功延迟为整毫秒，不包含 DNS
+握手限时 900ms，最多尝试解析顺序中的三个地址。成功延迟以毫秒计、保留到微秒，不包含 DNS
 与前一个地址的失败耗时。普通解析错误或全部握手失败为 `-1`；DNS 超时、任务取消、
 本地目标策略阻止均缺样，不能作为探测失败率的分母。
 
