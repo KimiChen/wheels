@@ -2,6 +2,9 @@ package monitor
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -21,26 +23,59 @@ import (
 const oauthCookie = "frp_monitor_oauth"
 const oauthTTL = 10 * time.Minute
 
-// Bound unfinished OAuth attempts globally and per connection peer. A full
-// share evicts its oldest attempt, including when users share a reverse proxy.
-const maxOAuthPending = 64
-const maxOAuthPendingPerIP = 8
+// Exchanging a code makes this process call GitHub. That many calls may run at
+// once; a callback beyond them fails at once instead of queueing. Limiting each
+// source is the reverse proxy's job.
+const maxOAuthExchanges = 4
 
+// oauthAttempt is one login in progress. It exists only inside the browser's
+// OAuth cookie, sealed so the browser can neither read the verifier nor move
+// the expiry; nothing is kept here between start and callback.
 type oauthAttempt struct {
-	verifier string
-	expires  time.Time
-	ip       string
+	State    string `json:"state"`
+	Verifier string `json:"verifier"`
+	Expires  int64  `json:"expires"`
 }
+
 type githubAuth struct {
 	clientID, secret, callback string
 	allowed                    map[int64]bool
-	pending                    map[string]oauthAttempt
 	client                     *http.Client
-	// Login-start limiter state, guarded by adminState.mu like pending:
-	// the site-wide bucket and the budget of each direct connection source.
-	tokens float64
-	at     time.Time
-	peers  map[string]startBudget
+	// seal's key is drawn at startup and never leaves memory, so a restart
+	// voids the logins still in progress.
+	seal      cipher.AEAD
+	exchanges chan struct{}
+}
+
+func newOAuthSeal() (cipher.AEAD, error) {
+	key := make([]byte, 32)
+	// crypto/rand aborts the process instead of returning an error.
+	rand.Read(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func (g *githubAuth) sealAttempt(attempt oauthAttempt) string {
+	// Two strings and an integer always encode.
+	data, _ := json.Marshal(attempt)
+	return base64.RawURLEncoding.EncodeToString(g.seal.Seal(nil, nil, data, nil))
+}
+
+// openAttempt accepts only a value this process sealed and that has not expired.
+func (g *githubAuth) openAttempt(value string, now time.Time) (oauthAttempt, bool) {
+	var attempt oauthAttempt
+	sealed, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return attempt, false
+	}
+	data, err := g.seal.Open(nil, nil, sealed, nil)
+	if err != nil || json.Unmarshal(data, &attempt) != nil || now.Unix() >= attempt.Expires {
+		return oauthAttempt{}, false
+	}
+	return attempt, true
 }
 
 func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
@@ -55,7 +90,11 @@ func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
 	if len(secret) < 8 || len(secret) > 256 || strings.ContainsAny(secret, "\x00\r\n\t ") {
 		return nil, errors.New("invalid GitHub client secret")
 	}
-	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, pending: map[string]oauthAttempt{}, tokens: 5, at: time.Now(), client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	seal, err := newOAuthSeal()
+	if err != nil {
+		return nil, errors.New("OAuth cookie key unavailable")
+	}
+	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, seal: seal, exchanges: make(chan struct{}, maxOAuthExchanges), client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for _, id := range cfg.GitHubAdminIDs {
 		g.allowed[id] = true
 	}
@@ -72,11 +111,6 @@ func (s *Service) reloadAdmin() {
 	for id, session := range s.admin.sessions {
 		if !now.Before(session.ExpiresAt) {
 			delete(s.admin.sessions, id)
-		}
-	}
-	for id, attempt := range s.admin.github.pending {
-		if !now.Before(attempt.expires) {
-			delete(s.admin.github.pending, id)
 		}
 	}
 }
@@ -147,86 +181,6 @@ func originAuthority(scheme, authority string) (string, bool) {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(port)), true
 }
 
-// clientIP uses the connection peer for the pending-attempt quota only. Proxy
-// headers are not trusted, and this is never part of an authorization decision.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-// A source that connects directly may start two logins at once and one more
-// every ten seconds, the same allowance the packaged reverse-proxy template
-// gives each address. Without it a single address could drain the site-wide
-// start capacity and keep administrators from logging in.
-const (
-	oauthPeerBurst  = 2
-	oauthPeerRefill = 10 * time.Second
-	maxOAuthPeers   = 1024
-)
-
-type startBudget struct {
-	tokens float64
-	at     time.Time
-}
-
-// sharedPeer reports whether the connection peer stands for many visitors: a
-// loopback or explicitly configured reverse proxy. Its visitors cannot be told
-// apart here because forwarded headers are not trusted for quotas, so limiting
-// each of them is left to that proxy and only the site-wide capacity applies.
-// An unparsable peer is treated the same way.
-func (s *Service) sharedPeer(ip string) bool {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() {
-		return true
-	}
-	for _, cidr := range s.cfg.TrustedProxyCIDRs {
-		if prefix, err := netip.ParsePrefix(cidr); err == nil && prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
-
-// allowPeer spends one start from ip's budget. Caller holds adminState.mu.
-func (g *githubAuth) allowPeer(ip string, now time.Time) bool {
-	if g.peers == nil {
-		g.peers = map[string]startBudget{}
-	}
-	budget, known := g.peers[ip]
-	if !known {
-		if len(g.peers) >= maxOAuthPeers {
-			// A source whose budget has refilled is indistinguishable from a
-			// new one, so forgetting it loses nothing.
-			for key, old := range g.peers {
-				if now.Sub(old.at) >= oauthPeerBurst*oauthPeerRefill {
-					delete(g.peers, key)
-				}
-			}
-		}
-		if len(g.peers) >= maxOAuthPeers {
-			// More active sources than the table tracks: memory stays
-			// bounded and the site-wide capacity is the remaining limit.
-			return true
-		}
-		budget = startBudget{tokens: oauthPeerBurst, at: now}
-	}
-	budget.tokens = min(oauthPeerBurst, budget.tokens+now.Sub(budget.at).Seconds()/oauthPeerRefill.Seconds())
-	budget.at = now
-	allowed := budget.tokens >= 1
-	if allowed {
-		budget.tokens--
-	}
-	g.peers[ip] = budget
-	return allowed
-}
-
 func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -246,65 +200,11 @@ func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", 503)
 		return
 	}
-	a := s.admin
-	now := time.Now()
-	ip := clientIP(r)
-	direct := !s.sharedPeer(ip)
-	a.mu.Lock()
-	// Checked before the site-wide capacity so that a throttled source does
-	// not consume it.
-	if direct && !a.github.allowPeer(ip, now) {
-		a.mu.Unlock()
-		w.Header().Set("Retry-After", strconv.Itoa(int(oauthPeerRefill.Seconds())))
-		http.Error(w, "try later", 429)
-		return
-	}
-	a.github.tokens += now.Sub(a.github.at).Seconds() / 3
-	if a.github.tokens > 5 {
-		a.github.tokens = 5
-	}
-	a.github.at = now
-	if a.github.tokens < 1 {
-		a.mu.Unlock()
-		w.Header().Set("Retry-After", "3")
-		http.Error(w, "try later", 429)
-		return
-	}
-	a.github.tokens--
-	// Replacing this browser's attempt already frees a slot. Remove it before
-	// counting pending attempts, so no other browser is evicted unnecessarily.
-	if old, e := r.Cookie(oauthCookie); e == nil {
-		delete(a.github.pending, tokenHash(old.Value))
-	}
-	sameIP := 0
-	oldest, oldestIP := "", ""
-	for key, attempt := range a.github.pending {
-		if !now.Before(attempt.expires) {
-			delete(a.github.pending, key)
-			continue
-		}
-		if attempt.ip == ip {
-			sameIP++
-			if oldestIP == "" || attempt.expires.Before(a.github.pending[oldestIP].expires) {
-				oldestIP = key
-			}
-		}
-		if oldest == "" || attempt.expires.Before(a.github.pending[oldest].expires) {
-			oldest = key
-		}
-	}
-	// Evict only one attempt: freeing a peer slot also frees a global slot.
-	// Pending attempts behind a shared proxy must not block new logins.
-	if sameIP >= maxOAuthPendingPerIP {
-		delete(a.github.pending, oldestIP)
-	} else if len(a.github.pending) >= maxOAuthPending {
-		delete(a.github.pending, oldest)
-	}
-	a.github.pending[tokenHash(state)] = oauthAttempt{verifier: verifier, expires: now.Add(oauthTTL), ip: ip}
-	a.mu.Unlock()
+	g := s.admin.github
 	hash := sha256.Sum256([]byte(verifier))
-	query := url.Values{"client_id": {a.github.clientID}, "redirect_uri": {a.github.callback}, "state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}, "code_challenge_method": {"S256"}, "allow_signup": {"false"}, "scope": {""}}
-	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: state, Path: "/api/admin/v1/auth/github", MaxAge: int(oauthTTL.Seconds()), HttpOnly: true, Secure: s.secureAdminCookie(r), SameSite: http.SameSiteLaxMode})
+	query := url.Values{"client_id": {g.clientID}, "redirect_uri": {g.callback}, "state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}, "code_challenge_method": {"S256"}, "allow_signup": {"false"}, "scope": {""}}
+	sealed := g.sealAttempt(oauthAttempt{State: state, Verifier: verifier, Expires: time.Now().Add(oauthTTL).Unix()})
+	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Value: sealed, Path: "/api/admin/v1/auth/github", MaxAge: int(oauthTTL.Seconds()), HttpOnly: true, Secure: s.secureAdminCookie(r), SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, "https://github.com/login/oauth/authorize?"+query.Encode(), http.StatusFound)
 }
 
@@ -314,23 +214,21 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(kind string) { http.Redirect(w, r, "/admin/?auth_error="+kind, http.StatusSeeOther) }
+	g := s.admin.github
 	q := r.URL.Query()
-	state := q.Get("state")
 	cookie, err := r.Cookie(oauthCookie)
-	if err != nil || len(state) != 43 || len(q["state"]) != 1 || !equalToken(cookie.Value, state) {
+	if err != nil || len(q["state"]) != 1 {
+		fail("failed")
+		return
+	}
+	// The cookie is the only record of the attempt. A GitHub code can be
+	// redeemed once, which is what stops a replay of the same cookie and state.
+	attempt, ok := g.openAttempt(cookie.Value, time.Now())
+	if !ok || !equalToken(attempt.State, q.Get("state")) {
 		fail("failed")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: oauthCookie, Path: "/api/admin/v1/auth/github", MaxAge: -1, HttpOnly: true, Secure: s.secureAdminCookie(r), SameSite: http.SameSiteLaxMode})
-	a := s.admin
-	a.mu.Lock()
-	attempt, ok := a.github.pending[tokenHash(state)]
-	delete(a.github.pending, tokenHash(state))
-	a.mu.Unlock()
-	if !ok || !time.Now().Before(attempt.expires) {
-		fail("failed")
-		return
-	}
 	if q.Get("error") != "" {
 		fail("access_denied")
 		return
@@ -340,14 +238,21 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 		fail("failed")
 		return
 	}
+	select {
+	case g.exchanges <- struct{}{}:
+		defer func() { <-g.exchanges }()
+	default:
+		fail("failed")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	id, login, err := a.github.identity(ctx, code, attempt.verifier)
+	id, login, err := g.identity(ctx, code, attempt.Verifier)
 	if err != nil {
 		fail("failed")
 		return
 	}
-	if !a.github.allowed[id] {
+	if !g.allowed[id] {
 		fail("access_denied")
 		return
 	}

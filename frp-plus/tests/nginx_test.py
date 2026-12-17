@@ -205,10 +205,15 @@ http {{
         path = '/api/admin/v1/auth/github'
         statuses = [self.request(path, {'X-Forwarded-For': f'198.51.100.{i}'})[0] for i in range(1, 4)]
         self.assertEqual(statuses, [200, 200, 429])
-        status, headers, body = self.request(path + '/callback?code=fixture&state=fixture')
+        # The callback has its own budget: exhausted initiations do not block
+        # it, and it is limited by connecting source in the same way.
+        callback = path + '/callback?code=fixture&state=fixture'
+        status, headers, body = self.request(callback)
         self.assertEqual(status, 200)
         self.assertEqual(body, b'proxied\n')
         self.assertEqual(headers['X-Observed-Host'], self.authority)
+        statuses = [self.request(callback, {'X-Forwarded-For': f'198.51.100.{i}'})[0] for i in range(1, 3)]
+        self.assertEqual(statuses, [200, 429])
 
     def test_public_sse_fifth_connection_is_rejected_without_blocking_admin(self):
         for _ in range(4):
