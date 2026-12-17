@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {uint64, cumulative, decimal, bytes, ratio, percent, percentage, uptime, onlineUptime, loadText} from "../src/format.mjs";
-import {overview, select, snapshot} from "../src/store.mjs";
+import {overview, select} from "../src/store.mjs";
 const ok = value => ({value, quality: "ok"});
 test("uint64 bytes preserve integer precision and distinguish missing from zero", () => {
   assert.equal(uint64("9007199254740993"), 9007199254740993n);
@@ -72,14 +72,6 @@ test("CPU average includes valid zero and excludes stale, offline and unknown sa
   assert.deepEqual(overview(ignored).cpu, {value: null, count: 0});
   assert.deepEqual(overview([]).cpu, {value: null, count: 0});
 });
-test("malformed or duplicate identities cannot corrupt the DOM map", () => {
-  assert.throws(() => snapshot({nodes: [nodes[0], nodes[0]], generated_at: "2026-01-01T00:00:00Z"}));
-  assert.throws(() => snapshot({nodes, generated_at: "invalid"}));
-  for (const id of ["0", "01", "-1", "1.5", "9223372036854775808", "", "../escape", 1]) assert.throws(() => snapshot({nodes: [{...nodes[0], id}], generated_at: "2026-01-01T00:00:00Z"}));
-  assert.equal(snapshot({nodes: [{...nodes[0], id: "9223372036854775807"}], generated_at: "2026-01-01T00:00:00Z"}).nodes[0].id, "9223372036854775807");
-  assert.equal(snapshot({nodes, generated_at: "2026-01-01T00:00:00Z"}).nodes.length, 3);
-});
-
 test("online uptime labels follow node status and preserve missing samples", () => {
   assert.equal(onlineUptime(ok("90061"), "online"), "在线 1 天 1 小时");
   assert.equal(onlineUptime(ok("86399"), "online"), "在线 23 小时");

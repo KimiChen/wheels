@@ -1,5 +1,3 @@
-import {snapshot} from "./store.mjs";
-
 // Public SSE cadence in monitor/service.go (separate from the agent report interval).
 export const SNAPSHOT_REFRESH_SECONDS = 2;
 
@@ -24,7 +22,7 @@ export function connect({onSnapshot, onState, fetcher = globalThis.fetch, Source
     try {
       const response = await fetcher("/api/public/v1/nodes", {cache: "no-store", credentials: "same-origin", signal: abort.signal});
       if (!response.ok) throw new Error("snapshot unavailable");
-      const data = snapshot(await response.json());
+      const data = await response.json();
       if (stopped || current !== generation) return;
       onSnapshot(data);
       stream = new Source("/events/public");
@@ -33,7 +31,7 @@ export function connect({onSnapshot, onState, fetcher = globalThis.fetch, Source
       armWatchdog();
       stream.addEventListener("snapshot", event => {
         if (stopped || current !== generation || stream !== own) return;
-        try { onSnapshot(snapshot(JSON.parse(event.data))); attempts = 0; armWatchdog(); onState("live"); }
+        try { onSnapshot(JSON.parse(event.data)); attempts = 0; armWatchdog(); onState("live"); }
         catch { retry("error"); }
       });
       stream.onerror = () => { if (current === generation && stream === own) retry("disconnected"); };

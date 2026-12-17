@@ -1,16 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import {
-  tunnelFilters,
-  readTunnelList,
-  readTunnelInstances,
-  readTunnelEvents,
-  readFRPSHistory,
-  readTunnelHistory,
-  createTunnelController,
-  tunnelChartRows,
-} from "../src/admin-tunnels-data.mjs";
+import { createTunnelController, tunnelChartRows } from "../src/admin-tunnels-data.mjs";
 import { chart } from "../src/history-data.mjs";
 
 const fixture = JSON.parse(
@@ -35,80 +26,6 @@ function response(path) {
   return page;
 }
 
-test("tunnel list keeps temporary identity and exact decimal IDs without exposing unknown fields", () => {
-  const raw = copy(fixture.list);
-  raw.items[0].token = "must-strip";
-  raw.items[0].current_instances[0].raw_config = "must-strip";
-  const data = readTunnelList(raw);
-  assert(!JSON.stringify(data).includes("must-strip"));
-  const temporary = copy(raw.items[0]);
-  temporary.tunnel_id = "9007199254740993";
-  temporary.identity_quality = "instance_only";
-  temporary.raw_client_id = null;
-  temporary.current_instances = [];
-  assert.equal(readTunnelList({ ...raw, items: [temporary] }).items[0].tunnel_id, "9007199254740993");
-  for (const patch of [
-    { tunnel_id: 7 },
-    { client_key: "bad" },
-    { raw_client_id: "x\ny" },
-    { current_instances: [{ ...instance, tunnel_id: "999" }] },
-  ])
-    assert.throws(() => readTunnelList({ ...raw, items: [{ ...raw.items[0], ...patch }] }));
-  assert.deepEqual(tunnelFilters({ client_key: first.client_key, kind: "proxy" }), {
-    client_key: first.client_key,
-    kind: "proxy",
-  });
-  for (const bad of [{ node_id: "1" }, { kind: "visitor" }, { kind: "http" }, { where: "raw" }])
-    assert.throws(() => tunnelFilters(bad));
-});
-test("instance counters retain uint64 precision and keep unsupported byte and connection qualities independent", () => {
-  const raw = copy(fixture.instances);
-  raw.items[0].counters.rx_bytes = "18446744073709551615";
-  assert.equal(readTunnelInstances(raw, first.tunnel_id).items[0].counters.rx_bytes, "18446744073709551615");
-  raw.items[0].protocol = "sudp";
-  Object.assign(raw.items[0].counters, {
-    quality: "unsupported",
-    rx_bytes: null,
-    tx_bytes: null,
-    accounting: "not_observed",
-    byte_scope: "not_observed",
-  });
-  Object.assign(raw.items[0], { accounting: "not_observed", byte_scope: "not_observed" });
-  assert.equal(readTunnelInstances(raw, first.tunnel_id).items[0].counters.connections, "1");
-  raw.items[0].counters.rx_bytes = "0";
-  assert.throws(() => readTunnelInstances(raw, first.tunnel_id));
-  assert.throws(() =>
-    readTunnelInstances({ ...fixture.instances, items: [instance, instance] }, first.tunnel_id),
-  );
-});
-test("events preserve unknown time and drop unrecognized private fields", () => {
-  const raw = copy(fixture.events);
-  raw.items[0].extra = "secret";
-  const result = readTunnelEvents(raw, instance.instance_id);
-  assert.equal(result.items[0].event_id, "9007199254740993");
-  assert.equal(result.items[1].occurred_at_ms, null);
-  assert(!JSON.stringify(result).includes("secret"));
-  raw.items[0].instance_id = "999";
-  assert.throws(() => readTunnelEvents(raw, instance.instance_id));
-});
-test("history keeps missing buckets and gap bytes separate and rejects wrong generations or invalid numbers", () => {
-  const raw = copy(fixture.history),
-    result = readTunnelHistory(raw, instance.instance_id, instance.generation);
-  assert.equal(result.points[1].rx_recorded_bytes, null);
-  assert.equal(result.gap_intervals[0].rx_recorded_bytes, "128");
-  assert.throws(() => readTunnelHistory(raw, instance.instance_id, "99"));
-  for (const patch of [{ connections: Infinity }, { coverage_seconds: 61 }, { rx_recorded_bytes: 4096 }]) {
-    const bad = copy(raw);
-    Object.assign(bad.points[0], patch);
-    assert.throws(() => readTunnelHistory(bad, instance.instance_id, instance.generation));
-  }
-  const bad = copy(raw);
-  bad.points[1].rx_estimated_bytes_per_second = 0;
-  assert.throws(() => readTunnelHistory(bad, instance.instance_id, instance.generation));
-  const duplicate = copy(raw);
-  duplicate.points.push(duplicate.points[1]);
-  assert.throws(() => readTunnelHistory(duplicate, instance.instance_id, instance.generation));
-});
 test("trend does not connect across an explicitly missing bucket or apportion gap bytes", () => {
   const h = copy(fixture.history);
   h.points.push({ ...h.points[0], at_ms: h.points[1].at_ms + 60000 });
@@ -121,13 +38,8 @@ test("trend does not connect across an explicitly missing bucket or apportion ga
   assert.equal((result.paths[0].path.match(/M/g) || []).length, 2);
   assert(!result.paths[0].path.includes("L"));
 });
-test("connection-only history remains visible and approximate sums may exceed one uint64", () => {
+test("connection-only history remains visible", () => {
   const h = copy(fixture.history);
-  h.points[0].rx_recorded_bytes = "18446744073709551616";
-  assert.equal(
-    readTunnelHistory(h, instance.instance_id, instance.generation).points[0].rx_recorded_bytes,
-    "18446744073709551616",
-  );
   Object.assign(h.points[0], {
     samples: 0,
     quality: "unsupported",
@@ -190,7 +102,7 @@ test("late list, events and history cannot restore data after logout or another 
   assert.equal(d.state.events, null);
   assert.equal(d.state.history, null);
 });
-test("partial request failure preserves independently validated events and does not fabricate a trend", async () => {
+test("partial request failure preserves independently read events and does not fabricate a trend", async () => {
   const c = createTunnelController({
     request: async (path) => {
       if (path.includes("/history")) throw { status: 503 };
@@ -204,7 +116,7 @@ test("partial request failure preserves independently validated events and does 
   assert.match(c.state.message, /失败/);
   assert.equal(c.state.detailPending, false);
 });
-test("list pagination caches validated pages and clears selection when changing pages", async () => {
+test("list pagination caches read pages and clears selection when changing pages", async () => {
   let calls = 0;
   const next = copy(fixture.list);
   next.items = [];
@@ -224,15 +136,29 @@ test("list pagination caches validated pages and clears selection when changing 
   assert.equal(calls, 2);
 });
 
-test("aggregate history stays scoped to the selected server or client", () => {
-  const { instance_id, generation, accounting, byte_scope, ...history } = copy(fixture.history);
-  assert.equal(readFRPSHistory({ ...history, client_key: "" }).client_key, "");
-  const client = { ...history, client_key: first.client_key };
-  assert.equal(readFRPSHistory(client, first.client_key).points.length, history.points.length);
-  assert.throws(() => readFRPSHistory(client));
-  assert.throws(() => readFRPSHistory(client, "b".repeat(64)));
-  assert.throws(() => readFRPSHistory({ ...client, instance_id }, first.client_key));
-  assert.throws(() => readTunnelList(fixture.list, first.client_key));
+test("loading earlier instances and events keeps one row per id", async () => {
+  const c = createTunnelController({
+    request: async (path) => {
+      const page = response(path);
+      if (path.includes("/history")) return page;
+      if (path.includes("cursor=older")) {
+        const key = path.includes("/events") ? "event_id" : "instance_id";
+        page.items = [...page.items, { ...page.items[0], [key]: "777" }];
+      } else if (path.includes("/instances") || path.includes("/events")) page.next_cursor = "older";
+      return page;
+    },
+  });
+  await c.search({});
+  await c.select(first.tunnel_id);
+  const instances = c.state.instances.length,
+    events = c.state.events.items.length;
+  await c.moreInstances();
+  await c.moreEvents();
+  assert.equal(c.state.instances.length, instances + 1);
+  assert.equal(c.state.instances.at(-1).instance_id, "777");
+  assert.equal(c.state.events.items.length, events + 1);
+  assert.equal(c.state.events.items.at(-1).event_id, "777");
+  assert.equal(c.state.message, "");
 });
 test("a live proxy opens its exact native registration and never falls through to a different generation", async () => {
   const calls = [],

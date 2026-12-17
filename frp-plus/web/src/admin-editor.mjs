@@ -2,11 +2,7 @@
 export async function saveNodeChanges({nodeID, settings, request}) {
   if (!settings) return null;
   try {
-    const saved = await request(`/api/admin/v1/nodes/${nodeID}/settings`, {method: "PATCH", body: settings});
-    if (!saved || !Number.isSafeInteger(saved.config_revision) || saved.config_revision <= settings.config_revision || typeof saved.name !== "string") {
-      throw new Error("invalid_settings_save");
-    }
-    return saved;
+    return await request(`/api/admin/v1/nodes/${nodeID}/settings`, {method: "PATCH", body: settings});
   } catch (cause) {
     const needsReload = !cause.status || cause.status >= 500 || [404,409].includes(cause.status);
     const userMessage = needsReload ? "设置已变更或保存结果待确认，请重新读取。" : "未能保存节点设置，已保留输入内容。";

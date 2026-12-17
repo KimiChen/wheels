@@ -12,7 +12,6 @@ import {
   proxyTotals,
   coverage,
   appendSample,
-  readClientEvents,
 } from "../src/admin-frp-data.mjs";
 
 const key = "a".repeat(64),
@@ -70,23 +69,14 @@ test("the private route accepts only an exact client digest and optional native 
   assert.equal(clientTitle(client), "demo / edge");
   assert.equal(clientTitle(null), "历史客户端");
 });
-test("busy, invalid or duplicate registry responses never retain an earlier directory", () => {
+test("a registry that is not ready never retains an earlier directory", () => {
   assert.equal(serverView(server), server);
-  assert.deepEqual(serverView({ ...server, state: "busy" }), { state: "busy", clients: [], proxies: [] });
-  for (const bad of [
-    null,
-    {},
-    { ...server, clients: [client, client] },
-    { ...server, generated_at: "?" },
-    { ...server, totals: { ...totals, counted: 2 } },
-    { ...server, totals: { ...totals, rx_bytes: 1 } },
-    { ...server, proxies: [{ ...proxy, type: null }] },
-    { ...server, proxies: [{ ...proxy, rx_bytes_per_second: -1 }] },
-    { ...server, proxies: [{ ...proxy, instance_id: "invalid" }] },
-    { ...server, totals: { ...totals, proxies: 2 }, proxies: [proxy, proxy] },
-  ]) {
-    assert.deepEqual(serverView(bad), { state: "unavailable", clients: [], proxies: [] });
-  }
+  assert.deepEqual(serverView({ ...server, state: "busy", clients: null, proxies: null }), {
+    state: "busy",
+    clients: [],
+    proxies: [],
+  });
+  assert.deepEqual(serverView(null), { state: "unavailable", clients: [], proxies: [] });
 });
 test("entry labels describe listeners, including IPv6, paths, visitors and incomplete data", () => {
   assert.equal(
@@ -135,28 +125,4 @@ test("REST and SSE duplicates do not add samples or splice two servers together"
   let points = [];
   for (let i = 0; i < 140; i++) points = appendSample(points, at(i * 250));
   assert.equal(points.length, 60);
-});
-test("client event responses stay scoped to the active key, including missing-event markers", () => {
-  const item = {
-    id: "9007199254740993",
-    client_key: key,
-    user: "demo",
-    client_id: "sample",
-    temporary: false,
-    online: true,
-    occurred_at_ms: 1,
-    missing: 12,
-  };
-  const raw = { items: [item], next_cursor: "" };
-  assert.equal(readClientEvents(raw, key).items[0].missing, 12);
-  assert.throws(() => readClientEvents(raw, "b".repeat(64)));
-  assert.throws(() => readClientEvents({ ...raw, items: [item, item] }, key));
-  for (const invalid of [
-    { id: 1 },
-    { client_key: null },
-    { missing: -1 },
-    { occurred_at_ms: 0 },
-    { online: 1 },
-  ])
-    assert.throws(() => readClientEvents({ ...raw, items: [{ ...item, ...invalid }] }, key));
 });

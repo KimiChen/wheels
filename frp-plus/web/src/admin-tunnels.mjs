@@ -1,6 +1,5 @@
 import {
   createTunnelController,
-  readFRPSHistory,
   tunnelWindows,
   storageLabels,
   qualityLabels,
@@ -11,7 +10,7 @@ import {
   tunnelChartRows,
 } from "./admin-tunnels-data.mjs";
 import { chart } from "./history-data.mjs";
-import { volume as recorded, rate, readClientEvents, clientTitle } from "./admin-frp-data.mjs";
+import { volume as recorded, rate, clientTitle } from "./admin-frp-data.mjs";
 
 const when = (value) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "未知");
 
@@ -199,7 +198,7 @@ export function createTunnelPanel(root, { request }) {
     if (old) old.disabled = true;
     else if (!background) sessions.replaceChildren(el("p", "正在读取客户端事件…", "fa-muted"));
     try {
-      const page = readClientEvents(await request(`/api/admin/v1/frp/events?${q}`), key);
+      const page = await request(`/api/admin/v1/frp/events?${q}`);
       if (epoch !== current) return;
       const items = cursor ? [...sessionEvents.items, ...page.items] : page.items;
       sessionEvents = { ...page, items };
@@ -218,7 +217,7 @@ export function createTunnelPanel(root, { request }) {
         list.append(li);
       }
       sessions.replaceChildren(el("h2", "frpc 上下线"), list);
-      if (page.event_storage?.state === "degraded")
+      if (page.event_storage.state === "degraded")
         sessions.append(el("p", "事件存储降级，记录可能不完整。", "fp-coverage"));
       if (!items.length) sessions.append(el("p", "暂时没有保留的上下线记录。", "fa-muted"));
       if (page.next_cursor && items.length < 1000)
@@ -364,7 +363,7 @@ export function createTunnelPanel(root, { request }) {
     if (key) query.set("client_key", key);
     if (!background) metrics.replaceChildren(el("p", "正在读取汇总趋势…", "fa-muted"));
     try {
-      const history = readFRPSHistory(await request(`/api/admin/v1/frp/history?${query}`), key);
+      const history = await request(`/api/admin/v1/frp/history?${query}`);
       if (current !== serial) return;
       metrics.replaceChildren();
       renderHistory(metrics, { history, window });

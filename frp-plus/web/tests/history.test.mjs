@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {memoryPercent, history, chart, resourceCharts, failureRate, coverage} from "../src/history-data.mjs";
+import {memoryPercent, chart, resourceCharts, failureRate, coverage} from "../src/history-data.mjs";
 import {connectHistory} from "../src/history-transport.mjs";
 
 const generated_at = "2026-09-27T12:00:00Z";
@@ -35,15 +35,6 @@ test("network chart scales BigInts only after taking a bounded ratio", () => {
   assert.equal(graph.paths[1].dots[0].y, "0.00");
   assert.equal(chart([point("59", null)], resourceCharts[0].series, {window: "1h", generatedAt: generated_at, step: 60}).empty, true);
 });
-test("history response identity, selected window and chronological bounds are checked", () => {
-  assert.equal(history(payload(), "node-test", "1h").window, "1h");
-  for (const override of [{node_id: "another"}, {window: "6h"}, {step_seconds: 0}, {generated_at: "invalid"}, {storage: {state: "unknown"}}, {points: [point("02", 0), point("01", 0)]}, {points: [point("01", 0), point("01", 0)]}]) {
-    assert.throws(() => history({...payload(), ...override}, "node-test", "1h"));
-  }
-  const probe = {id: "tcp-one", name: "公开标签", samples: 1, failures: 0, points: []};
-  assert.throws(() => history({...payload(), probes: [probe, probe]}, "node-test", "1h"));
-});
-
 function harness() {
   let index = 0;
   const requests = [], scheduled = new Map(), data = [], states = [];
@@ -73,9 +64,9 @@ test("switching ranges discards late replies without cancelling the new poll", a
   assert.equal(h.states.at(-1), "ready"); assert.equal(h.scheduled.size, 1);
   h.connection.stop();
 });
-test("malformed refresh preserves successful data and explicitly reports an error", async () => {
+test("an unreadable refresh preserves successful data and explicitly reports an error", async () => {
   const h = harness(); h.connection.activate(true); h.resolve(0); await turn();
-  h.connection.refresh(); h.requests[1].resolve({ok: true, json: async () => ({})}); await turn();
+  h.connection.refresh(); h.requests[1].resolve({ok: true, json: async () => { throw new SyntaxError("truncated"); }}); await turn();
   assert.equal(h.data.length, 1); assert.equal(h.states.at(-1), "error");
   assert.equal([...h.scheduled.values()][0].ms, 30000);
   h.connection.stop();

@@ -4,7 +4,7 @@ export const windows = {"1h": "最近 1 小时", "6h": "最近 6 小时", "24h":
 const seconds = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800};
 export const finite = n => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
 export const count = n => Number.isSafeInteger(n) && n >= 0;
-export const validDate = raw => typeof raw === "string" && Number.isFinite(Date.parse(raw));
+const validDate = raw => typeof raw === "string" && Number.isFinite(Date.parse(raw));
 export function memoryPercent(point) {
   const used = uint64(point.mem_used), total = uint64(point.mem_total);
   return used === null || total === null || total === 0n || used > total ? null : Number(used * 10000n / total) / 100;
@@ -14,26 +14,6 @@ export function diskPercent(point) {
   const used = count(usedField?.samples) && usedField.samples > 0 ? uint64(usedField.value) : null;
   const total = count(totalField?.samples) && totalField.samples > 0 ? uint64(totalField.value) : null;
   return used === null || total === null || total === 0n || used > total ? null : Number(used * 10000n / total) / 100;
-}
-export function history(data, nodeID, window) {
-  if (!data || data.node_id !== nodeID || data.window !== window || !Object.hasOwn(windows, window) || !validDate(data.generated_at) ||
-      !Number.isSafeInteger(data.step_seconds) || data.step_seconds < 1 || !["ready", "disabled", "degraded"].includes(data.storage?.state) ||
-      !Array.isArray(data.points) || data.points.length > 12000 || !Array.isArray(data.probes) || data.probes.length > 64) throw new Error("invalid history");
-  const points = rows => {
-    let previous = -Infinity;
-    for (const p of rows) {
-      if (!p || !validDate(p.at) || Date.parse(p.at) <= previous || !count(p.samples)) throw new Error("invalid history point");
-      previous = Date.parse(p.at);
-    }
-  };
-  points(data.points);
-  const ids = new Set();
-  for (const probe of data.probes) {
-    if (!probe || typeof probe.id !== "string" || !probe.id || ids.has(probe.id) || typeof probe.name !== "string" ||
-        !Array.isArray(probe.points) || probe.points.length > 12000 || !count(probe.samples) || !count(probe.failures) || probe.failures > probe.samples) throw new Error("invalid probe history");
-    ids.add(probe.id); points(probe.points);
-  }
-  return data;
 }
 export function dateText(raw, withDate = true) {
   return validDate(raw) ? new Date(raw).toLocaleString("zh-CN", {month: withDate ? "2-digit" : undefined, day: withDate ? "2-digit" : undefined, hour: "2-digit", minute: "2-digit", hour12: false}) : UNKNOWN;

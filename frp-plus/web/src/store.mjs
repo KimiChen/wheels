@@ -1,21 +1,9 @@
 import {UNKNOWN, decimal, percent} from "./format.mjs";
-import {validNodeID, nodeGroups, hardwareValue} from "./node-data.mjs";
+import {nodeGroups, hardwareValue} from "./node-data.mjs";
 
 export const ALL_GROUPS = "all";
 export const groupKey = id => `group:${id}`;
 
-// Identity is the server-generated numeric SQLite ID, transmitted as a decimal string.
-export function snapshot(data) {
-  if (!data || !Array.isArray(data.nodes) || typeof data.generated_at !== "string" || Number.isNaN(Date.parse(data.generated_at))) throw new Error("invalid snapshot");
-  const seen = new Set();
-  for (const node of data.nodes) {
-    if (!node || !validNodeID(node.id) || seen.has(node.id) || typeof node.name !== "string" ||
-        !["online", "offline", "waiting"].includes(node.session) || !["fresh", "stale", "waiting"].includes(node.freshness)) throw new Error("invalid node");
-    if (node.groups !== undefined && (!Array.isArray(node.groups) || node.groups.length > 1 || nodeGroups(node).length !== node.groups.length)) throw new Error("invalid node groups");
-    seen.add(node.id);
-  }
-  return data;
-}
 // Overview supplies one region per node. Regional monitors have no filter.
 export function groupOptions(nodes) {
   const groups = new Map();

@@ -1,30 +1,6 @@
 import {value, bytes, uint64, quality} from "./format.mjs";
-import {validNodeID} from "./node-data.mjs";
 export function fieldText(field) { const v = value(field); return typeof v === "string" || typeof v === "number" ? String(v) : quality(field); }
 export function byteText(raw) { return bytes(uint64(raw)); }
-export function adminSnapshot(raw) {
-  if (!raw || !Array.isArray(raw.nodes) || raw.nodes.length > 1024 || !Number.isFinite(Date.parse(raw.generated_at)) || !["ready", "degraded"].includes(raw.credentials_state)) throw new Error("invalid_snapshot");
-  const ids = new Set();
-  for (const node of raw.nodes) {
-    if (!node || !validNodeID(node.id) || ids.has(node.id) || typeof node.name !== "string" || node.name.length > 128 || !["online", "offline", "waiting"].includes(node.session) || !["fresh", "stale", "waiting"].includes(node.freshness)) throw new Error("invalid_node");
-    ids.add(node.id);
-  }
-  return raw;
-}
-export function probeDocument(raw) {
-  if (!raw || !Number.isSafeInteger(raw.version) || raw.version < 0 || !Array.isArray(raw.nodes) || raw.nodes.length > 1024) throw new Error("invalid_probes");
-  const ids = new Set();
-  for (const node of raw.nodes) {
-    if (!node || !validNodeID(node.agent_id) || ids.has(node.agent_id) || !Array.isArray(node.tasks) || node.tasks.length > 64) throw new Error("invalid_probes");
-    ids.add(node.agent_id);
-    const tasks = new Set();
-    for (const task of node.tasks) {
-      if (!validTask(task) || tasks.has(task.id)) throw new Error("invalid_probes");
-      tasks.add(task.id);
-    }
-  }
-  return raw;
-}
 const bounded = (text, max) => typeof text === "string" && text.trim() !== "" && new TextEncoder().encode(text).length <= max && !/[\0\r\n]/.test(text);
 function validTask(task) {
   if (!task || !bounded(task.id, 128) || !bounded(task.name, 128) || !bounded(task.target, 256) || !Number.isSafeInteger(task.interval) || task.interval < 5 || task.interval > 3600) return false;
@@ -32,8 +8,7 @@ function validTask(task) {
   return Boolean(target && !/[\s/@\\]/.test(target[1] ?? target[2]) && Number(target[3]) >= 1 && Number(target[3]) <= 65535);
 }
 export function nextProbeDocument(current, rows, nodeIDs) {
-  const previous = probeDocument(current);
-  if (previous.version >= Number.MAX_SAFE_INTEGER) throw new Error("任务版本超出浏览器安全范围，请使用服务端配置工具处理。");
+  if (current.version >= Number.MAX_SAFE_INTEGER) throw new Error("任务版本超出浏览器安全范围，请使用服务端配置工具处理。");
   const nodes = new Map();
   for (const row of rows) {
     const task = {id: row.id.trim(), name: row.name.trim(), target: row.target.trim(), interval: Number(row.interval)};
@@ -45,7 +20,7 @@ export function nextProbeDocument(current, rows, nodeIDs) {
     if (tasks.length >= 64) throw new Error("单节点最多配置 64 个探测任务。");
     tasks.push(task);
   }
-  return {version: previous.version + 1, nodes: [...nodes].map(([agent_id, tasks]) => ({agent_id, tasks}))};
+  return {version: current.version + 1, nodes: [...nodes].map(([agent_id, tasks]) => ({agent_id, tasks}))};
 }
 export function errorText(error) {
   if (error?.name === "AbortError") return "请求已取消，请重试。";
@@ -83,9 +58,6 @@ export function adminClient({fetcher = globalThis.fetch, onExpired = () => {}, t
     finally { cancel(timeout); active.delete(controller); }
   }
   const request = (path, options) => perform(path, options);
-  function acceptSession(data) {
-    if (!data || typeof data.csrf_token !== "string" || data.csrf_token.length < 16 || data.csrf_token.length > 256 || !Number.isFinite(Date.parse(data.expires_at))) throw new Error("invalid_session");
-    csrf = data.csrf_token; return data;
-  }
+  function acceptSession(data) { csrf = data.csrf_token; return data; }
   return {request, clear, session: async () => acceptSession(await request("/api/admin/v1/session")), logout: async () => { try { await request("/api/admin/v1/logout", {method: "POST"}); } finally { clear(); } }};
 }

@@ -1,7 +1,5 @@
 // Private admin presentation only. Connection peers and egress observations do
 // not identify a node and must not be added to the public projection.
-const networkStates = new Set(["ready", "stale", "unsupported", "unavailable"]);
-const observationStates = new Set(["fresh", "stale", "unavailable", "disabled", "warming_up"]);
 const networkLabels = {ready: "已收到报告", stale: "报告已过期", unsupported: "Agent 不支持公网地址上报", unavailable: "等待公网地址报告"};
 const observationLabels = {fresh: "新鲜", stale: "已过期", unavailable: "查询暂不可用", disabled: "未启用", warming_up: "等待首次查询"};
 const errorLabels = {timeout: "查询超时", request_failed: "查询失败", http_status: "查询服务返回错误", invalid_response: "响应无效", response_too_large: "响应过大", invalid_address: "地址无效", address_family_mismatch: "地址族不符"};
@@ -47,19 +45,17 @@ export function parseIPAddress(raw) {
   const special = (a & 0xe000) !== 0x2000 || a === 0x2001 && (b === 0 || b === 0x0db8 || b === 2 && c === 0 || (b & 0xfff0) === 0x0010 || (b & 0xfff0) === 0x0020) || a === 0x2002 || a === 0x3fff && (b & 0xf000) === 0;
   return {address, family: "ipv6", kind: isPrivate ? "private" : special ? "special" : "public"};
 }
-const timestamp = raw => typeof raw === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw) && Number.isFinite(Date.parse(raw)) ? raw : null;
 export function addressTimeText(raw) {
-  const valid = timestamp(raw);
-  return valid ? new Date(valid).toLocaleString("zh-CN", {hour12: false}) : "—";
+  return raw ? new Date(raw).toLocaleString("zh-CN", {hour12: false}) : "—";
 }
 function observation(raw, family, networkState) {
-  let state = observationStates.has(raw?.state) ? raw.state : "unavailable";
+  let state = raw?.state ?? "unavailable";
   const parsed = parseIPAddress(raw?.address), valid = parsed?.family === family && parsed.kind === "public";
   if (networkState === "unsupported" || networkState === "unavailable") state = "unavailable";
   if (state === "fresh" && networkState === "stale") state = "stale";
   if (["fresh", "stale"].includes(state) && !valid) state = "unavailable";
   const address = ["fresh", "stale"].includes(state) && valid ? parsed.address : null;
-  return {state, address, lastSuccessAt: timestamp(raw?.last_success_at), lastAttemptAt: timestamp(raw?.last_attempt_at), source: raw?.source === "https" ? "HTTPS 查询" : "未记录", error: typeof raw?.error === "string" && raw.error ? errorLabels[raw.error] ?? "查询原因未知" : "—"};
+  return {state, address, lastSuccessAt: raw?.last_success_at, lastAttemptAt: raw?.last_attempt_at, source: raw?.source === "https" ? "HTTPS 查询" : "未记录", error: raw?.error ? errorLabels[raw.error] ?? "查询原因未知" : "—"};
 }
 function localAddress(node, family) {
   const candidates = family === "ipv4" ? [node?.facts?.ipv4, node?.facts?.ipv6] : [node?.facts?.ipv6];
@@ -78,7 +74,7 @@ function selection(local, reported) {
   return {address: null, label: "地址未知", source: "unavailable", state: "unavailable", title: "尚无可用地址"};
 }
 export function adminAddresses(node) {
-  const state = networkStates.has(node?.network?.state) ? node.network.state : "unsupported";
+  const state = node?.network?.state ?? "unsupported";
   const locals = {}, observations = {}, result = {state, locals, observations};
   for (const family of ["ipv4", "ipv6"]) {
     locals[family] = localAddress(node, family);
@@ -87,7 +83,7 @@ export function adminAddresses(node) {
   }
   const raw = node?.network?.connection, parsed = parseIPAddress(raw?.address);
   const source = ["direct", "trusted_proxy"].includes(raw?.source) ? raw.source : "unavailable";
-  result.connection = {address: source !== "unavailable" ? parsed?.address ?? null : null, source, observedAt: timestamp(raw?.observed_at)};
+  result.connection = {address: source !== "unavailable" ? parsed?.address ?? null : null, source, observedAt: raw?.observed_at};
   return result;
 }
 export const addressSelectionText = selected => !selected.address ? "—" : selected.source === "egress" && selected.state === "fresh" ? selected.address : `${selected.address} · ${selected.label}`;

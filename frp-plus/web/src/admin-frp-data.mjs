@@ -11,70 +11,11 @@ export function frpRoute(hash) {
   return { key, instance };
 }
 
-const nonnegative = (n) => Number.isSafeInteger(n) && n >= 0;
-const validRate = (n) => n === null || (Number.isFinite(n) && n >= 0);
-const validCount = (v) => v === null || cumulative(v) !== null;
-function validTotals(t) {
-  return (
-    !!t &&
-    [t.proxies, t.metered, t.counted, t.rated].every(nonnegative) &&
-    t.counted <= t.proxies &&
-    t.metered <= t.proxies &&
-    t.rated <= t.metered &&
-    [t.connections, t.rx_bytes, t.tx_bytes].every(validCount) &&
-    [t.rx_bytes_per_second, t.tx_bytes_per_second].every(validRate)
-  );
-}
-
+// Outside the ready state the server sends no registry, and before the first
+// response there is no snapshot at all. Views still iterate both lists.
 export function serverView(raw) {
-  const fallback = { state: "unavailable", clients: [], proxies: [] };
-  if (!raw || raw.state !== "ready")
-    return ["busy", "truncated"].includes(raw?.state) ? { ...fallback, state: raw.state } : fallback;
-  if (
-    !Array.isArray(raw.clients) ||
-    !Array.isArray(raw.proxies) ||
-    !validTotals(raw.totals) ||
-    raw.totals.proxies !== raw.proxies.length ||
-    typeof raw.server_id !== "string" ||
-    !raw.server_id ||
-    typeof raw.generated_at !== "string" ||
-    !Number.isFinite(Date.parse(raw.generated_at)) ||
-    raw.clients.length > 4096 ||
-    raw.proxies.length > 32768
-  )
-    return fallback;
-  const seen = new Set();
-  for (const client of raw.clients) {
-    if (
-      typeof client?.key !== "string" ||
-      !keyPattern.test(client.key) ||
-      seen.has(client.key) ||
-      typeof client.online !== "boolean" ||
-      typeof client.client_id !== "string" ||
-      !validTotals(client.totals)
-    )
-      return fallback;
-    seen.add(client.key);
-  }
-  const instances = new Set();
-  for (const row of raw.proxies) {
-    if (
-      typeof row?.client_key !== "string" ||
-      !keyPattern.test(row.client_key) ||
-      typeof row.name !== "string" ||
-      typeof row.type !== "string" ||
-      !row.counters ||
-      ![row.rx_bytes_per_second, row.tx_bytes_per_second].every(validRate) ||
-      ![row.counters.connections, row.counters.rx_bytes, row.counters.tx_bytes].every(validCount) ||
-      (row.instance_id != null &&
-        (typeof row.instance_id !== "string" ||
-          !instancePattern.test(row.instance_id) ||
-          instances.has(row.instance_id)))
-    )
-      return fallback;
-    if (row.instance_id) instances.add(row.instance_id);
-  }
-  return raw;
+  if (raw?.state === "ready") return raw;
+  return { state: raw?.state ?? "unavailable", clients: [], proxies: [] };
 }
 
 export function clientTitle(client) {
@@ -153,40 +94,4 @@ export function appendSample(samples, server) {
     connections: t.connections == null ? null : Number(t.connections),
   });
   return kept.slice(-60);
-}
-
-export function readClientEvents(raw, key) {
-  const bad = () => {
-    throw new Error("invalid_client_events");
-  };
-  if (
-    !raw ||
-    !Array.isArray(raw.items) ||
-    raw.items.length > 100 ||
-    typeof raw.next_cursor !== "string" ||
-    raw.next_cursor.length > 2048
-  )
-    return bad();
-  const seen = new Set();
-  for (const row of raw.items) {
-    if (
-      !row ||
-      typeof row.id !== "string" ||
-      typeof row.client_key !== "string" ||
-      !/^[1-9][0-9]{0,18}$/.test(row.id) ||
-      seen.has(row.id) ||
-      !keyPattern.test(row.client_key) ||
-      (key && row.client_key !== key) ||
-      typeof row.user !== "string" ||
-      typeof row.client_id !== "string" ||
-      typeof row.temporary !== "boolean" ||
-      typeof row.online !== "boolean" ||
-      !Number.isSafeInteger(row.occurred_at_ms) ||
-      row.occurred_at_ms <= 0 ||
-      (row.missing != null && (!Number.isSafeInteger(row.missing) || row.missing < 0))
-    )
-      return bad();
-    seen.add(row.id);
-  }
-  return raw;
 }

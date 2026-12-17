@@ -30,5 +30,4 @@ test("settings use a single revision-checked request and retain an explicit conf
     await assert.rejects(saveNodeChanges({nodeID:"1",settings,request:async()=>{throw status(code);}}),
       e=>e.status===code && e.needsReload===(code!==400));
   }
-  await assert.rejects(saveNodeChanges({nodeID:"1",settings,request:async()=>settings}),e=>e.needsReload);
 });

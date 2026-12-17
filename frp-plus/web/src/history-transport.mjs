@@ -1,4 +1,4 @@
-import {history, windows} from "./history-data.mjs";
+import {windows} from "./history-data.mjs";
 
 export const HISTORY_REFRESH_SECONDS = 30;
 
@@ -16,7 +16,7 @@ export function connectHistory({nodeID, onData, onState, fetcher = globalThis.fe
     try {
       const response = await fetcher(`/api/public/v1/nodes/${encodeURIComponent(nodeID)}/history?window=${window}`, {cache: "no-store", credentials: "same-origin", signal: own.signal});
       if (!response.ok) throw new Error("history unavailable");
-      const data = history(await response.json(), nodeID, window);
+      const data = await response.json();
       if (!active || current !== generation) return;
       onData(data); onState("ready");
     } catch {

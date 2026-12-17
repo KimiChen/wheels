@@ -1,4 +1,4 @@
-import {adminClient, adminSnapshot, probeDocument, nextProbeDocument, errorText, fieldText, byteText} from "./admin-data.mjs";
+import {adminClient, nextProbeDocument, errorText, fieldText, byteText} from "./admin-data.mjs";
 import {settingsRequest, priceInput, gibInput, localDateInput, todayText, planText, dateTime} from "./node-settings.mjs";
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar, localDayKey} from "./admin-overview.mjs";
@@ -26,7 +26,6 @@ function notice(text, state = "ready") {
 function openDialog(id) { const dialog = $(id); dialog.hidden = false; if (!dialog.open) dialog.showModal(); }
 function clearSecret() { $("secret-id").value = ""; $("secret-token").value = ""; $("credential-result").close(); $("credential-result").hidden = true; }
 function showSecret(data) {
-  if (!data || typeof data.id !== "string" || typeof data.token !== "string" || data.token.length < 32 || data.token.length > 512) throw new Error("invalid_credential");
   closeNodeEditor();
   $("secret-id").value = data.id; $("secret-token").value = data.token; openDialog("credential-result");
   $("secret-token").focus(); $("secret-token").select();
@@ -63,7 +62,7 @@ async function refreshNodes(force = false) {
   const generation = ++snapshotEpoch;
   refreshing = true; clearTimeout(poll);
   try {
-    const next = retainAcknowledgedSettings(adminSnapshot(await client.request("/api/admin/v1/nodes")), acknowledgedSettings);
+    const next = retainAcknowledgedSettings(await client.request("/api/admin/v1/nodes"), acknowledgedSettings);
     if (!loggedIn || generation !== snapshotEpoch) return;
     snapshot = next;
     renderNodes();
@@ -283,7 +282,7 @@ async function loadProbes() {
   const generation = ++probeEpoch;
   $("probe-status").textContent = "正在读取任务配置…";
   try {
-    const next = probeDocument(await client.request("/api/admin/v1/probes"));
+    const next = await client.request("/api/admin/v1/probes");
     if (!loggedIn || generation !== probeEpoch) return;
     probes = next; $("probe-rows").replaceChildren();
     for (const node of next.nodes) for (const task of node.tasks) addProbe({...task, agent_id: node.agent_id});
@@ -460,7 +459,7 @@ $("probes-form").addEventListener("submit", event => {
   let next;
   try { const rows = [...$("probe-rows").children].map(row => Object.fromEntries([...row.querySelectorAll("input,select")].map(input => [input.name, input.value]))); next = nextProbeDocument(probes, rows, new Set((snapshot?.nodes ?? []).map(node => node.id))); }
   catch (error) { $("probe-status").textContent = error.message; return; }
-  mutation(async () => { probes = probeDocument(await client.request("/api/admin/v1/probes", {method: "PUT", body: next})); $("probe-status").textContent = "任务清单已保存。已接入且开启探测的节点将接收新清单。"; }, "探测任务已保存。");
+  mutation(async () => { probes = await client.request("/api/admin/v1/probes", {method: "PUT", body: next}); $("probe-status").textContent = "任务清单已保存。已接入且开启探测的节点将接收新清单。"; }, "探测任务已保存。");
 });
 window.addEventListener("pagehide", () => locked());
 window.addEventListener("pageshow", event => { if (event.persisted) boot(); });

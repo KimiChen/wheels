@@ -32,10 +32,10 @@ test("GET precedes SSE; disconnect closes stream and reconnect obtains fresh sna
   assert.equal(sources[1].closed, true);
   assert.equal(scheduled.size, 0);
 });
-test("failed or malformed GET never opens EventSource", async () => {
+test("failed or unreadable GET never opens EventSource", async () => {
   let opened = false, last;
-  const connection = connect({fetcher: async () => ({ok: true, json: async () => ({nodes: null})}), Source: class {constructor() {opened = true;}},
-    timer: () => 1, cancel: () => {}, onSnapshot: () => assert.fail("invalid snapshot"), onState: state => {last = state;}});
+  const connection = connect({fetcher: async () => ({ok: true, json: async () => { throw new SyntaxError("truncated"); }}), Source: class {constructor() {opened = true;}},
+    timer: () => 1, cancel: () => {}, onSnapshot: () => assert.fail("unreadable snapshot"), onState: state => {last = state;}});
   await turn();
   assert.equal(opened, false); assert.equal(last, "error"); connection.stop();
 });
