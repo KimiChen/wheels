@@ -33,7 +33,7 @@ githubAdminIDs = [123456789] # 占位值，须替换
 本机开发可显式使用字面量 loopback 的 HTTP 地址；路径固定为
 `/api/admin/v1/auth/github/callback`。代理应保留外部 Host。安全 Cookie 根据 TLS
 连接或配置的 HTTPS callback 设置，不信任客户端提供的转发头。
-启动配置改变后重启，密钥必须是外部 0600 常规文件，不写入 SQLite、页面或公开 API。
+启动配置改变后重启，密钥必须是外部 0600 文件，不写入 SQLite、页面或公开 API。
 
 ## 配置加载
 
