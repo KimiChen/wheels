@@ -81,10 +81,12 @@ func TestConfigurationRefreshCannotRestoreRevokedCredentials(t *testing.T) {
 			case "rotate":
 				err = s.control.RotateToken(context.Background(), "1", tokenHash(newToken))
 			case "invalidate":
-				s.controlWriteError(context.DeadlineExceeded)
+				// The state a write leaves behind when its outcome cannot be
+				// read back from the database.
+				s.invalidateCredentials()
 			}
 			if mutation != "invalidate" && err == nil {
-				s.refreshCommitted(context.Background())
+				s.refreshCommitted()
 			}
 			s.configMu.Unlock()
 			if err != nil {
@@ -103,7 +105,7 @@ func TestConfigurationRefreshCannotRestoreRevokedCredentials(t *testing.T) {
 				t.Fatal("stale refresh restored a removed public row")
 			}
 			if mutation == "invalidate" && !s.credentialError.Load() {
-				t.Fatal("stale refresh cleared uncertain-commit invalidation")
+				t.Fatal("stale refresh cleared unreadable-outcome invalidation")
 			}
 		})
 	}

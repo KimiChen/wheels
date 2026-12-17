@@ -340,7 +340,7 @@ func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 			s.controlWriteError(err)
 			return nil, err
 		}
-		s.refreshCommitted(ctx)
+		s.refreshCommitted()
 		return created, nil
 	}()
 	if err != nil {
@@ -403,7 +403,7 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 			s.controlWriteError(err)
 			return err
 		}
-		s.refreshCommitted(ctx)
+		s.refreshCommitted()
 		if action == "" {
 			s.reloadTasks()
 		}

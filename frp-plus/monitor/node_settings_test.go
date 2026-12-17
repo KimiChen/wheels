@@ -3,6 +3,8 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -147,7 +149,7 @@ func TestAdminSnapshotWaitsForCompleteConfigurationUpdate(t *testing.T) {
 	}
 }
 
-func TestAmbiguousCommittedWriteFailsClosed(t *testing.T) {
+func TestAmbiguousWriteAppliesCommittedState(t *testing.T) {
 	for _, writeErr := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(writeErr.Error(), func(t *testing.T) {
 			s, agent, _ := testAdmin(t)
@@ -164,8 +166,8 @@ func TestAmbiguousCommittedWriteFailsClosed(t *testing.T) {
 			s.controlWriteError(writeErr)
 			s.configMu.Unlock()
 			controlError(response, request, writeErr)
-			if response.Code != 503 || !s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
-				t.Fatal("ambiguous commit retained public authorization", response.Code)
+			if response.Code != 503 || s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
+				t.Fatal("committed deletion was not read back", response.Code)
 			}
 			request.Header.Set("Authorization", "Bearer "+agent)
 			if s.authenticateCredential(request).AgentID != "" {
@@ -175,13 +177,61 @@ func TestAmbiguousCommittedWriteFailsClosed(t *testing.T) {
 			if _, _, err := c.ReadMessage(); err == nil {
 				t.Fatal("revoked connection remained open")
 			}
+		})
+	}
+}
+
+// A request that was canceled before its write committed changes nothing, so
+// it must not disconnect agents whose credentials are still valid.
+func TestAmbiguousWriteKeepsUnchangedSessions(t *testing.T) {
+	for _, writeErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(writeErr.Error(), func(t *testing.T) {
+			s, agent, _ := testAdmin(t)
+			c := dial(t, s, agent, "ambiguous-rollback")
 			s.configMu.Lock()
-			s.reloadCredentials()
+			s.controlWriteError(writeErr)
 			s.configMu.Unlock()
-			if s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
-				t.Fatal("durable refresh did not restore the committed deletion")
+			request := httptest.NewRequest(http.MethodGet, "/agent/v1/ws", nil)
+			request.Header.Set("Authorization", "Bearer "+agent)
+			if s.credentialError.Load() || s.authenticateCredential(request).AgentID != "1" {
+				t.Fatal("uncommitted write revoked valid credentials")
+			}
+			// A live session either stays silent until the deadline or delivers
+			// a frame; only a closed socket fails with a non-timeout error.
+			c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			if _, _, err := c.ReadMessage(); err != nil {
+				var timeout net.Error
+				if !errors.As(err, &timeout) || !timeout.Timeout() {
+					t.Fatal("uncommitted write closed a valid session:", err)
+				}
 			}
 		})
+	}
+}
+
+func TestAmbiguousWriteFailsClosedWithoutReread(t *testing.T) {
+	s, agent, _ := testAdmin(t)
+	c := dial(t, s, agent, "ambiguous-unreadable")
+	s.configMu.Lock()
+	if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
+		s.configMu.Unlock()
+		t.Fatal(err)
+	}
+	// With the store closed the committed state cannot be read back.
+	s.control.Close()
+	s.controlWriteError(context.Canceled)
+	s.configMu.Unlock()
+	if !s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
+		t.Fatal("unreadable outcome retained public authorization")
+	}
+	request := httptest.NewRequest(http.MethodGet, "/agent/v1/ws", nil)
+	request.Header.Set("Authorization", "Bearer "+agent)
+	if s.authenticateCredential(request).AgentID != "" {
+		t.Fatal("revoked token remained authorized")
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := c.ReadMessage(); err == nil {
+		t.Fatal("revoked connection remained open")
 	}
 }
 
@@ -254,9 +304,10 @@ func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 	if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s.refreshCommitted(ctx)
+	// The reread runs on the service context, so only an unreadable store
+	// makes it fail.
+	s.control.Close()
+	s.refreshCommitted()
 	s.configMu.Unlock()
 	if !s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
 		t.Fatal("stale authorization survived failed refresh")
