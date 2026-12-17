@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -402,5 +403,32 @@ func TestPublishedSnapshotSharesEncodedBytes(t *testing.T) {
 	after := *s.publicJSON.Load()
 	if string(data) != string(before) && string(data) != string(after) {
 		t.Fatal("public API did not serve the cached encoding")
+	}
+}
+
+// Admission closes under the service lock before shutdown waits for the
+// handlers, so a session arriving afterwards is turned away, not tracked.
+func TestStoppedServiceAdmitsNoAgentSession(t *testing.T) {
+	s, token := testMonitor(t)
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = c.ReadMessage()
+	var timeout net.Error
+	if err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+		t.Fatal("stopped service kept an agent session open:", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.connections) != 0 {
+		t.Fatal("stopped service tracked an agent session")
 	}
 }

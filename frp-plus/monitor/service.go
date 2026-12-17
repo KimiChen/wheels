@@ -68,6 +68,7 @@ type Service struct {
 	mu                   sync.Mutex
 	nodes                map[string]*node
 	connections          map[*websocket.Conn]credential
+	stopped              bool
 	wg                   sync.WaitGroup
 	closeOnce            sync.Once
 	done                 chan struct{}
@@ -178,7 +179,17 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	s.publishSnapshot(time.Now())
 	s.publishAdminSnapshot()
 	s.tunnelHistory = newTunnelObserver()
-	s.wg.Add(5)
+	s.wg.Add(6)
+	// Agent handlers join wg for as long as they run. This reference keeps the
+	// counter above zero until admission is closed under s.mu, so a handler's
+	// Add can never start from zero while the Wait below is already running.
+	go func() {
+		<-child.Done()
+		s.mu.Lock()
+		s.stopped = true
+		s.mu.Unlock()
+		s.wg.Done()
+	}()
 	go s.tunnelObserveLoop()
 	go s.serverLoop()
 	go s.taskLoop()
@@ -343,12 +354,19 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	// stopped closes admission under this lock before the service releases
+	// its own WaitGroup reference; the context check alone leaves a window in
+	// which the counter can reach zero between the check and the Add below.
+	stopping := s.stopped
 	select {
 	case <-s.ctx.Done():
+		stopping = true
+	default:
+	}
+	if stopping {
 		s.mu.Unlock()
 		c.Close()
 		return
-	default:
 	}
 	if n := s.nodes[id]; n == nil || n.credential.TokenSHA256 != grant.TokenSHA256 {
 		s.mu.Unlock()
