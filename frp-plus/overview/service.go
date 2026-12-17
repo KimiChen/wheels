@@ -46,6 +46,7 @@ type Service struct {
 	byID       map[int]*region
 	push       time.Duration
 	staleAfter time.Duration
+	history    time.Duration
 	logger     *log.Logger
 
 	public  atomic.Pointer[[]byte]
@@ -65,6 +66,9 @@ type Service struct {
 // Config alone.
 type tuning struct {
 	push, staleAfter, retry time.Duration
+	// history is the budget of one forwarded history query; zero means
+	// historyTimeout.
+	history time.Duration
 }
 
 // Start validates cfg, binds the listener and begins following every region.
@@ -84,7 +88,10 @@ func start(parent context.Context, cfg Config, logger *log.Logger, t tuning) (*S
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	s := &Service{byID: make(map[int]*region, len(cfg.Regions)), push: t.push, staleAfter: t.staleAfter, logger: logger,
+	if t.history == 0 {
+		t.history = historyTimeout
+	}
+	s := &Service{byID: make(map[int]*region, len(cfg.Regions)), push: t.push, staleAfter: t.staleAfter, history: t.history, logger: logger,
 		streams: make(chan struct{}, maxStreams), queries: make(chan struct{}, maxQueries)}
 	for i, rc := range cfg.Regions {
 		client, err := newClient(rc.CAFile)
@@ -339,7 +346,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), historyTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), s.history)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, owner.base+"/api/public/v1/nodes/"+local+"/history?window="+window, nil)
 	if err != nil {
@@ -373,6 +380,12 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxHistoryBytes+1))
+	// The budget covers the body as well as the headers: a monitor that
+	// stalls mid-answer timed out, it did not send a broken answer.
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		http.Error(w, "regional monitor timed out", http.StatusGatewayTimeout)
+		return
+	}
 	if err != nil || len(body) > maxHistoryBytes {
 		http.Error(w, "history unavailable", http.StatusBadGateway)
 		return

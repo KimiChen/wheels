@@ -596,6 +596,46 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 	}
 }
 
+func TestHistoryTimeoutCoversHeadersAndBody(t *testing.T) {
+	monitor := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "visible", "online", "fresh")))
+	cfg := Config{Regions: []RegionConfig{{ID: 3, Name: "香港", Endpoint: monitor.server.URL}}}
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.BindPort = 0
+	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, retry: 20 * time.Millisecond, history: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	waitFor(t, "public node", func() bool { return merged(t, s).node("3000000007") != nil })
+
+	// stall parks the handler until the forwarded request is abandoned.
+	stall := func(r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-monitor.stop:
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		history http.HandlerFunc
+	}{
+		{"no headers", func(w http.ResponseWriter, r *http.Request) { stall(r) }},
+		{"headers then a stalled body", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			fmt.Fprint(w, `{"node_id":"7",`)
+			w.(http.Flusher).Flush()
+			stall(r)
+		}},
+	} {
+		monitor.set(func(m *fakeMonitor) { m.history = c.history })
+		if status, _, _ := fetch(t, s, http.MethodGet, "/api/public/v1/nodes/3000000007/history?window=1h"); status != http.StatusGatewayTimeout {
+			t.Errorf("%s: status %d, want %d", c.name, status, http.StatusGatewayTimeout)
+		}
+	}
+}
+
 func TestPagesComeFromTheMonitorWebApplication(t *testing.T) {
 	monitor := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "device-a", "online", "fresh")))
 	s := startService(t, RegionConfig{ID: 3, Name: "香港 <hk>", Endpoint: monitor.server.URL, AdminURL: "https://monitor.example.invalid/admin/"},
