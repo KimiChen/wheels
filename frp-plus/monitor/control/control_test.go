@@ -996,3 +996,67 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 		t.Fatal(st, err)
 	}
 }
+
+// There is no migration. Only a new empty file or a database this release
+// wrote may open; anything else is refused without being changed.
+func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
+	for name, prepare := range map[string]string{
+		"older schema":   Schema + "PRAGMA user_version=12;",
+		"newer schema":   Schema + "PRAGMA user_version=14;",
+		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=13;",
+		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := privateDatabasePath(t)
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = db.Exec(prepare); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.Chmod(path, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(Config{Path: path})
+			if err == nil {
+				s.Close()
+				t.Fatal("opened a database this release did not write")
+			}
+			if text := err.Error(); !strings.Contains(text, "unsupported control database") && !strings.Contains(text, "new empty database") {
+				t.Fatal("refused for another reason:", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatal("refused database was modified")
+			}
+		})
+	}
+	path := privateDatabasePath(t)
+	for range 2 {
+		s, err := Open(Config{Path: path})
+		if err != nil {
+			t.Fatal("new or current database refused:", err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Open's deployment self-check wants a directory only the owner can enter.
+func privateDatabasePath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "control.sqlite")
+}

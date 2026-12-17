@@ -23,13 +23,16 @@ import (
 //go:embed schema.sql
 var Schema string
 
-const tunnelSchemaMarker = "-- Tunnel history.\n"
-const identitySchemaMarker = "-- Database identity;"
+// These identify a database written by this release. They equal the two
+// PRAGMA lines that end schema.sql.
+const (
+	applicationID = 1179798836
+	schemaVersion = 13
+)
 
 type Store struct {
-	db              *sql.DB
-	cfg             Config
-	migrationBackup string
+	db  *sql.DB
+	cfg Config
 	// write admits one transaction at a time and guards ingestErr. It is a
 	// channel rather than a mutex so that a caller still waiting for its turn
 	// can give up when its context ends.
@@ -48,13 +51,10 @@ type Store struct {
 	closeErr  error
 }
 
+// Open creates the schema in a new empty database or opens one that already
+// has the current schema. There is no migration: a database written by another
+// release is refused, and that installation is set up again from scratch.
 func Open(cfg Config) (*Store, error) {
-	return openWithMigrationBackup(cfg, backupBeforeMigration)
-}
-
-// The backup callback makes failure-before-DDL testable without injecting a
-// filesystem or SQLite replacement into ordinary traffic/configuration paths.
-func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, string, int) (string, error)) (*Store, error) {
 	if cfg.TunnelRetentionDays < 0 || cfg.TunnelRetentionDays > 365 {
 		return nil, ErrInvalid
 	}
@@ -103,7 +103,6 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 	if err = db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
 		return fail(err)
 	}
-	var schemaChange, migrationBackup string
 	if version == 0 && application == 0 {
 		var tables int
 		if err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&tables); err != nil {
@@ -112,45 +111,20 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 		if tables != 0 {
 			return fail(errors.New("control database must be a new empty database"))
 		}
-		schemaChange = Schema
-	} else if application != 1179798836 || (version < 4 || version > 13) {
-		return fail(errors.New("unsupported control database"))
-	} else if version < 13 {
-		if err = checkRetiredState(ctx, db, path, version); err != nil {
-			return fail(err)
-		}
-		schemaChange, err = migrateHostAndFRPS(version)
-		if err != nil {
-			return fail(err)
-		}
-		migrationBackup, err = backup(ctx, db, path, version)
-		if err != nil {
-			return fail(fmt.Errorf("control migration backup failed: %w", err))
-		}
-	}
-	if schemaChange != "" {
+		// One transaction, so a crash cannot leave half a schema behind.
 		tx, e := db.BeginTx(ctx, nil)
 		if e != nil {
 			return fail(e)
 		}
-		if _, e = tx.ExecContext(ctx, schemaChange); e != nil {
+		if _, e = tx.ExecContext(ctx, Schema); e != nil {
 			tx.Rollback()
 			return fail(e)
-		}
-		if version != 0 {
-			if e = indexHistoricClients(ctx, tx); e != nil {
-				tx.Rollback()
-				return fail(e)
-			}
-			var violations int
-			if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&violations); e != nil || violations != 0 {
-				tx.Rollback()
-				return fail(errors.New("control migration failed referential integrity check"))
-			}
 		}
 		if e = tx.Commit(); e != nil {
 			return fail(e)
 		}
+	} else if application != applicationID || version != schemaVersion {
+		return fail(errors.New("unsupported control database: there is no migration, install with a new database"))
 	}
 	var mode string
 	if err = db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
@@ -159,76 +133,9 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 	if mode != "wal" {
 		return fail(errors.New("control WAL unavailable"))
 	}
-	s := &Store{db: db, cfg: cfg, migrationBackup: migrationBackup, write: make(chan struct{}, 1), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	s := &Store{db: db, cfg: cfg, write: make(chan struct{}, 1), wake: make(chan struct{}, 1), done: make(chan struct{})}
 	go s.ingest()
 	return s, nil
-}
-
-func schemaSection(start, end string) (string, error) {
-	_, suffix, found := strings.Cut(Schema, start)
-	if !found {
-		return "", errors.New("missing control migration schema")
-	}
-	section, _, found := strings.Cut(suffix, end)
-	if !found {
-		return "", errors.New("missing control migration boundary")
-	}
-	return section, nil
-}
-
-// MigrationBackupPath identifies the private consistent pre-migration image.
-// It is empty for fresh databases and databases already using the current schema.
-func (s *Store) MigrationBackupPath() string { return s.migrationBackup }
-
-// VACUUM INTO reads SQLite's consistent view, including committed WAL records;
-// copying the main file would silently omit those records. Delete incomplete
-// images, and durably finish a private recovery image before running any DDL.
-func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, version int) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+fmt.Sprintf(".pre-v13-v%d-", version)+"*.sqlite")
-	if err != nil {
-		return "", errors.New("cannot create private migration backup")
-	}
-	backupPath := f.Name()
-	complete := false
-	defer func() {
-		if !complete {
-			_ = os.Remove(backupPath)
-		}
-	}()
-	if err = f.Chmod(0600); err != nil {
-		f.Close()
-		return "", errors.New("cannot secure migration backup")
-	}
-	if err = f.Close(); err != nil {
-		return "", errors.New("cannot close migration backup")
-	}
-	if _, err = db.ExecContext(ctx, "VACUUM main INTO ?", backupPath); err != nil {
-		return "", errors.New("cannot create consistent migration backup")
-	}
-	st, err := os.Lstat(backupPath)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
-		return "", errors.New("invalid migration backup file")
-	}
-	f, err = os.OpenFile(backupPath, os.O_RDWR, 0)
-	if err != nil {
-		return "", errors.New("cannot open migration backup")
-	}
-	err = f.Sync()
-	closeErr := f.Close()
-	if err != nil || closeErr != nil {
-		return "", errors.New("cannot sync migration backup")
-	}
-	directory, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return "", errors.New("cannot open migration backup directory")
-	}
-	err = directory.Sync()
-	closeErr = directory.Close()
-	if err != nil || closeErr != nil {
-		return "", errors.New("cannot sync migration backup directory")
-	}
-	complete = true
-	return backupPath, nil
 }
 
 // securePath is the deployment self-check run once per Open: it creates the
