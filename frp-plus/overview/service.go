@@ -362,7 +362,10 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if window == "" {
 		window = "1h"
 	}
-	if _, valid := historyWindows[window]; !valid || len(query) > 1 || len(query["window"]) > 1 {
+	// window is the only parameter. Anything else is refused instead of being
+	// silently ignored, so a mistyped name cannot pass for the default window.
+	given := query["window"]
+	if _, valid := historyWindows[window]; !valid || len(given) > 1 || len(query) != len(given) {
 		http.Error(w, "invalid history window", http.StatusBadRequest)
 		return
 	}

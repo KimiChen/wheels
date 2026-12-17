@@ -74,13 +74,17 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	window := r.URL.Query().Get("window")
+	query := r.URL.Query()
+	window := query.Get("window")
 	if window == "" {
 		window = "1h"
 	}
 	type bounds struct{ span, step time.Duration }
 	b, valid := map[string]bounds{"1h": {time.Hour, time.Minute}, "6h": {6 * time.Hour, time.Minute}, "24h": {24 * time.Hour, 5 * time.Minute}, "7d": {7 * 24 * time.Hour, 30 * time.Minute}}[window]
-	if !valid || len(r.URL.Query()) > 1 || len(r.URL.Query()["window"]) > 1 {
+	// window is the only parameter. Anything else is refused instead of being
+	// silently ignored, so a mistyped name cannot pass for the default window.
+	given := query["window"]
+	if !valid || len(given) > 1 || len(query) != len(given) {
 		http.Error(w, "invalid history window", http.StatusBadRequest)
 		return
 	}

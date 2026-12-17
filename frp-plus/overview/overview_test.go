@@ -560,6 +560,7 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 	}{
 		{"/api/public/v1/nodes/3000000007/history?window=30d", http.StatusBadRequest},
 		{"/api/public/v1/nodes/3000000007/history?window=1h&x=1", http.StatusBadRequest},
+		{"/api/public/v1/nodes/3000000007/history?x=1", http.StatusBadRequest},
 		{"/api/public/v1/nodes/3000000007/history?window=1h&window=6h", http.StatusBadRequest},
 		{"/api/public/v1/nodes/2000000007/history?window=1h", http.StatusNotFound},
 		{"/api/public/v1/nodes/7/history?window=1h", http.StatusNotFound},

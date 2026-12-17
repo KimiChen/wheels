@@ -202,7 +202,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 公开投影不含私有备注、主机名、IP、精确内核、boot/interface 标识、FRP 身份/目标和凭据。
 实时 uint64 与费用最小单位、流量字节值使用十进制字符串，缺样为 null。
 
-`GET /api/public/v1/nodes/{id}/history?window=1h` 的窗口支持 `1h/6h/24h/7d`，
+`GET /api/public/v1/nodes/{id}/history?window=1h` 的窗口支持 `1h/6h/24h/7d`，`window` 是唯一参数，其他参数或重复的 `window` 返回 400；
 对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数、估计覆盖秒数、字段均值，
 以及探测公开标签、延迟、失败率和最新结果；不再从历史接口提供今日流量。
 历史查询最多 8 个并发、请求预算 2 秒，匿名访问仍受节点公开策略约束。

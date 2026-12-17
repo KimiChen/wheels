@@ -191,7 +191,7 @@ func TestHistoryRoutesAndStoreFailureIsolation(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 		status       int
-	}{{"GET", "unknown-node/history", 404}, {"GET", "1/history?window=forever", 400}, {"GET", "1/history?window=1h&window=7d", 400}, {"POST", "1/history", 405}} {
+	}{{"GET", "unknown-node/history", 404}, {"GET", "1/history?window=forever", 400}, {"GET", "1/history?window=1h&window=7d", 400}, {"GET", "1/history?range=7d", 400}, {"GET", "1/history?window=1h&range=7d", 400}, {"POST", "1/history", 405}} {
 		req, _ := http.NewRequest(tc.method, "http://"+s.Address()+"/api/public/v1/nodes/"+tc.path, nil)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
