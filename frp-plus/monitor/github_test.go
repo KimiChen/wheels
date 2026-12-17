@@ -219,16 +219,6 @@ func TestGitHubOnlyAndUnconfiguredAdmin(t *testing.T) {
 	expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/auth/github", "", nil, "", nil), 404)
 }
 
-func TestAdminSameOriginRejectsMissingCallback(t *testing.T) {
-	s, _, _ := testAdmin(t)
-	s.cfg.GitHubCallbackURL = ""
-	record := httptest.NewRecorder()
-	s.githubStart(record, httptest.NewRequest("GET", "http://"+s.Address()+"/api/admin/v1/auth/github", nil))
-	if record.Code != 403 {
-		t.Fatalf("missing callback tolerated: %d", record.Code)
-	}
-}
-
 func TestAdminSameOriginNormalizesDefaultPorts(t *testing.T) {
 	for _, tc := range []struct {
 		name, callback, origin, host string

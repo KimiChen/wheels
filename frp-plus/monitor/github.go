@@ -119,12 +119,6 @@ func (s *Service) secureAdminCookie(r *http.Request) bool {
 	return r.TLS != nil || strings.HasPrefix(s.cfg.GitHubCallbackURL, "https://")
 }
 func (s *Service) adminSameOrigin(r *http.Request) bool {
-	// newAdmin only exists once the four OAuth settings passed validation, so
-	// the callback URL is never empty here; reject explicitly rather than
-	// falling back to a weaker host comparison.
-	if s.cfg.GitHubCallbackURL == "" {
-		return false
-	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 		return false
 	}
@@ -234,7 +228,7 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := q.Get("code")
-	if len(q["code"]) != 1 || len(code) < 1 || len(code) > 512 || strings.ContainsAny(code, "\x00\r\n") {
+	if len(q["code"]) != 1 || len(code) < 1 || len(code) > 512 {
 		fail("failed")
 		return
 	}
@@ -278,7 +272,7 @@ func (g *githubAuth) identity(ctx context.Context, code, verifier string) (int64
 		TokenType   string `json:"token_type"`
 		Error       string `json:"error"`
 	}
-	if err = g.readJSON(req, &token); err != nil || token.Error != "" || token.AccessToken == "" || len(token.AccessToken) > 4096 || strings.ContainsAny(token.AccessToken, "\x00\r\n\t ") || !strings.EqualFold(token.TokenType, "bearer") {
+	if err = g.readJSON(req, &token); err != nil || token.Error != "" || token.AccessToken == "" || !strings.EqualFold(token.TokenType, "bearer") {
 		return 0, "", invalid
 	}
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
@@ -294,7 +288,7 @@ func (g *githubAuth) identity(ctx context.Context, code, verifier string) (int64
 		ID    int64  `json:"id"`
 		Type  string `json:"type"`
 	}
-	if g.readJSON(req, &user) != nil || user.ID <= 0 || user.Type != "User" || len(user.Login) < 1 || len(user.Login) > 39 {
+	if g.readJSON(req, &user) != nil || user.ID <= 0 || user.Type != "User" {
 		return 0, "", invalid
 	}
 	return user.ID, user.Login, nil
@@ -327,11 +321,6 @@ func (s *Service) createAdminSession(w http.ResponseWriter, r *http.Request, log
 	a := s.admin
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for key, session := range a.sessions {
-		if !now.Before(session.ExpiresAt) {
-			delete(a.sessions, key)
-		}
-	}
 	if old, e := r.Cookie(adminCookie); e == nil {
 		delete(a.sessions, tokenHash(old.Value))
 	}
