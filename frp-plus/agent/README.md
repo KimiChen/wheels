@@ -8,7 +8,6 @@
 enabled = true
 endpoint = "wss://monitor.example.invalid/agent/v1/ws"
 tokenFile = "/path/to/private/agent.token"
-intervalSeconds = 1
 # caFile = "/path/to/private/monitor-ca.pem"
 iface = ""
 # probeEnabled = true
@@ -29,7 +28,7 @@ roundTimeoutSeconds = 10
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
 Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰为 0600，
 与 FRP token 分离；服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
-探测默认关闭，显式启用才协商 `ping.v1`；私网额外授权与 DNS/拨号/队列限额见
+探测默认关闭，显式启用后才在握手里声明并接收任务；私网额外授权与 DNS/拨号/队列限额见
 [probe/README.md](probe/README.md)。只有配置的目标会被测量，不执行远程命令。
 
 ## 原生配置与监控
@@ -54,17 +53,16 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 1–60；请求超时不能超过整轮预算。默认单请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和
 全部候选重试均受可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
 
-Agent 在 hello 中声明 `network.addresses.v1` 能力，主控接受后通过 `network.addresses` 消息发送，
-关闭查询时也上报关闭状态。
-只保留最新地址缓存，变化/刷新触发同一个 WebSocket writer，使用原会话的单调 sequence；
+地址通过 `network.addresses` 消息发送，关闭查询时也上报一次关闭状态。
+只保留最新地址缓存，变化/刷新与主机指标共用同一个 WebSocket writer；
 重连发送缓存而不重放离线消息。每族分别报告成功时间、尝试时间和固定错误枚举；来源仅为 `https`，
 不上传查询源 URL 或原始错误。首次未得到地址为 `warming_up`，首次失败为 `unavailable`，
 失败后保留上次成功地址为 `stale`；成功恢复为 `fresh`。查询时间与主机指标采样时间独立。
 
-主机指标的 `telemetry.intervalSeconds` 为初始 1–3600 秒周期，握手后以服务端下发周期为准并立即调整。
+主机指标的采样周期由主控在握手时下发（主控的 `reportIntervalSeconds`），Agent 一侧没有对应配置；
+握手前按 1 秒采样，让速率字段在首次上报前有基线。
 只保留最新样本，不积累离线队列；心跳与采样独立。重连按 1–30 秒指数退避，
-握手后存活不足 10 秒的会话视为失败连接，继续退避而不重置。report 超过 256 KiB
-帧上限时先丢弃 FRP 扩展信息重发一次，仍超限才断开会话。监控在首次 FRP 登录前异步启动，
+握手后存活不足 10 秒的会话视为失败连接，继续退避而不重置。监控在首次 FRP 登录前异步启动，
 若需在 FRP 登录失败后持续监控，原生配置须使用 `loginFailExit = false`。
 改动 telemetry 配置或 token 后重启 agent；原生 Proxy reload/ProxyStore 变化会自动反映。
 `--monitor-version` 同时输出监控版本与 FRP 基线，原生 `-v` 保持 FRP 版本输出。
