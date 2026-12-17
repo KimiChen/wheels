@@ -204,7 +204,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 实时 uint64 与费用最小单位、流量字节值使用十进制字符串，缺样为 null。
 
 `GET /api/public/v1/nodes/{id}/history?window=1h` 的窗口支持 `1h/6h/24h/7d`，`window` 是唯一参数，其他参数或重复的 `window` 返回 400；
-对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数、估计覆盖秒数、字段均值，
+对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数、字段均值，
 以及探测公开标签、延迟、失败率和最新结果；不再从历史接口提供今日流量。
 历史查询最多 8 个并发、请求预算 2 秒，匿名访问仍受节点公开策略约束。
 
@@ -261,12 +261,12 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 |---|---|
 | `frp/events` | 可选 `client_key`，分页读取客户端上下线 |
 | `frp/history` | 可选 `client_key`，缺省为本地主控总趋势。`window` 支持 1h、6h、24h、7d |
-| `tunnels` | 可按 `client_key`、`native_instance_id` 过滤实际服务端代理，`kind` 仅支持 proxy |
+| `tunnels` | 可按 `client_key`、`native_instance_id` 过滤实际服务端代理 |
 | `tunnels/{id}/instances` | 获取代理各次登记，返回数据库实例 ID、原生 UUID 及代次 |
-| `tunnels/{id}/events` | 可按 `instance_id` 和配对的 `from_ms`、`to_ms` 查询 |
+| `tunnels/{id}/events` | 可按 `instance_id` 过滤 |
 | `tunnels/{id}/history` | 指定 `instance_id` 和 `window`，获取单次登记的连接及流量趋势 |
 
-列表使用 `limit` 和 `cursor`。分页游标与过滤条件绑定。启用历史后按独立的主控、客户端、实例序列落盘，缺失和不支持的指标与有效零值区分。客户端事件从原生 256 条窗口增量写入 SQLite，重试幂等，标记丢失数量。事件按 30 天和条数清理。这些写入与流量记账使用同一种普通事务；在采集器的短期限内轮不到就放弃，留待下一轮重试。没有历史目录也能看实时状态和保留的事件。
+列表使用 `limit`（1–200）和 `cursor`，按主键倒序翻页；`cursor` 是上一页返回的 `next_cursor`，翻页时过滤条件保持不变。未列出的查询参数一律返回 400。启用历史后按独立的主控、客户端、实例序列落盘，缺失和不支持的指标与有效零值区分。客户端事件从原生 256 条窗口增量写入 SQLite，重试幂等，标记丢失数量。事件按 30 天和条数清理。这些写入与流量记账使用同一种普通事务；在采集器的短期限内轮不到就放弃，留待下一轮重试。没有历史目录也能看实时状态和保留的事件。
 
 ## 验证
 
