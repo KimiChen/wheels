@@ -180,7 +180,8 @@ func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 func TestStrictPrivateJSONAndProbeWrites(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
-	for _, body := range []string{`{"name":"A","name":"B"}`, `{"Name":"A"}`, `{"name":null}`, `{"name":"A","unknown":1}`} {
+	// An unknown field, trailing data, invalid UTF-8 and a missing name are refused.
+	for _, body := range []string{`{"name":"A","unknown":1}`, `{"name":"A"}{}`, `{"name":"A"} x`, "{\"name\":\"\xff\"}", `{"name":null}`, `[]`} {
 		expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", body, cookie, session.CSRF, nil), 400)
 	}
 	body := `{"version":2,"nodes":[{"agent_id":"1","tasks":[{"id":"reach","name":"Public","target":"example.invalid:443","interval":30}]}]}`

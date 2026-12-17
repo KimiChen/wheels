@@ -7,107 +7,26 @@ import (
 	"errors"
 	"io"
 	"os"
-	"reflect"
-	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// Strict decoding also rejects duplicate and case-aliased keys, unlike encoding/json alone.
+// strictJSON decodes exactly one JSON value into target. Unknown fields,
+// trailing data and invalid UTF-8 are rejected; everything else follows
+// encoding/json, which is enough for a body sent by a signed-in administrator.
 func strictJSON(data []byte, target any) error {
 	if !utf8.Valid(data) {
 		return errors.New("invalid JSON")
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	var walk func(reflect.Type) error
-	walk = func(t reflect.Type) error {
-		tok, err := d.Token()
-		if err != nil {
-			return err
-		}
-		if t.Kind() == reflect.Pointer {
-			if tok == nil {
-				return nil
-			}
-			t = t.Elem()
-		}
-		if tok == nil {
-			return errors.New("null field")
-		}
-		switch t.Kind() {
-		case reflect.Struct:
-			if tok != json.Delim('{') {
-				return errors.New("expected object")
-			}
-			fields := map[string]reflect.Type{}
-			var addFields func(reflect.Type)
-			addFields = func(typ reflect.Type) {
-				for i := 0; i < typ.NumField(); i++ {
-					f := typ.Field(i)
-					if f.Anonymous && f.Type.Kind() == reflect.Struct {
-						addFields(f.Type)
-						continue
-					}
-					key := strings.Split(f.Tag.Get("json"), ",")[0]
-					if key != "-" {
-						if key == "" {
-							key = f.Name
-						}
-						fields[key] = f.Type
-					}
-				}
-			}
-			addFields(t)
-			seen := map[string]bool{}
-			for d.More() {
-				key, err := d.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := key.(string)
-				ft, known := fields[name]
-				if !ok || !known || seen[name] {
-					return errors.New("unknown or duplicate field")
-				}
-				seen[name] = true
-				if err := walk(ft); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
-		case reflect.Slice:
-			if tok != json.Delim('[') {
-				return errors.New("expected array")
-			}
-			for d.More() {
-				if err := walk(t.Elem()); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
-		default:
-			if _, ok := tok.(json.Delim); ok {
-				return errors.New("unexpected structure")
-			}
-			return nil
-		}
-	}
-	typ := reflect.TypeOf(target)
-	if typ == nil || typ.Kind() != reflect.Pointer {
-		return errors.New("invalid decode target")
-	}
-	if err := walk(typ.Elem()); err != nil {
+	d.DisallowUnknownFields()
+	if err := d.Decode(target); err != nil {
 		return err
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return errors.New("trailing JSON")
 	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return d.Decode(target)
+	return nil
 }
 
 // readPrivate reads a secret file once at startup. The mode check is a

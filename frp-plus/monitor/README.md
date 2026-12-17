@@ -223,7 +223,7 @@ GitHub access token 只用于本次身份查询，不持久化，也不发送给
 管理会话保存在内存，固定 8 小时过期，最多 64 个；重启需重新登录。
 会话 Cookie 为 `frp_monitor_admin`，Path=/、HttpOnly、SameSite=Strict；OAuth 临时
 Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`，JSON 最大 1 MiB，
-拒绝重复、未知、大小写别名字段和非法 null。所有管理响应禁止缓存，不开放 CORS。
+拒绝未知字段、多余的尾随内容和非法 UTF-8，其余按标准 JSON 解码。所有管理响应禁止缓存，不开放 CORS。
 同源检查将 HTTPS 443、HTTP 80 与省略默认端口视为相同来源，仍校验协议、Host 和实际端口。
 
 | 方法与路径 | 请求 / 结果 |
