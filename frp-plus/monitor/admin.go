@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -313,11 +312,8 @@ func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 	created, err := func() (*control.Node, error) {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		created, err := s.control.CreateNode(ctx, control.DefaultNodeConfig(input.Name), tokenHash(token))
+		created, err := s.control.CreateNode(s.ctx, control.DefaultNodeConfig(input.Name), tokenHash(token))
 		if err != nil {
-			s.controlWriteError(err)
 			return nil, err
 		}
 		s.refreshCommitted()
@@ -371,16 +367,13 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 	err = func() error {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
 		switch action {
 		case "":
-			err = s.control.DeleteNode(ctx, id)
+			err = s.control.DeleteNode(s.ctx, id)
 		case "rotate":
-			err = s.control.RotateToken(ctx, id, tokenHash(token))
+			err = s.control.RotateToken(s.ctx, id, tokenHash(token))
 		}
 		if err != nil {
-			s.controlWriteError(err)
 			return err
 		}
 		s.refreshCommitted()
@@ -433,10 +426,7 @@ func (s *Service) handleAdminProbes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "increase version", 409)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
-	if err := s.control.WriteProbes(ctx, data); err != nil {
-		s.controlWriteError(err)
+	if err := s.control.WriteProbes(s.ctx, data); err != nil {
 		s.configMu.Unlock()
 		controlError(w, r, err)
 		return

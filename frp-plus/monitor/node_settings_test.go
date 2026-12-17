@@ -3,8 +3,6 @@ package monitor
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -149,103 +147,52 @@ func TestAdminSnapshotWaitsForCompleteConfigurationUpdate(t *testing.T) {
 	}
 }
 
-func TestAmbiguousWriteAppliesCommittedState(t *testing.T) {
-	for _, writeErr := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(writeErr.Error(), func(t *testing.T) {
+// Management writes run on the service context: a request whose browser has
+// already gone still commits, reports that outcome and has it in effect before
+// the handler returns.
+func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		revokes            bool
+	}{
+		{http.MethodPost, "nodes", `{"name":"Second"}`, 201, false},
+		{http.MethodPost, "nodes/1/reset-traffic", `{"config_revision":1}`, 200, false},
+		{http.MethodPut, "probes", `{"version":2,"nodes":[]}`, 200, false},
+		{http.MethodPost, "nodes/1/rotate", "", 200, true},
+		{http.MethodDelete, "nodes/1", "", 204, true},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			s, agent, _ := testAdmin(t)
-			c := dial(t, s, agent, "ambiguous-commit")
-			s.configMu.Lock()
-			// The transaction really committed; model its completion racing with
-			// a canceled HTTP request before the handler receives the result.
-			if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
-				s.configMu.Unlock()
-				t.Fatal(err)
+			c := dial(t, s, agent, "canceled-request")
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			r := httptest.NewRequest(tc.method, "/api/admin/v1/"+tc.path, strings.NewReader(tc.body)).WithContext(ctx)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			switch tc.path {
+			case "nodes":
+				s.createNode(w, r)
+			case "probes":
+				s.handleAdminProbes(w, r)
+			default:
+				s.mutateNode(w, r, strings.TrimPrefix(tc.path, "nodes/"))
 			}
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodDelete, "/api/admin/v1/nodes/1", nil)
-			s.controlWriteError(writeErr)
-			s.configMu.Unlock()
-			controlError(response, request, writeErr)
-			if response.Code != 503 || s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
-				t.Fatal("committed deletion was not read back", response.Code)
+			if w.Code != tc.status || s.credentialError.Load() {
+				t.Fatalf("status %d, want %d", w.Code, tc.status)
 			}
-			request.Header.Set("Authorization", "Bearer "+agent)
-			if s.authenticateCredential(request).AgentID != "" {
-				t.Fatal("revoked token remained authorized")
+			r.Header.Set("Authorization", "Bearer "+agent)
+			if revoked := s.authenticateCredential(r).AgentID == ""; revoked != tc.revokes {
+				t.Fatalf("old token revoked: %v, want %v", revoked, tc.revokes)
+			}
+			if !tc.revokes {
+				return
 			}
 			c.SetReadDeadline(time.Now().Add(time.Second))
 			if _, _, err := c.ReadMessage(); err == nil {
 				t.Fatal("revoked connection remained open")
 			}
 		})
-	}
-}
-
-// A request that was canceled before its write committed changes nothing, so
-// it must not disconnect agents whose credentials are still valid.
-func TestAmbiguousWriteKeepsUnchangedSessions(t *testing.T) {
-	for _, writeErr := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(writeErr.Error(), func(t *testing.T) {
-			s, agent, _ := testAdmin(t)
-			c := dial(t, s, agent, "ambiguous-rollback")
-			s.configMu.Lock()
-			s.controlWriteError(writeErr)
-			s.configMu.Unlock()
-			request := httptest.NewRequest(http.MethodGet, "/agent/v1/ws", nil)
-			request.Header.Set("Authorization", "Bearer "+agent)
-			if s.credentialError.Load() || s.authenticateCredential(request).AgentID != "1" {
-				t.Fatal("uncommitted write revoked valid credentials")
-			}
-			// A live session either stays silent until the deadline or delivers
-			// a frame; only a closed socket fails with a non-timeout error.
-			c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			if _, _, err := c.ReadMessage(); err != nil {
-				var timeout net.Error
-				if !errors.As(err, &timeout) || !timeout.Timeout() {
-					t.Fatal("uncommitted write closed a valid session:", err)
-				}
-			}
-		})
-	}
-}
-
-func TestAmbiguousWriteFailsClosedWithoutReread(t *testing.T) {
-	s, agent, _ := testAdmin(t)
-	c := dial(t, s, agent, "ambiguous-unreadable")
-	s.configMu.Lock()
-	if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
-		s.configMu.Unlock()
-		t.Fatal(err)
-	}
-	// With the store closed the committed state cannot be read back.
-	s.control.Close()
-	s.controlWriteError(context.Canceled)
-	s.configMu.Unlock()
-	if !s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
-		t.Fatal("unreadable outcome retained public authorization")
-	}
-	request := httptest.NewRequest(http.MethodGet, "/agent/v1/ws", nil)
-	request.Header.Set("Authorization", "Bearer "+agent)
-	if s.authenticateCredential(request).AgentID != "" {
-		t.Fatal("revoked token remained authorized")
-	}
-	c.SetReadDeadline(time.Now().Add(time.Second))
-	if _, _, err := c.ReadMessage(); err == nil {
-		t.Fatal("revoked connection remained open")
-	}
-}
-
-func TestInvalidWriteDoesNotRevokeUnchangedCredentials(t *testing.T) {
-	s, agent, _ := testAdmin(t)
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPatch, "/api/admin/v1/nodes/1/settings", nil)
-	s.configMu.Lock()
-	s.controlWriteError(control.ErrInvalid)
-	s.configMu.Unlock()
-	controlError(response, request, control.ErrInvalid)
-	request.Header.Set("Authorization", "Bearer "+agent)
-	if response.Code != 400 || s.credentialError.Load() || s.authenticateCredential(request).AgentID != "1" {
-		t.Fatal("invalid input revoked valid credentials")
 	}
 }
 func jsonNumber(n int64) string { b, _ := json.Marshal(n); return string(b) }
@@ -304,8 +251,7 @@ func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 	if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
 		t.Fatal(err)
 	}
-	// The reread runs on the service context, so only an unreadable store
-	// makes it fail.
+	// The reread has no deadline, so only an unreadable store makes it fail.
 	s.control.Close()
 	s.refreshCommitted()
 	s.configMu.Unlock()

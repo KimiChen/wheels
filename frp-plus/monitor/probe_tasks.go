@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
 )
@@ -127,45 +126,15 @@ func (s *Service) taskLoop() {
 	}
 }
 
-// Database waits happen outside configMu. A concurrent management change
-// replaces one of these immutable pointers; discard the old read in that case
-// so a pre-revocation snapshot cannot restore a removed credential or task.
+// The database reads and their publication share configMu with management
+// writes. A refresh therefore never holds a read older than a committed write,
+// and cannot restore a revoked credential or a replaced task list.
 func (s *Service) refreshConfiguration() {
-	read := configurationRead{configs: s.configs.Load(), tasks: s.tasks.Load()}
-	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
-	read.nodes, read.nodeErr = s.control.Nodes(ctx)
-	read.taskData, read.taskErr = s.control.ReadProbes(ctx)
-	cancel()
 	s.reloadAdmin()
-	s.applyConfiguration(read)
-}
-
-type configurationRead struct {
-	configs  *nodeConfigs
-	tasks    *probeBook
-	nodes    []*control.Node
-	nodeErr  error
-	taskData []byte
-	taskErr  error
-}
-
-func (s *Service) applyConfiguration(read configurationRead) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	if read.configs != s.configs.Load() || read.tasks != s.tasks.Load() {
-		return
-	}
-	if read.nodeErr != nil {
-		s.credentialError.Store(true)
-		s.invalidateAdminSnapshot()
-	} else {
-		s.applyNodes(read.nodes)
-	}
-	var next *probeBook
-	if read.taskErr == nil {
-		next, read.taskErr = s.parseTasks(read.taskData)
-	}
-	s.applyTasks(next, read.taskErr)
+	s.reloadCredentials()
+	s.reloadTasks()
 }
 func hasCapability(values []string, name string) bool {
 	for _, value := range values {

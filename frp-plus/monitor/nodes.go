@@ -55,7 +55,8 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 	return nil
 }
 
-// Caller holds configMu after validating that this database snapshot is current.
+// Caller holds configMu across the database read that produced nodes, so the
+// published state never goes back behind a committed management write.
 func (s *Service) applyNodes(nodes []*control.Node) {
 	configs := make(nodeConfigs, len(nodes))
 	creds := make([]credential, 0, len(nodes))
@@ -72,8 +73,6 @@ func controlError(w http.ResponseWriter, r *http.Request, err error) {
 		http.NotFound(w, r)
 	case errors.Is(err, control.ErrConflict):
 		http.Error(w, "configuration changed", 409)
-	case errors.Is(err, control.ErrClosed), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		http.Error(w, "control unavailable", 503)
 	case errors.Is(err, control.ErrInvalid):
 		http.Error(w, "invalid configuration", 400)
 	default:
@@ -81,19 +80,6 @@ func controlError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// settleTimeout bounds the reread that settles a management write.
-const settleTimeout = 3 * time.Second
-
-// A canceled or timed-out write may still have committed. Its outcome is read
-// back from the database instead of being guessed: the control store serves
-// requests from one serial queue, so a reread enqueued now runs after the
-// uncertain transaction has either committed or rolled back.
-// Caller holds configMu, just like the successful write/refresh path.
-func (s *Service) controlWriteError(err error) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		s.refreshCommitted()
-	}
-}
 func (s *Service) updateSettings(w http.ResponseWriter, r *http.Request, id string, reset bool) {
 	var input struct {
 		control.NodeConfig
@@ -128,18 +114,15 @@ func (s *Service) updateSettings(w http.ResponseWriter, r *http.Request, id stri
 	n, err := func() (*control.Node, error) {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
 		if reset {
-			n, err := s.control.Get(ctx, id)
+			n, err := s.control.Get(s.ctx, id)
 			if err != nil {
 				return nil, err
 			}
 			input.NodeConfig = n.NodeConfig
 		}
-		n, err := s.control.UpdateNode(ctx, id, input.NodeConfig, input.TrafficUsedBytes, reset, input.ConfigRevision)
+		n, err := s.control.UpdateNode(s.ctx, id, input.NodeConfig, input.TrafficUsedBytes, reset, input.ConfigRevision)
 		if err != nil {
-			s.controlWriteError(err)
 			return nil, err
 		}
 		s.refreshCommitted()
@@ -152,20 +135,21 @@ func (s *Service) updateSettings(w http.ResponseWriter, r *http.Request, id stri
 	adminJSON(w, 200, nodeSettings{n.NodeConfig, n.ConfigRevision})
 }
 
-// refreshCommitted publishes the state a management write left in the
-// database. The reread runs on the service context rather than the HTTP
-// request's: a client that disconnects or times out must not decide whether
-// every agent stays connected. Only when the reread itself fails is the
-// outcome unknown, and then authorization fails closed, because a committed
+// Management writes run on the service context, without a deadline and never
+// on the HTTP request's context. The control store returns as soon as its
+// caller's context ends, while the transaction may still commit afterwards;
+// waiting for the store's own answer keeps every outcome known, committed or
+// not, even after the browser has gone. Only shutdown interrupts the wait, and
+// shutdown closes every agent connection anyway.
+//
+// refreshCommitted then publishes the committed state before the response is
+// sent. If the reread fails, authorization fails closed, because a committed
 // revocation must not wait for a later successful reread.
 // Caller holds configMu.
 func (s *Service) refreshCommitted() {
-	ctx, cancel := context.WithTimeout(s.ctx, settleTimeout)
-	defer cancel()
-	if s.refreshNodes(ctx) == nil {
-		return
+	if s.refreshNodes(s.ctx) != nil {
+		s.invalidateCredentials()
 	}
-	s.invalidateCredentials()
 }
 
 func (s *Service) invalidateCredentials() {

@@ -45,93 +45,66 @@ func testConfigurationRefresh(t *testing.T) *Service {
 	return s
 }
 
-func pendingConfigurationRead(t *testing.T, s *Service) configurationRead {
-	t.Helper()
-	read := configurationRead{configs: s.configs.Load(), tasks: s.tasks.Load()}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	read.nodes, read.nodeErr = s.control.Nodes(ctx)
-	read.taskData, read.taskErr = s.control.ReadProbes(ctx)
-	if read.nodeErr != nil || read.taskErr != nil {
-		t.Fatalf("read pending configuration: %v, %v", read.nodeErr, read.taskErr)
-	}
-	return read
-}
-
 func refreshTokenID(s *Service, token string) string {
 	r := httptest.NewRequest("GET", "http://example.invalid/agent/v1/ws", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	return s.authenticateCredential(r).AgentID
 }
 
-func TestConfigurationRefreshCannotRestoreRevokedCredentials(t *testing.T) {
-	for _, mutation := range []string{"delete", "rotate", "invalidate"} {
+const updatedProbeConfig = `{"version":2,"nodes":[{"agent_id":"1","tasks":[{"id":"tcp","name":"new target","target":"example.invalid:443","interval":5}]}]}`
+
+// A refresh that starts while a management write is in progress waits for it
+// and reads the database afterwards. Applying a read taken before the write
+// would restore a revoked credential or mark the new task list as a conflict.
+func TestConfigurationRefreshWaitsForManagementWrite(t *testing.T) {
+	oldToken, newToken := strings.Repeat("a", 43), strings.Repeat("b", 43)
+	for _, mutation := range []string{"delete", "rotate", "probes"} {
 		t.Run(mutation, func(t *testing.T) {
 			s := testConfigurationRefresh(t)
-			pending := pendingConfigurationRead(t, s)
-			oldToken, newToken := strings.Repeat("a", 43), strings.Repeat("b", 43)
-			if refreshTokenID(s, oldToken) != "1" {
-				t.Fatal("old token did not initially authenticate")
-			}
 			s.configMu.Lock()
+			refreshed := make(chan struct{})
+			go func() { s.refreshConfiguration(); close(refreshed) }()
+			select {
+			case <-refreshed:
+				t.Fatal("refresh ran during a management write")
+			case <-time.After(30 * time.Millisecond):
+			}
 			var err error
 			switch mutation {
 			case "delete":
 				err = s.control.DeleteNode(context.Background(), "1")
 			case "rotate":
 				err = s.control.RotateToken(context.Background(), "1", tokenHash(newToken))
-			case "invalidate":
-				// The state a write leaves behind when its outcome cannot be
-				// read back from the database.
-				s.invalidateCredentials()
+			case "probes":
+				err = s.control.WriteProbes(context.Background(), []byte(updatedProbeConfig))
 			}
-			if mutation != "invalidate" && err == nil {
+			if err == nil {
 				s.refreshCommitted()
+				s.reloadTasks()
 			}
 			s.configMu.Unlock()
 			if err != nil {
 				t.Fatal(err)
 			}
-			current := s.configs.Load()
-			s.applyConfiguration(pending)
-			if s.configs.Load() != current || refreshTokenID(s, oldToken) != "" {
-				t.Fatal("pre-mutation database read restored old authorization")
+			<-refreshed
+			if s.credentialError.Load() || s.taskError.Load() {
+				t.Fatal("refresh degraded the configuration a write just published")
 			}
-			if mutation == "rotate" {
-				if refreshTokenID(s, newToken) != "1" {
-					t.Fatal("stale refresh replaced the new token")
+			switch mutation {
+			case "delete":
+				if refreshTokenID(s, oldToken) != "" || len(s.public.Load().Nodes) != 0 {
+					t.Fatal("refresh restored a deleted node")
 				}
-			} else if len(s.public.Load().Nodes) != 0 {
-				t.Fatal("stale refresh restored a removed public row")
-			}
-			if mutation == "invalidate" && !s.credentialError.Load() {
-				t.Fatal("stale refresh cleared unreadable-outcome invalidation")
+			case "rotate":
+				if refreshTokenID(s, oldToken) != "" || refreshTokenID(s, newToken) != "1" {
+					t.Fatal("refresh restored the rotated-out token")
+				}
+			case "probes":
+				if s.tasks.Load().Version != 2 {
+					t.Fatal("refresh replaced the new task list")
+				}
 			}
 		})
-	}
-}
-
-const updatedProbeConfig = `{"version":2,"nodes":[{"agent_id":"1","tasks":[{"id":"tcp","name":"new target","target":"example.invalid:443","interval":5}]}]}`
-
-func TestConfigurationRefreshCannotOverwriteNewProbeBook(t *testing.T) {
-	s := testConfigurationRefresh(t)
-	pending := pendingConfigurationRead(t, s)
-	s.configMu.Lock()
-	err := s.control.WriteProbes(context.Background(), []byte(updatedProbeConfig))
-	if err == nil {
-		s.reloadTasks()
-	}
-	s.configMu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	currentTasks, currentConfigs := s.tasks.Load(), s.configs.Load()
-	if currentTasks.Version != 2 || s.taskError.Load() {
-		t.Fatal("probe update failed")
-	}
-	s.applyConfiguration(pending)
-	if s.tasks.Load() != currentTasks || s.configs.Load() != currentConfigs || s.taskError.Load() {
-		t.Fatal("stale refresh overwrote or degraded the new probe configuration")
 	}
 }
 

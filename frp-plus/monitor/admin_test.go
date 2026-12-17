@@ -172,9 +172,7 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 	s, agent, _ := testAdmin(t)
 	s.control.Close()
-	s.configMu.Lock()
-	s.reloadCredentials()
-	s.configMu.Unlock()
+	s.refreshConfiguration()
 	if !s.credentialError.Load() || s.authenticateCredential(&http.Request{Header: http.Header{"Authorization": []string{"Bearer " + agent}}}).AgentID != "" {
 		t.Fatal("unavailable configuration allowed authentication")
 	}

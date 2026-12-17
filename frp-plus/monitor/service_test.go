@@ -359,9 +359,7 @@ func TestWSAuthenticatesBeforeRateLimit(t *testing.T) {
 func TestWSControlFailureReportsUnavailable(t *testing.T) {
 	s, agent, _ := testAdmin(t)
 	s.control.Close()
-	s.configMu.Lock()
-	s.reloadCredentials()
-	s.configMu.Unlock()
+	s.refreshConfiguration()
 	h := http.Header{"Authorization": []string{"Bearer " + agent}}
 	c, r, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", h)
 	if c != nil {
