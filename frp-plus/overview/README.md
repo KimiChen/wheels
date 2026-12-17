@@ -138,9 +138,10 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 `source_generated_at` 是主控生成时间，`last_snapshot_at` 是本机接收最后一份新快照的时间。同一地域重复或倒退的生成时间不会重置超时计时，也不会覆盖更新的节点可见性。源时间超前本机一分钟以上的快照被拒绝。各机应同步时钟，若源时间回拨则需等时间追上或修复源时钟。
 
-`state` 为 `connecting`（尚未收到有效快照）、`live` 或 `stale`。`error` 是最近一次连接结束的
-固定原因码，收到新的有效快照后清空：`connect_failed`、`bad_response`、`invalid_snapshot`、
-`too_large`、`timeout`、`closed`。原始错误文本可能含地址，不对外输出，也不写日志。
+`state` 为 `connecting`（尚未收到有效快照）、`live` 或 `stale`。`error` 是最近一次请求失败的
+固定原因码，下一次请求成功后清空：`connect_failed`、`bad_response`、`invalid_snapshot`、
+`too_large`、`timeout`、`closed`。主控有应答但快照超过 `staleAfterSeconds` 没有更新时也记为
+`timeout`。原始错误文本可能含地址，不对外输出，也不写日志。
 
 ## 部署边界
 
