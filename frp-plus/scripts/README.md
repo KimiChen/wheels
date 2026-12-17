@@ -41,8 +41,8 @@ python3 scripts/frp.py package
 
 `.env` 只按 UTF-8 读取字面量赋值，不运行 shell、不执行文件、不展开变量。
 接受简单单/双引号和未引用值后的 ` # 注释`；白名单键中的 `$`、反引号及控制字符拒绝。
-其他键忽略，因此 Git 凭据或业务配置不会加入构建参数。生成路径不允许 `..`、
-项目外路径或符号链接，确保产物留在已忽略的目录内。
+其他键忽略，因此 Git 凭据或业务配置不会加入构建参数。生成路径规范化后必须位于
+对应的已忽略目录内，指向项目外的值会被拒绝。
 
 默认目录：
 
@@ -60,20 +60,20 @@ dist/<本机OS>-<本机架构>/         --native 产物
 
 ## 固定来源与构建边界
 
-- `upstream.lock` 必须完整且只有当前 schema 字段。仓库固定为官方 FRP，校验
-  `tag_object` 的对象类型、完整 SHA 和 annotated tag 解引用后的 Commit。
-  Git replace refs 被禁用；镜像只能提供锁文件指定的身份，不能改变版本。
-- 缓存源码使用 `git archive`；路径穿越、外部链接和特殊文件拒绝。上游内部文档
-  符号链接物化成普通文件。每次 prepare 都重新组装，并先移除上一份带工具元数据
-  的源码树；组装/补丁失败不会发布半成品。初始化时锁文件或配置解析失败可能保留
-  旧的已验证树，但命令仍失败。未带工具元数据的目录不会被删除。
-- `patches/series` 按列出的顺序应用补丁，先 `git apply --check` 再应用。
-  文件名必须为 `0001-name.patch` 形式，不允许重复项、路径穿越或补丁 symlink。
+- `upstream.lock` 必须完整且只有当前 schema 字段。标签对象和它解引用后的 Commit
+  必须与锁文件里的完整对象 ID 一致。Git replace refs 被禁用；镜像只能提供锁文件
+  指定的对象，不能改变版本。
+- 源码由 `git archive` 导出锁定提交，再用 `tar` 解包。内容按提交 ID 信任，不逐项
+  检查路径和文件类型。每次 prepare 先删除上一份源码树再重新组装，组装或补丁失败
+  不会留下可用的半成品。锁文件或配置解析失败发生在删除之前，旧树可能保留，但命令
+  仍失败。
+- `patches/series` 按列出的顺序用 `git apply` 应用补丁，空行和 `#` 开头的行忽略。
+  补丁有问题时由 `git apply` 报错。
 - 仅将 `agent/`、`monitor/`、`shared/`、`web/`、`overview/` 映射到
   `extension/frpmonitor/`；使用上游 `github.com/fatedier/frp` module。
   `frp-plus-overview` 从 `extension/frpmonitor/overview/cmd/frp-plus-overview` 构建，
   不带 frpc/frps 构建标签，复用标准库、共享公开数据类型和内嵌公开网页。
-  扩展中的 symlink、`.env*`、依赖目录和嵌套 Go module 会被拒绝。
+  这五个目录下的文件全部复制，包括各自的 README。
 - 原生 Dashboard 来自同一固定上游源码的 `web/frpc` 与 `web/frps`，使用该树
   的 `web/package-lock.json` 执行 `npm ci` 及两个 workspace 的 `npm run build`。
   不使用 `noweb`。缓存按全部网页源文件摘要、Node/npm 版本分组；使用前重新
@@ -99,9 +99,9 @@ dist/<本机OS>-<本机架构>/         --native 产物
 python3 -m unittest discover -s tests -p pipeline_test.py -v
 ```
 
-测试用临时本地 Git 仓库构造 annotated tag，不联网或运行 Go/npm；覆盖锁文件与
-Tag/Commit 不匹配、安全配置、路径与 symlink、重复 prepare、成功和失败补丁、
-归档路径、Git replace refs 隔离、原生网页缓存完整性、固定发布包内容及校验和。
+测试用临时本地 Git 仓库构造 annotated tag，不联网或运行 Go/npm；覆盖锁文件字段与
+Tag/Commit 不匹配、`.env` 白名单、生成路径范围、重复 prepare、成功和失败补丁、
+Git replace refs 隔离、原生网页缓存完整性、Go 环境清理、固定发布包内容及校验和。
 FRP 实际转发与重连验收另见 `tests/README.md`。
 
 ## 本地演示
@@ -122,7 +122,7 @@ FRP 实际转发与重连验收另见 `tests/README.md`。
 
 OAuth 四项一起配置；全部留空时管理登录不可用，公开监控和节点上报仍可运行。
 工具只按 UTF-8 读取字面量，不执行 shell 或展开凭据。其他 `.env` 键不传入运行进程。
-读取时拒绝符号链接和特殊文件，打开后核验常规文件类型，最多读取 1 MiB。
+`.env` 最多读取 1 MiB。
 
 初始化在 `data/local/` 创建 `control.sqlite`，预置自增数字 ID 的本地节点、节点令牌
 摘要；生成独立 FRP/节点 Token、TOML 与带回环 SAN 的 30 天自签证书。

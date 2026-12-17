@@ -54,8 +54,8 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 1–60；请求超时不能超过整轮预算。默认单请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和
 全部候选重试均受可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
 
-新版 Agent 在主控 HTTP 广告、hello 接受双方确认后才上报独立的 `network.addresses.v1` 能力，
-通过 `network.addresses` 消息发送。旧主控仍只收到既有消息；新版主控可以区分新 Agent 的关闭状态。
+Agent 在 hello 中声明 `network.addresses.v1` 能力，主控接受后通过 `network.addresses` 消息发送，
+关闭查询时也上报关闭状态。
 只保留最新地址缓存，变化/刷新触发同一个 WebSocket writer，使用原会话的单调 sequence；
 重连发送缓存而不重放离线消息。每族分别报告成功时间、尝试时间和固定错误枚举；来源仅为 `https`，
 不上传查询源 URL 或原始错误。首次未得到地址为 `warming_up`，首次失败为 `unavailable`，
