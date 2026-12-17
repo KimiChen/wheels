@@ -33,12 +33,12 @@ type adminState struct {
 	github   *githubAuth
 }
 
-func randomToken() (string, error) {
+// crypto/rand never returns an error; it aborts the process if the system
+// source of randomness fails.
+func randomToken() string {
 	data := make([]byte, 32)
-	if _, err := rand.Read(data); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(data), nil
+	rand.Read(data)
+	return base64.RawURLEncoding.EncodeToString(data)
 }
 func tokenHash(value string) string {
 	digest := sha256.Sum256([]byte(value))
@@ -304,11 +304,7 @@ func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid node", 400)
 		return
 	}
-	token, err := randomToken()
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return
-	}
+	token := randomToken()
 	created, err := func() (*control.Node, error) {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()
@@ -356,14 +352,10 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 		return
 	}
 	var token string
-	var err error
 	if action == "rotate" {
-		token, err = randomToken()
-		if err != nil {
-			http.Error(w, "unavailable", 503)
-			return
-		}
+		token = randomToken()
 	}
+	var err error
 	err = func() error {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()

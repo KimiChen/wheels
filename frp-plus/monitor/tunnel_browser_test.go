@@ -29,7 +29,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 			t.Fatal("browser paths must be absolute regular files")
 		}
 	}
-	token, _ := randomToken()
+	token := randomToken()
 	cfg := testControlConfig(t, "Tunnel browser fixture", token)
 	secret := filepath.Join(filepath.Dir(cfg.DatabaseFile), "github.secret")
 	if err := os.WriteFile(secret, []byte("synthetic-oauth-secret"), 0600); err != nil {

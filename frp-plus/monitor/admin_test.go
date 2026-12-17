@@ -18,7 +18,7 @@ import (
 
 func testAdmin(t *testing.T) (*Service, string, string) {
 	t.Helper()
-	agentToken, _ := randomToken()
+	agentToken := randomToken()
 	cfg := testControlConfig(t, "Public name", agentToken)
 	secret := filepath.Join(filepath.Dir(cfg.DatabaseFile), "github.secret")
 	if err := os.WriteFile(secret, []byte("synthetic-oauth-secret"), 0600); err != nil {

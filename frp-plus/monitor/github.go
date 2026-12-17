@@ -184,16 +184,7 @@ func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "same origin required", 403)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return
-	}
-	verifier, err := randomToken()
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return
-	}
+	state, verifier := randomToken(), randomToken()
 	g := s.admin.github
 	hash := sha256.Sum256([]byte(verifier))
 	query := url.Values{"client_id": {g.clientID}, "redirect_uri": {g.callback}, "state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}, "code_challenge_method": {"S256"}, "allow_signup": {"false"}, "scope": {""}}
@@ -309,14 +300,7 @@ func (g *githubAuth) readJSON(req *http.Request, target any) error {
 	return json.Unmarshal(data, target)
 }
 func (s *Service) createAdminSession(w http.ResponseWriter, r *http.Request, login string) error {
-	token, err := randomToken()
-	if err != nil {
-		return err
-	}
-	csrf, err := randomToken()
-	if err != nil {
-		return err
-	}
+	token, csrf := randomToken(), randomToken()
 	now := time.Now()
 	a := s.admin
 	a.mu.Lock()

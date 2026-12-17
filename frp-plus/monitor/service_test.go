@@ -255,7 +255,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 	return shared.MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: port, ServerID: "example", ReportIntervalSeconds: 1, DatabaseFile: path}
 }
 func TestControlDatabaseRequiredAndPrivate(t *testing.T) {
-	token, _ := randomToken()
+	token := randomToken()
 	cfg := testControlConfig(t, "A", token)
 	if err := os.Chmod(cfg.DatabaseFile, 0644); err != nil {
 		t.Fatal(err)

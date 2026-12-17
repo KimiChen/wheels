@@ -211,7 +211,7 @@ func TestTodayDTOUsesControlLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	token, _ := randomToken()
+	token := randomToken()
 	if _, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("tz"), tokenHash(token)); err != nil {
 		t.Fatal(err)
 	}
