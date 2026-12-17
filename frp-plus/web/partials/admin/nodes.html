@@ -5,10 +5,10 @@
     <summary>接入信息</summary>
     <ol class="fa-access-steps">
       <li>新增节点，保存仅显示一次的监控令牌。将令牌写入该主机的私有文件。</li>
-      <li>在 Agent 的 <code>[telemetry]</code> 中启用上报，填写下方地址、服务端标识和本机的 <code>tokenFile</code> 路径。</li>
+      <li>在 Agent 的 <code>[telemetry]</code> 中启用上报，填写下方地址和本机的 <code>tokenFile</code> 路径。</li>
       <li>确认目标主机信任证书后启动 Agent。接入凭据可在节点详情中轮换或撤销。</li>
     </ol>
-    <dl class="fa-detail-list"><div><dt>上报地址建议值</dt><dd id="agent-endpoint"></dd></div><div><dt>serverID</dt><dd id="agent-server"></dd></div></dl>
+    <dl class="fa-detail-list"><div><dt>上报地址建议值</dt><dd id="agent-endpoint"></dd></div></dl>
     <p class="fa-detail-note">使用独立上报域名时，以反向代理的实际地址为准。监控令牌仅用于主机上报。FRP 转发和鉴权由本机 frpc 配置维护。</p>
   </details>
   <div class="fa-node-toolbar">

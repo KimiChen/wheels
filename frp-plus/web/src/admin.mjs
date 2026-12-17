@@ -37,7 +37,7 @@ function locked(message = "请使用 GitHub 登录。", disabled = false) {
   snapshotEpoch++; snapshot = null; selectedID = null; probes = null; pendingAction = null;
   frp.clear();
   $("admin-login").textContent = "GitHub";
-  $("agent-endpoint").textContent = $("agent-server").textContent = "";
+  $("agent-endpoint").textContent = "";
   clearSecret(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren(); $("probe-rows").replaceChildren();
   $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("create-form").reset(); $("node-search").value = "";
   settingsNeedsReload = false; acknowledgedSettings.clear(); $("node-filter").value = "all";
@@ -69,7 +69,6 @@ async function refreshNodes(force = false) {
     renderNodes();
     frp.update(next.frp);
     $("agent-endpoint").textContent = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/agent/v1/ws`;
-    $("agent-server").textContent = next.server_id || next.frp?.server_id || "—";
     $("probe-health").hidden = next.probes_state !== "degraded";
     if (next.credentials_state === "degraded") notice("节点配置暂不可用，请检查服务端后再操作。", "error");
     else if (!document.querySelector("dialog[open]")) notice("");
