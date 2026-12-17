@@ -53,8 +53,9 @@ Go TCP 探测独立实现，按同一固定 agent `src/main.rs` 对齐 DNS/拨�
 
 网页复用本仓库 `web-standard-kit/`，参考快照为
 `6d41d588b3537b2d2460d73f999d958fd37eb00d` 中的该目录。
-原始 `style.css`、`script.js` 复制至 `web/assets/`，业务样式与代码单独维护。
-文件清单、源路径和校验命令见 `web/README.md`，资源不在运行时跨项目读取。
+`web/assets/style.css` 取自该快照，只保留本项目页面用到的规则，保留的规则与原文相同；
+`web/assets/script.js` 按该快照的行为只保留主题切换、对话框关闭和按压反馈。业务样式与代码单独维护。
+收录范围和取回原文的命令见 `web/README.md`，资源不在运行时跨项目读取。
 
 ## SQLite 与新增依赖
 
