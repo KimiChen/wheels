@@ -31,31 +31,9 @@ type adminSession struct {
 type adminState struct {
 	mu       sync.Mutex
 	sessions map[string]adminSession
-	tokens   float64
-	at       time.Time
-	// peers holds the login-start budget of each direct connection source.
-	peers  map[string]startBudget
-	github *githubAuth
+	github   *githubAuth
 }
 
-func (s *Service) reloadAdmin() {
-	if s.admin == nil {
-		return
-	}
-	s.admin.mu.Lock()
-	defer s.admin.mu.Unlock()
-	now := time.Now()
-	for id, session := range s.admin.sessions {
-		if !now.Before(session.ExpiresAt) {
-			delete(s.admin.sessions, id)
-		}
-	}
-	for id, attempt := range s.admin.github.pending {
-		if !now.Before(attempt.expires) {
-			delete(s.admin.github.pending, id)
-		}
-	}
-}
 func randomToken() (string, error) {
 	data := make([]byte, 32)
 	if _, err := rand.Read(data); err != nil {

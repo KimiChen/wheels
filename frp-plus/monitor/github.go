@@ -36,6 +36,11 @@ type githubAuth struct {
 	allowed                    map[int64]bool
 	pending                    map[string]oauthAttempt
 	client                     *http.Client
+	// Login-start limiter state, guarded by adminState.mu like pending:
+	// the site-wide bucket and the budget of each direct connection source.
+	tokens float64
+	at     time.Time
+	peers  map[string]startBudget
 }
 
 func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
@@ -50,11 +55,30 @@ func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
 	if len(secret) < 8 || len(secret) > 256 || strings.ContainsAny(secret, "\x00\r\n\t ") {
 		return nil, errors.New("invalid GitHub client secret")
 	}
-	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, pending: map[string]oauthAttempt{}, client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, pending: map[string]oauthAttempt{}, tokens: 5, at: time.Now(), client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for _, id := range cfg.GitHubAdminIDs {
 		g.allowed[id] = true
 	}
-	return &adminState{sessions: map[string]adminSession{}, tokens: 5, at: time.Now(), github: g}, nil
+	return &adminState{sessions: map[string]adminSession{}, github: g}, nil
+}
+
+func (s *Service) reloadAdmin() {
+	if s.admin == nil {
+		return
+	}
+	s.admin.mu.Lock()
+	defer s.admin.mu.Unlock()
+	now := time.Now()
+	for id, session := range s.admin.sessions {
+		if !now.Before(session.ExpiresAt) {
+			delete(s.admin.sessions, id)
+		}
+	}
+	for id, attempt := range s.admin.github.pending {
+		if !now.Before(attempt.expires) {
+			delete(s.admin.github.pending, id)
+		}
+	}
 }
 
 func (s *Service) secureAdminCookie(r *http.Request) bool {
@@ -170,23 +194,23 @@ func (s *Service) sharedPeer(ip string) bool {
 	return false
 }
 
-// allowPeer spends one start from ip's budget. Caller holds a.mu.
-func (a *adminState) allowPeer(ip string, now time.Time) bool {
-	if a.peers == nil {
-		a.peers = map[string]startBudget{}
+// allowPeer spends one start from ip's budget. Caller holds adminState.mu.
+func (g *githubAuth) allowPeer(ip string, now time.Time) bool {
+	if g.peers == nil {
+		g.peers = map[string]startBudget{}
 	}
-	budget, known := a.peers[ip]
+	budget, known := g.peers[ip]
 	if !known {
-		if len(a.peers) >= maxOAuthPeers {
+		if len(g.peers) >= maxOAuthPeers {
 			// A source whose budget has refilled is indistinguishable from a
 			// new one, so forgetting it loses nothing.
-			for key, old := range a.peers {
+			for key, old := range g.peers {
 				if now.Sub(old.at) >= oauthPeerBurst*oauthPeerRefill {
-					delete(a.peers, key)
+					delete(g.peers, key)
 				}
 			}
 		}
-		if len(a.peers) >= maxOAuthPeers {
+		if len(g.peers) >= maxOAuthPeers {
 			// More active sources than the table tracks: memory stays
 			// bounded and the site-wide capacity is the remaining limit.
 			return true
@@ -199,7 +223,7 @@ func (a *adminState) allowPeer(ip string, now time.Time) bool {
 	if allowed {
 		budget.tokens--
 	}
-	a.peers[ip] = budget
+	g.peers[ip] = budget
 	return allowed
 }
 
@@ -229,24 +253,24 @@ func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	// Checked before the site-wide capacity so that a throttled source does
 	// not consume it.
-	if direct && !a.allowPeer(ip, now) {
+	if direct && !a.github.allowPeer(ip, now) {
 		a.mu.Unlock()
 		w.Header().Set("Retry-After", strconv.Itoa(int(oauthPeerRefill.Seconds())))
 		http.Error(w, "try later", 429)
 		return
 	}
-	a.tokens += now.Sub(a.at).Seconds() / 3
-	if a.tokens > 5 {
-		a.tokens = 5
+	a.github.tokens += now.Sub(a.github.at).Seconds() / 3
+	if a.github.tokens > 5 {
+		a.github.tokens = 5
 	}
-	a.at = now
-	if a.tokens < 1 {
+	a.github.at = now
+	if a.github.tokens < 1 {
 		a.mu.Unlock()
 		w.Header().Set("Retry-After", "3")
 		http.Error(w, "try later", 429)
 		return
 	}
-	a.tokens--
+	a.github.tokens--
 	// Replacing this browser's attempt already frees a slot. Remove it before
 	// counting pending attempts, so no other browser is evicted unnecessarily.
 	if old, e := r.Cookie(oauthCookie); e == nil {
