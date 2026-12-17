@@ -1,49 +1,27 @@
-import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText} from "./format.mjs";
-import {windows, finite, count, dateText, coverage, failureRate, chart, resourceCharts} from "./history-data.mjs";
+import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, el, write} from "./format.mjs";
+import {windows, finite, count, dateText, coverage, failureRate, chart, chartFrame, drawSeries, resourceCharts} from "./history-data.mjs";
 import {connectHistory, HISTORY_REFRESH_SECONDS} from "./history-transport.mjs";
 
-const svgNS = "http://www.w3.org/2000/svg";
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-function svg(tag, attributes = {}) {
-  const node = document.createElementNS(svgNS, tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  return node;
-}
-function write(node, value) { if (node.textContent !== value) node.textContent = value; }
 function metric(label, className = "") {
-  const node = el("div", className), title = el("dt", "", label), value = el("dd", "", UNKNOWN);
+  const node = el("div", null, className), title = el("dt", label), value = el("dd", UNKNOWN);
   node.append(title, value); return {node, value};
 }
 function createChart(spec) {
-  const element = el("figure", "wsk-panel fm-history-chart"), heading = el("figcaption", "fm-chart-heading");
+  const element = el("figure", null, "wsk-panel fm-history-chart"), heading = el("figcaption", null, "fm-chart-heading");
   if (spec.key) element.dataset.metric = spec.key;
-  const current = el("strong", "fm-chart-current", UNKNOWN), liveNote = el("p", "fm-chart-live-note", "等待实时采样");
+  const current = el("strong", UNKNOWN, "fm-chart-current"), liveNote = el("p", "等待实时采样", "fm-chart-live-note");
   current.hidden = !spec.key; liveNote.hidden = !spec.key;
-  heading.append(el("span", "", spec.title), current);
-  const plotWrap = el("div", "fm-chart-plot"), axis = el("div", "fm-chart-axis");
+  heading.append(el("span", spec.title), current);
+  const plotWrap = el("div", null, "fm-chart-plot"), axis = el("div", null, "fm-chart-axis");
   axis.setAttribute("aria-hidden", "true");
-  const plot = svg("svg", {viewBox: "0 0 450 130", role: "img", preserveAspectRatio: "none"});
-  const title = svg("title"), desc = svg("desc"), drawing = svg("g", {transform: "translate(5 10)"});
-  title.textContent = spec.title;
+  const frame = chartFrame(spec.title, spec.series.length, {gridClass: "fm-chart-grid", seriesClass: index => `fm-chart-series fm-chart-series-${index}`, attributes: {preserveAspectRatio: "none"}});
   plotWrap.hidden = true;
-  plot.append(title, desc);
   const ticks = Array.from({length: 3}, () => el("span"));
-  axis.append(...ticks); plotWrap.append(axis, plot);
-  for (const y of [0, 55, 110]) drawing.append(svg("line", {x1: 0, x2: 440, y1: y, y2: y, class: "fm-chart-grid"}));
-  const paths = spec.series.map((_, index) => {
-    const group = svg("g", {class: `fm-chart-series fm-chart-series-${index}`});
-    drawing.append(group); return group;
-  });
-  plot.append(drawing);
-  const empty = el("p", "wsk-empty-state fm-chart-empty", "暂无有效采样"), labels = el("div", "fm-chart-times");
+  axis.append(...ticks); plotWrap.append(axis, frame.root);
+  const empty = el("p", "暂无有效采样", "wsk-empty-state fm-chart-empty"), labels = el("div", null, "fm-chart-times");
   const from = el("time"), to = el("time"); labels.append(from, to);
-  const legend = el("ul", "fm-chart-legend"); legend.hidden = spec.series.length < 2;
-  spec.series.forEach((series, index) => legend.append(el("li", `fm-series-label-${index}`, series.name)));
+  const legend = el("ul", null, "fm-chart-legend"); legend.hidden = spec.series.length < 2;
+  spec.series.forEach((series, index) => legend.append(el("li", series.name, `fm-series-label-${index}`)));
   element.append(heading, liveNote, plotWrap, empty, labels, legend);
   return {element, live(value, note) { write(current, value); write(liveNote, note); }, update(rows, data) {
     const result = chart(rows, spec.series, {window: data.window, generatedAt: data.generated_at, step: data.step_seconds, ceiling: spec.ceiling});
@@ -52,20 +30,16 @@ function createChart(spec) {
     const ceiling = result.empty ? UNKNOWN : spec.series[0].format(result.maximum);
     const maximum = result.maximum, middle = typeof maximum === "bigint" ? maximum / 2n : maximum / 2, zero = typeof maximum === "bigint" ? 0n : 0;
     [maximum, middle, zero].forEach((value, index) => { ticks[index].textContent = result.empty ? UNKNOWN : spec.series[0].format(value); });
-    title.textContent = `${spec.title}，纵轴 0 至 ${ceiling}`;
-    desc.textContent = `${windows[data.window]}。${result.summaries.join("；")}。缺失时间段留白，不补零。`;
-    for (let i = 0; i < paths.length; i++) {
-      paths[i].replaceChildren(svg("path", {d: result.paths[i].path}));
-      // A lone valid bucket must remain visible even when no line can be drawn.
-      for (const point of result.paths[i].dots) paths[i].append(svg("circle", {cx: point.x, cy: point.y, r: 1.7}));
-    }
+    frame.name.textContent = `${spec.title}，纵轴 0 至 ${ceiling}`;
+    frame.description.textContent = `${windows[data.window]}。${result.summaries.join("；")}。缺失时间段留白，不补零。`;
+    frame.series.forEach((group, index) => drawSeries(group, result.paths[index], 1.7));
     write(from, dateText(result.start)); from.dateTime = result.start;
     write(to, dateText(result.end)); to.dateTime = result.end;
   }};
 }
 function createProbe(probe) {
-  const element = el("article", "fm-probe"), name = el("h5", "", probe.name), timing = el("p", "fm-history-note");
-  const stats = el("dl", "fm-probe-stats"), latency = metric("最近 TCP 建连耗时"), failures = metric("TCP 探测失败率"), total = metric("失败 / 总次数");
+  const element = el("article", null, "fm-probe"), name = el("h5", probe.name), timing = el("p", null, "fm-history-note");
+  const stats = el("dl", null, "fm-probe-stats"), latency = metric("最近 TCP 建连耗时"), failures = metric("TCP 探测失败率"), total = metric("失败 / 总次数");
   stats.append(latency.node, failures.node, total.node);
   const graph = createChart({title: "TCP 建连耗时趋势", series: [{name: "建连耗时", read: p => finite(p.latency_ms), format: n => `${n.toFixed(1)} ms`}]});
   element.append(name, timing, stats, graph.element);
@@ -81,24 +55,24 @@ function createProbe(probe) {
 
 export function createHistoryPanel(body, nodeID) {
   const identifier = body.id;
-  const toolbar = el("div", "fm-history-toolbar");
-  const refreshInfo = el("p", "fm-refresh-info");
-  refreshInfo.append(el("strong", "", `${HISTORY_REFRESH_SECONDS} 秒`), "刷新");
+  const toolbar = el("div", null, "fm-history-toolbar");
+  const refreshInfo = el("p", null, "fm-refresh-info");
+  refreshInfo.append(el("strong", `${HISTORY_REFRESH_SECONDS} 秒`), "刷新");
   refreshInfo.title = "页面可见期间自动刷新历史数据";
-  const sections = el("div", "fm-history-sections"), sectionSwitch = el("div", "wsk-view-switch"), rangeSwitch = el("div", "wsk-view-switch fm-history-ranges");
-  sections.append(el("h2", "fm-history-title", "历史趋势"));
+  const sections = el("div", null, "fm-history-sections"), sectionSwitch = el("div", null, "wsk-view-switch"), rangeSwitch = el("div", null, "wsk-view-switch fm-history-ranges");
+  sections.append(el("h2", "历史趋势", "fm-history-title"));
   sections.append(sectionSwitch);
   sectionSwitch.setAttribute("role", "group"); sectionSwitch.setAttribute("aria-label", "历史图表内容");
   rangeSwitch.setAttribute("role", "group"); rangeSwitch.setAttribute("aria-label", "历史时间范围");
   let section = "resources", selected = "1h", last = null, stopped = false;
   const sectionButtons = new Map(), rangeButtons = new Map();
   for (const [key, name] of [["resources", "资源趋势"], ["network", "TCP 探测"]]) {
-    const button = el("button", "fm-history-tab", name); button.type = "button";
+    const button = el("button", name, "fm-history-tab"); button.type = "button";
     button.setAttribute("aria-pressed", String(section === key)); sectionSwitch.append(button); sectionButtons.set(key, button);
     button.addEventListener("click", () => { section = key; applySection(); });
   }
   for (const [key, name] of Object.entries(windows)) {
-    const button = el("button", "fm-history-range", {"1h": "1 小时", "6h": "6 小时", "24h": "1 天", "7d": "7 天"}[key]); button.type = "button";
+    const button = el("button", {"1h": "1 小时", "6h": "6 小时", "24h": "1 天", "7d": "7 天"}[key], "fm-history-range"); button.type = "button";
     button.setAttribute("aria-label", name); button.setAttribute("aria-pressed", String(selected === key)); button.classList.toggle("wsk-is-active", selected === key); rangeSwitch.append(button); rangeButtons.set(key, button);
     button.addEventListener("click", () => {
       selected = key;
@@ -106,14 +80,14 @@ export function createHistoryPanel(body, nodeID) {
       connection.select(key);
     });
   }
-  const controls = el("div", "fm-history-controls"); controls.append(rangeSwitch, refreshInfo);
+  const controls = el("div", null, "fm-history-controls"); controls.append(rangeSwitch, refreshInfo);
   toolbar.append(sections, controls);
-  const status = el("p", "fm-history-status", "正在准备历史记录…"); status.setAttribute("role", "status");
-  const storage = el("p", "wsk-alert wsk-info fm-history-storage"), content = el("div", "fm-history-content"); storage.hidden = true;
-  const chartNote = el("p", "fm-history-note");
-  const charts = el("div", "fm-history-charts"), graphs = resourceCharts.map(createChart); charts.append(...graphs.map(g => g.element));
-  const probeTitle = el("h4", "", "TCP 探测"), probeNote = el("p", "fm-history-note", "失败率是所选范围内 TCP 建连失败次数占比，不表示 IP 丢包率。耗时曲线仅汇总成功建连；全部失败的时间段留白。"), probeState = el("p", "wsk-alert wsk-info fm-history-storage"), probeEmpty = el("p", "wsk-empty-state fm-history-empty", "暂无 TCP 探测记录。"), probeList = el("div", "fm-probe-list");
-  const probes = new Map(), resources = el("div", "fm-resource-history"), probeGroup = el("div", "fm-network-history");
+  const status = el("p", "正在准备历史记录…", "fm-history-status"); status.setAttribute("role", "status");
+  const storage = el("p", null, "wsk-alert wsk-info fm-history-storage"), content = el("div", null, "fm-history-content"); storage.hidden = true;
+  const chartNote = el("p", null, "fm-history-note");
+  const charts = el("div", null, "fm-history-charts"), graphs = resourceCharts.map(createChart); charts.append(...graphs.map(g => g.element));
+  const probeTitle = el("h4", "TCP 探测"), probeNote = el("p", "失败率是所选范围内 TCP 建连失败次数占比，不表示 IP 丢包率。耗时曲线仅汇总成功建连；全部失败的时间段留白。", "fm-history-note"), probeState = el("p", null, "wsk-alert wsk-info fm-history-storage"), probeEmpty = el("p", "暂无 TCP 探测记录。", "wsk-empty-state fm-history-empty"), probeList = el("div", null, "fm-probe-list");
+  const probes = new Map(), resources = el("div", null, "fm-resource-history"), probeGroup = el("div", null, "fm-network-history");
   resources.id = `${identifier}-resources`; probeGroup.id = `${identifier}-network`;
   sectionButtons.get("resources")?.setAttribute("aria-controls", resources.id); sectionButtons.get("network")?.setAttribute("aria-controls", probeGroup.id);
   resources.append(chartNote, charts); probeGroup.append(probeTitle, probeState, probeNote, probeEmpty, probeList);

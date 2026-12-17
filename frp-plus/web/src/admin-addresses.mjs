@@ -1,5 +1,7 @@
 // Private admin presentation only. Connection peers and egress observations do
 // not identify a node and must not be added to the public projection.
+import {dateTimeText} from "./format.mjs";
+
 const networkLabels = {ready: "已收到报告", stale: "报告已过期", unsupported: "Agent 不支持公网地址上报", unavailable: "等待公网地址报告"};
 const observationLabels = {fresh: "新鲜", stale: "已过期", unavailable: "查询暂不可用", disabled: "未启用", warming_up: "等待首次查询"};
 const errorLabels = {timeout: "查询超时", request_failed: "查询失败", http_status: "查询服务返回错误", invalid_response: "响应无效", response_too_large: "响应过大", invalid_address: "地址无效", address_family_mismatch: "地址族不符"};
@@ -45,9 +47,6 @@ export function parseIPAddress(raw) {
   const special = (a & 0xe000) !== 0x2000 || a === 0x2001 && (b === 0 || b === 0x0db8 || b === 2 && c === 0 || (b & 0xfff0) === 0x0010 || (b & 0xfff0) === 0x0020) || a === 0x2002 || a === 0x3fff && (b & 0xf000) === 0;
   return {address, family: "ipv6", kind: isPrivate ? "private" : special ? "special" : "public"};
 }
-export function addressTimeText(raw) {
-  return raw ? new Date(raw).toLocaleString("zh-CN", {hour12: false}) : "—";
-}
 function observation(raw, family, networkState) {
   let state = raw?.state ?? "unavailable";
   const parsed = parseIPAddress(raw?.address), valid = parsed?.family === family && parsed.kind === "public";
@@ -67,9 +66,9 @@ function localAddress(node, family) {
   return null;
 }
 function selection(local, reported) {
-  if (reported.state === "fresh" && reported.address) return {address: reported.address, label: "公网出口", source: "egress", state: "fresh", title: `公网出口 · 最近成功 ${addressTimeText(reported.lastSuccessAt)}`};
+  if (reported.state === "fresh" && reported.address) return {address: reported.address, label: "公网出口", source: "egress", state: "fresh", title: `公网出口 · 最近成功 ${dateTimeText(reported.lastSuccessAt)}`};
   if (local?.kind === "public") return {address: local.address, label: "本机公网", source: "local", state: "local", title: "本机网卡上的公网地址"};
-  if (reported.state === "stale" && reported.address) return {address: reported.address, label: "公网出口已过期", source: "egress", state: "stale", title: `公网出口已过期 · 最近成功 ${addressTimeText(reported.lastSuccessAt)}`};
+  if (reported.state === "stale" && reported.address) return {address: reported.address, label: "公网出口已过期", source: "egress", state: "stale", title: `公网出口已过期 · 最近成功 ${dateTimeText(reported.lastSuccessAt)}`};
   if (local) return {address: local.address, label: local.kind === "private" ? "本机内网" : "本机特殊地址", source: "local", state: "local", title: "本机网卡地址"};
   return {address: null, label: "地址未知", source: "unavailable", state: "unavailable", title: "尚无可用地址"};
 }
@@ -95,8 +94,8 @@ export function adminAddressDetailRows(node) {
   const data = adminAddresses(node), rows = [["显示 IPv4", addressSelectionText(data.ipv4)], ["显示 IPv6", addressSelectionText(data.ipv6)], ["公网地址上报", networkLabels[data.state]]];
   for (const family of ["ipv4", "ipv6"]) {
     const name = family === "ipv4" ? "IPv4" : "IPv6", item = data.observations[family], local = data.locals[family];
-    rows.push([`公网出口 ${name}`, `${item.address ?? "—"} · ${observationLabels[item.state]}`], [`${name} 最近成功`, addressTimeText(item.lastSuccessAt)], [`${name} 最近尝试`, addressTimeText(item.lastAttemptAt)], [`${name} 查询方式 / 原因`, `${item.source} / ${item.error}`], [`本机 ${name}`, local ? `${local.address} · ${{public: "公网", private: "内网", special: "特殊地址"}[local.kind]}` : "—"]);
+    rows.push([`公网出口 ${name}`, `${item.address ?? "—"} · ${observationLabels[item.state]}`], [`${name} 最近成功`, dateTimeText(item.lastSuccessAt)], [`${name} 最近尝试`, dateTimeText(item.lastAttemptAt)], [`${name} 查询方式 / 原因`, `${item.source} / ${item.error}`], [`本机 ${name}`, local ? `${local.address} · ${{public: "公网", private: "内网", special: "特殊地址"}[local.kind]}` : "—"]);
   }
-  rows.push(["连接来源地址", data.connection.address ?? "—"], ["连接来源方式", {direct: "直接连接对端", trusted_proxy: "可信反代转发", unavailable: "未记录"}[data.connection.source]], ["连接建立时间", addressTimeText(data.connection.observedAt)]);
+  rows.push(["连接来源地址", data.connection.address ?? "—"], ["连接来源方式", {direct: "直接连接对端", trusted_proxy: "可信反代转发", unavailable: "未记录"}[data.connection.source]], ["连接建立时间", dateTimeText(data.connection.observedAt)]);
   return rows;
 }

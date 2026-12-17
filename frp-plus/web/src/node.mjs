@@ -1,4 +1,4 @@
-import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, uptime, timeText, sessionLabels, freshnessLabels} from "./format.mjs";
+import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, uptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
 import {nodeID, hardwareValue, cpuModel, cpuCores, cardHardwareText, groupText} from "./node-data.mjs";
 import {billingText, todayText, planText, trafficModes, dateOnly} from "./node-settings.mjs";
 import {connect, SNAPSHOT_REFRESH_SECONDS} from "./transport.mjs";
@@ -6,7 +6,6 @@ import {createConnectionStatus} from "./connection-status.mjs";
 import {createHistoryPanel} from "./history-view.mjs";
 
 const byID = id => document.getElementById(id);
-const write = (element, value) => { const next = String(value ?? UNKNOWN); if (element.textContent !== next) element.textContent = next; };
 const labels = new Map([...document.querySelectorAll("[data-value]")].map(element => [element.dataset.value, element]));
 const meters = new Map([...document.querySelectorAll("[data-meter]")].map(element => [element.dataset.meter, element]));
 const put = (key, value) => write(labels.get(key), value);

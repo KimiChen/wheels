@@ -1,4 +1,4 @@
-import {UNKNOWN, bytes, decimal, percent, percentage, ratio, onlineUptime, timeText, sessionLabels, freshnessLabels} from "./format.mjs";
+import {UNKNOWN, bytes, decimal, percent, percentage, ratio, onlineUptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
 import {overview, groupOptions, resolveGroupSelection, ALL_GROUPS} from "./store.mjs";
 import {normalizeHomeFilters, expiresSoon, filterHomeNodes, homeRowDetails} from "./home-data.mjs";
 import {connect, SNAPSHOT_REFRESH_SECONDS} from "./transport.mjs";
@@ -7,7 +7,6 @@ import {planText, expiryText, dateTime} from "./node-settings.mjs";
 import {nodeURL, cardHardwareText, cpuCores, groupText} from "./node-data.mjs";
 
 const byID = id => document.getElementById(id);
-const write = (element, text) => { const next = String(text ?? UNKNOWN); if (element.textContent !== next) element.textContent = next; };
 const put = (id, text) => write(byID(id), text);
 put("snapshot-refresh-seconds", SNAPSHOT_REFRESH_SECONDS);
 const list = byID("node-list"), cards = new Map();
@@ -141,17 +140,16 @@ function patchCard(card, node, now) {
   text("traffic-capacity", plan.quota); text("traffic", plan.percent); meter("traffic", plan.meter);
   const planTitle = node.traffic_plan ? `周期已用 ${plan.used} / ${plan.quota}` : "套餐未公开";
   for (const key of ["traffic", "traffic-capacity"]) title(key, planTitle);
-  const expiry = expiryText(node.billing?.expires_at_ms, now);
+  const expiry = expiryText(node.billing?.expires_at_ms, now), details = homeRowDetails(node, now);
   text("expiry", expiry);
   for (const label of labels("expiry")) {
     label.hidden = !expiry;
     label.title = expiry ? `到期时间：${dateTime(node.billing.expires_at_ms)}` : "";
-    label.dataset.urgent = String(Boolean(expiry) && (node.billing.expires_at_ms <= now || expiresSoon(node, now)));
+    label.dataset.urgent = String(details.expiryUrgent);
   }
   text("uptime", onlineUptime(metric.uptime, node.session)); state("uptime", node.session);
   title("freshness", node.metrics_at ? `资源采样于 ${timeText(node.metrics_at)}` : "尚未收到资源报告");
   title("uptime", "系统运行时间，不代表监控连续在线时长");
-  const details = homeRowDetails(node, now);
   for (const [key, value] of Object.entries(details.values)) text(key, value);
   for (const [key, value] of Object.entries(details.titles)) title(key, value);
   for (const label of labels("row-expiry")) label.dataset.urgent = String(details.expiryUrgent);

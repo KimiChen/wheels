@@ -1,4 +1,4 @@
-const write = (element, value) => { if (element.textContent !== value) element.textContent = value; };
+import {write} from "./format.mjs";
 
 // Keep brief loads quiet without hiding a connection failure during retries.
 export function createConnectionStatus({notice}) {

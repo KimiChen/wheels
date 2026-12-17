@@ -2,14 +2,15 @@ export const UNKNOWN = "—";
 export function value(field) {
   return field?.quality === "ok" && field.value !== null ? field.value : null;
 }
+const digits = /^(0|[1-9][0-9]*)$/;
 export function uint64(raw) {
-  if (typeof raw !== "string" || !/^(0|[1-9][0-9]*)$/.test(raw) || raw.length > 20) return null;
+  if (typeof raw !== "string" || !digits.test(raw) || raw.length > 20) return null;
   const n = BigInt(raw);
   return n <= 18446744073709551615n ? n : null;
 }
 // Current daily/period sums can exceed a single system counter's uint64 range.
 export function cumulative(raw) {
-  return typeof raw === "string" && raw.length <= 80 && /^(0|[1-9][0-9]*)$/.test(raw) ? BigInt(raw) : null;
+  return typeof raw === "string" && raw.length <= 80 && digits.test(raw) ? BigInt(raw) : null;
 }
 export function decimal(field) { return uint64(value(field)); }
 
@@ -61,8 +62,30 @@ export function timeText(raw) {
   const date = new Date(raw);
   return Number.isNaN(date.getTime()) ? UNKNOWN : date.toLocaleTimeString("zh-CN", {hour12: false});
 }
+// Full local date and time; a missing value shows the caller's placeholder.
+export function dateTimeText(raw, missing = UNKNOWN) {
+  return raw ? new Date(raw).toLocaleString("zh-CN", {hour12: false}) : missing;
+}
 export const sessionLabels = {online: "监控在线", offline: "监控离线", waiting: "等待接入"};
 export const freshnessLabels = {fresh: "新鲜", stale: "已过期", waiting: "等待报告"};
 export function frpLabel(state) {
   return ({connected: "已连接", disconnected: "已断开", connecting: "连接中", unknown: "未知", disabled: "未启用"})[state] ?? "未知";
+}
+
+// DOM helpers shared by every page. Text only ever reaches the page through textContent.
+export function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+export function svg(tag, attributes = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, setting] of Object.entries(attributes)) node.setAttribute(name, setting);
+  return node;
+}
+// Live updates rewrite a node only when its text really changed.
+export function write(node, text) {
+  const next = String(text ?? UNKNOWN);
+  if (node.textContent !== next) node.textContent = next;
 }

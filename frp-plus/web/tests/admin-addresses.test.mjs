@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {adminAddresses, adminAddressSearchText, adminAddressDetailRows, parseIPAddress, addressTimeText} from "../src/admin-addresses.mjs";
+import {adminAddresses, adminAddressSearchText, adminAddressDetailRows, parseIPAddress} from "../src/admin-addresses.mjs";
+import {dateTimeText} from "../src/format.mjs";
 import {directoryRow} from "../src/admin-directory.mjs";
 import {filterAdminNodes} from "../src/admin-overview.mjs";
 import {filterHomeNodes, homeRowDetails} from "../src/home-data.mjs";
@@ -83,7 +84,7 @@ test("bounded reason and source labels do not expose arbitrary source or error s
   const unexpected = {...node, network: {...node.network, ipv4: {...observed("8.8.8.8", "stale"), source: "https://private.invalid/token", error: "private raw failure", last_attempt_at: null}, connection: {address: "http://private.invalid/token", source: "", observed_at: null}}};
   const text = JSON.stringify(adminAddressDetailRows(unexpected));
   assert.equal(text.includes("private"), false); assert.match(text, /查询原因未知/); assert.equal(adminAddresses(unexpected).connection.address, null);
-  for (const value of [null, undefined]) assert.equal(addressTimeText(value), "—");
+  for (const value of [null, undefined]) assert.equal(dateTimeText(value), "—");
   const timeout = new Map(adminAddressDetailRows({...node, network: {...node.network, ipv4: {state: "unavailable", error: "timeout"}}}));
   assert.equal(timeout.get("IPv4 查询方式 / 原因"), "未记录 / 查询超时");
 });

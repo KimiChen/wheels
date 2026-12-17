@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {expiryState, overview, filterAdminNodes, expiryCalendar, localDayKey} from "../src/admin-overview.mjs";
+import {overview, filterAdminNodes, expiryCalendar} from "../src/admin-overview.mjs";
+import {expiryState, localDay} from "../src/node-settings.mjs";
 
 const now = Date.UTC(2026, 8, 30, 12), day = 86400000;
 const node = (id, session, at = null) => ({id, name: `节点 ${id}`, session, settings: {expires_at_ms: at}});
@@ -14,9 +15,11 @@ test("overview keeps waiting distinct, counts near expiry once and is independen
   assert.deepEqual(nodes.map(item => item.id), ["1", "2", "3", "4"]);
 });
 test("expired timestamps and unknown dates are distinct", () => {
-  for (const at of [null, undefined, "0", NaN, Infinity, 8640000000000001]) assert.equal(expiryState(node("1", "online", at), now), "unset");
-  assert.equal(expiryState(node("1", "online", 0), now), "expired");
-  assert.equal(expiryState(node("1", "online", now + 1), now), "due");
+  for (const at of [null, undefined, "0", NaN, Infinity, 8640000000000001]) assert.equal(expiryState(at, now), "unset");
+  assert.equal(expiryState(0, now), "expired");
+  assert.equal(expiryState(now + 1, now), "due");
+  assert.equal(expiryState(now + 7 * day, now), "due");
+  assert.equal(expiryState(now + 7 * day + 1, now), "later");
 });
 test("directory intersects state and private address search without duplicates", () => {
   const nodes = [node("1", "online", now + day), {...node("2", "offline"), facts: {ipv4: {quality: "ok", value: "192.0.2.2"}}}, node("3", "waiting")];
@@ -34,5 +37,5 @@ test("expiry calendar observes local month boundaries, leap days and multiple no
   assert.equal(calendar.days[0].key, "2024-02-01");
   assert.deepEqual(calendar.days[28].nodes.map(item => item.id), ["2", "3"]);
   assert.equal(calendar.days.flatMap(item => item.nodes).length, 3);
-  assert.equal(localDayKey(last), "2024-02-29");
+  assert.equal(localDay(last), "2024-02-29");
 });

@@ -12,19 +12,9 @@ import {
   appendSample,
 } from "./admin-frp-data.mjs";
 import { createTunnelPanel } from "./admin-tunnels.mjs";
+import { dateTimeText, el, svg } from "./format.mjs";
 
 const $ = (id) => document.getElementById(id);
-function el(tag, text, cls) {
-  const n = document.createElement(tag);
-  if (text != null) n.textContent = text;
-  if (cls) n.className = cls;
-  return n;
-}
-function svg(tag, attrs) {
-  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  return n;
-}
 function link(text, hash, cls = "fp-link") {
   const a = el("a", text, cls);
   a.href = hash;
@@ -36,7 +26,6 @@ function metric(label, value, note, cls = "") {
   if (note) div.append(el("dd", note, "fp-caption"));
   return div;
 }
-const time = (ms) => (ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "—");
 const hashFor = (key, id) => "#frp" + (key ? "/" + key : "") + (id ? "/" + id : "");
 function replace(root, ...children) {
   const active = root.contains(document.activeElement) ? document.activeElement : null;
@@ -116,7 +105,7 @@ function serverSummary(server, samples, dashboard) {
     server.server_id,
     entry,
     `运行 ${elapsed(server.started_at_ms, Date.parse(server.generated_at))}`,
-    `采样 ${time(Date.parse(server.generated_at))}`,
+    `采样 ${dateTimeText(Date.parse(server.generated_at))}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -258,7 +247,7 @@ export function createFRPView({ request, checkSession }) {
     if (key) crumbs.push(" / ", link(clientTitle(client), hashFor(key)));
     if (instance) crumbs.push(" / ", el("span", proxy?.name ?? "历史代理"));
     replace(path, ...crumbs);
-    context.textContent = ready ? `本地域 frps 实际登记 · ${time(now)}` : "保留的历史记录仍可查询";
+    context.textContent = ready ? `本地域 frps 实际登记 · ${dateTimeText(now)}` : "保留的历史记录仍可查询";
     if (!ready) {
       replace(live, unavailable);
       return;
@@ -270,7 +259,7 @@ export function createFRPView({ request, checkSession }) {
       }
       const card = summary(proxy.name, proxyTotals(proxy), {
         extra: metric("在线时长", elapsed(proxy.created_at_ms, now)),
-        subtitle: `${proxy.type.toUpperCase()} · 登记于 ${time(proxy.created_at_ms)}`,
+        subtitle: `${proxy.type.toUpperCase()} · 登记于 ${dateTimeText(proxy.created_at_ms)}`,
       });
       const entries = el("div", null, "fp-entries");
       entries.append(el("strong", "监听入口"));
@@ -286,7 +275,7 @@ export function createFRPView({ request, checkSession }) {
         const subtitle = [
           client.online
             ? `已在线 ${duration}`
-            : `${time(client.disconnected_at_ms)} 离线，上次在线 ${duration}`,
+            : `${dateTimeText(client.disconnected_at_ms)} 离线，上次在线 ${duration}`,
           client.raw_client_id == null ? "临时连接标识" : "",
           client.hostname,
           client.ip,

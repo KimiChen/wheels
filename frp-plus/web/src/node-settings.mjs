@@ -4,20 +4,24 @@ export const trafficModes = {max: "Max", total: "total", rx: "rx", tx: "tx"};
 const gib = 1073741824n;
 const maxInteger = 9223372036854775807n;
 
+// Stored times are UTC milliseconds; null means not set, and 0 is a real time.
+const validTime = raw => Number.isSafeInteger(raw) && !Number.isNaN(new Date(raw).getTime());
+const pad = value => String(value).padStart(2, "0");
 export function dateTime(raw) {
-  if (!Number.isSafeInteger(raw)) return UNKNOWN;
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? UNKNOWN : date.toLocaleString("zh-CN", {hour12: false});
+  return validTime(raw) ? new Date(raw).toLocaleString("zh-CN", {hour12: false}) : UNKNOWN;
 }
 export function dateOnly(raw) {
-  if (!Number.isSafeInteger(raw)) return UNKNOWN;
+  if (!validTime(raw)) return UNKNOWN;
   const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? UNKNOWN : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+export function localDay(raw) {
+  const date = new Date(raw);
+  return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 export function localDateInput(raw) {
-  if (!Number.isSafeInteger(raw)) return "";
-  const date = new Date(raw), pad = value => String(value).padStart(2, "0");
-  if (Number.isNaN(date.getTime())) return "";
+  if (!validTime(raw)) return "";
+  const date = new Date(raw);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 export function currencyDigits(currency) {
@@ -51,9 +55,15 @@ export function gibBytes(raw) {
   return String(BigInt(whole) * gib + BigInt(fraction || "0") * gib / 10n ** BigInt(fraction.length));
 }
 export function expiryText(raw, now = Date.now()) {
-  if (!Number.isSafeInteger(raw) || Number.isNaN(new Date(raw).getTime())) return "";
+  if (!validTime(raw)) return "";
   const remaining = raw - now;
   return remaining <= 0 ? "已到期" : `${Math.ceil(remaining / 86400000)} 天后到期`;
+}
+// The public cards and the admin directory share one meaning of "due": within seven days.
+export function expiryState(raw, now = Date.now()) {
+  if (!validTime(raw)) return "unset";
+  if (raw <= now) return "expired";
+  return raw - now <= 7 * 86400000 ? "due" : "later";
 }
 export function billingText(billing) {
   if (!billing) return "";

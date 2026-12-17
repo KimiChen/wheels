@@ -1,20 +1,13 @@
 import {select} from "./store.mjs";
 import {UNKNOWN, decimal, uptime} from "./format.mjs";
-import {dateTime, expiryText} from "./node-settings.mjs";
+import {dateTime, expiryText, expiryState, localDay} from "./node-settings.mjs";
 
 export const statusFilters = ["all", "online", "offline", "waiting"];
-const week = 7 * 86400000;
-
-function expiration(node) {
-  const value = node?.billing?.expires_at_ms;
-  return Number.isSafeInteger(value) && !Number.isNaN(new Date(value).getTime()) ? value : null;
-}
 
 // Only the public billing projection may contribute to this count or filter.
 // Expired nodes are not described as expiring within the next seven days.
 export function expiresSoon(node, now = Date.now()) {
-  const value = expiration(node);
-  return value !== null && value > now && value <= now + week;
+  return expiryState(node?.billing?.expires_at_ms, now) === "due";
 }
 
 export function normalizeHomeFilters(value) {
@@ -47,15 +40,10 @@ function transfer(field) {
   return {number: index === 0 ? String(value) : `${tenths / 10n}.${tenths % 10n}`, unit: units[index]};
 }
 
-function localDay(raw) {
-  const date = new Date(raw), pad = value => String(value).padStart(2, "0");
-  return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 // Use only public fields and retain the last valid samples. Cumulative transfer
 // is a system counter, not a daily total or the billing plan's period usage.
 export function homeRowDetails(node, now = Date.now()) {
-  const metrics = node?.metrics ?? {}, expires = expiration(node);
+  const metrics = node?.metrics ?? {}, expires = node?.billing?.expires_at_ms, state = expiryState(expires, now);
   const values = {}, titles = {};
   for (const [direction, label] of [["rx", "接收"], ["tx", "发送"]]) {
     for (const [kind, display, title] of [
@@ -67,9 +55,9 @@ export function homeRowDetails(node, now = Date.now()) {
       titles[key] = title; titles[`${key}-unit`] = title;
     }
   }
-  values["row-expiry"] = expires === null ? UNKNOWN : localDay(expires);
+  values["row-expiry"] = state === "unset" ? UNKNOWN : localDay(expires);
   values["row-uptime"] = uptime(metrics.uptime);
-  titles["row-expiry"] = expires === null ? "到期时间未公开或未设置" : `到期时间：${dateTime(expires)}（浏览器本地时区） · ${expiryText(expires, now)}`;
+  titles["row-expiry"] = state === "unset" ? "到期时间未公开或未设置" : `到期时间：${dateTime(expires)}（浏览器本地时区） · ${expiryText(expires, now)}`;
   titles["row-uptime"] = "最近有效采样的系统运行时间，不代表监控连续在线时长";
-  return {values, titles, expiryUrgent: expires !== null && expires <= now + week};
+  return {values, titles, expiryUrgent: state === "expired" || state === "due"};
 }

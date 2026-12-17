@@ -1,9 +1,5 @@
-export const tunnelWindows = {
-  "1h": "最近 1 小时",
-  "6h": "最近 6 小时",
-  "24h": "最近 24 小时",
-  "7d": "最近 7 天",
-};
+import { windows } from "./history-data.mjs";
+
 export const storageLabels = {
   ready: "可用",
   disabled: "未启用",
@@ -339,7 +335,7 @@ export function createTunnelController({ request, onChange = () => {} }) {
       }
     },
     async setWindow(window) {
-      if (!Object.hasOwn(tunnelWindows, window)) return;
+      if (!Object.hasOwn(windows, window)) return;
       state.window = window;
       await controller.loadHistory();
     },

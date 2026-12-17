@@ -1,6 +1,5 @@
 import {
   createTunnelController,
-  tunnelWindows,
   storageLabels,
   qualityLabels,
   stateLabels,
@@ -9,24 +8,15 @@ import {
   scopeLabels,
   tunnelChartRows,
 } from "./admin-tunnels-data.mjs";
-import { chart } from "./history-data.mjs";
+import { chart, chartFrame, drawSeries, windows } from "./history-data.mjs";
 import { volume as recorded, rate, clientTitle } from "./admin-frp-data.mjs";
+import { dateTimeText, el } from "./format.mjs";
 
-const when = (value) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "未知");
+const when = (value) => dateTimeText(value, "未知");
+// A partly covered bucket still carries a usable mean; unknown and unsupported ones do not.
+const counted = (quality) => ["ok", "partial"].includes(quality);
 
 export function createTunnelPanel(root, { request }) {
-  const document = root.ownerDocument;
-  const el = (tag, text, className) => {
-    const node = document.createElement(tag);
-    if (text !== undefined) node.textContent = text;
-    if (className) node.className = className;
-    return node;
-  };
-  const svg = (tag, attrs = {}) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-    return node;
-  };
   const controller = createTunnelController({ request, onChange: render });
   const button = (label, action) => {
     const node = el("button", label, "wsk-button wsk-secondary fa-small-button");
@@ -48,24 +38,15 @@ export function createTunnelPanel(root, { request }) {
       figure.append(el("p", "本时段还没有可用样本。", "fa-muted"));
       return figure;
     }
-    const drawing = svg("svg", { viewBox: "0 0 450 130", role: "img" }),
-      name = svg("title"),
-      description = svg("desc"),
-      group = svg("g", { transform: "translate(5 10)" });
-    name.textContent = title;
-    description.textContent = result.summaries.join("。") + "。缺口不连线，不补零。";
-    drawing.append(name, description, group);
-    for (const y of [0, 55, 110])
-      group.append(svg("line", { x1: 0, x2: 440, y1: y, y2: y, class: "fa-tunnel-grid" }));
-    result.paths.forEach((path, index) => {
-      const line = svg("g", { class: `fa-tunnel-series-${index}` });
-      line.append(svg("path", { d: path.path }));
-      for (const point of path.dots) line.append(svg("circle", { cx: point.x, cy: point.y, r: 1.6 }));
-      group.append(line);
+    const frame = chartFrame(title, series.length, {
+      gridClass: "fa-tunnel-grid",
+      seriesClass: (index) => `fa-tunnel-series-${index}`,
     });
+    frame.description.textContent = result.summaries.join("。") + "。缺口不连线，不补零。";
+    result.paths.forEach((path, index) => drawSeries(frame.series[index], path, 1.6));
     figure.append(
       el("p", `0 至 ${series[0].format(result.maximum)}`, "fa-muted"),
-      drawing,
+      frame.root,
       el("p", `${when(Date.parse(result.start))} — ${when(history.generated_at_ms)}`, "fa-muted"),
     );
     for (const summary of result.summaries) figure.append(el("p", summary, "fa-muted"));
@@ -98,12 +79,12 @@ export function createTunnelPanel(root, { request }) {
         [
           {
             name: "服务端 → frpc",
-            read: (p) => (["ok", "partial"].includes(p.quality) ? p.rx_estimated_bytes_per_second : null),
+            read: (p) => (counted(p.quality) ? p.rx_estimated_bytes_per_second : null),
             format: rate,
           },
           {
             name: "frpc → 服务端",
-            read: (p) => (["ok", "partial"].includes(p.quality) ? p.tx_estimated_bytes_per_second : null),
+            read: (p) => (counted(p.quality) ? p.tx_estimated_bytes_per_second : null),
             format: rate,
           },
         ],
@@ -115,7 +96,7 @@ export function createTunnelPanel(root, { request }) {
         [
           {
             name: "连接数",
-            read: (p) => (["ok", "partial"].includes(p.connections_quality) ? p.connections : null),
+            read: (p) => (counted(p.connections_quality) ? p.connections : null),
             format: (n) => Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
           },
         ],
@@ -299,7 +280,7 @@ export function createTunnelPanel(root, { request }) {
             select(
               "tunnel-window",
               "趋势时段",
-              Object.entries(tunnelWindows),
+              Object.entries(windows),
               s.window,
               controller.setWindow,
             ),
@@ -393,7 +374,7 @@ export function createTunnelPanel(root, { request }) {
       const head = el("div", null, "fa-panel-heading");
       head.append(
         el("h2", route.key ? "frpc 汇总趋势" : "frps 汇总趋势"),
-        select("frp-aggregate-window", "汇总时段", Object.entries(tunnelWindows), "1h", aggregateHistory),
+        select("frp-aggregate-window", "汇总时段", Object.entries(windows), "1h", aggregateHistory),
       );
       aggregate.append(head, metrics);
       root.append(aggregate, sessions);

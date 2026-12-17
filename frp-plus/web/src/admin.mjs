@@ -1,7 +1,7 @@
 import {adminClient, nextProbeDocument, errorText, fieldText} from "./admin-data.mjs";
-import {settingsRequest, priceInput, gibInput, localDateInput, todayText, planText, dateTime} from "./node-settings.mjs";
-import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText} from "./format.mjs";
-import {overview, filterAdminNodes, expiryCalendar, localDayKey} from "./admin-overview.mjs";
+import {settingsRequest, priceInput, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
+import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
+import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
 import {adminAddressDetailRows} from "./admin-addresses.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
@@ -15,7 +15,6 @@ let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
 let settingsNeedsReload = false;
 const acknowledgedSettings = new Map();
 const frp = createFRPView({request: client.request, checkSession: () => refreshNodes()});
-const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -166,7 +165,7 @@ function renderOverview() {
     content.append(nodeButton(node, "resources"));
     const details = [];
     if (reasons.includes("expired") || reasons.includes("due")) details.push(`${dateTime(node.settings.expires_at_ms)} 到期`);
-    if (!details.length) details.push(`最近活动 ${node.last_seen ? new Date(node.last_seen).toLocaleString("zh-CN", {hour12: false}) : "尚无报告"}`);
+    if (!details.length) details.push(`最近活动 ${dateTimeText(node.last_seen, "尚无报告")}`);
     content.append(el("small", details.join(" · ")));
     const badges = el("div", undefined, "fa-attention-reasons");
     for (const reason of reasons) { const badge = el("span", labels[reason], "wsk-badge"); badge.dataset.reason = reason; badges.append(badge); }
@@ -180,7 +179,7 @@ function renderOverview() {
 function renderCalendar() {
   if (!snapshot) return;
   const year = calendarMonth.getFullYear(), month = calendarMonth.getMonth(), calendar = expiryCalendar(snapshot.nodes, year, month);
-  const today = localDayKey(Date.now()), cells = [];
+  const today = localDay(Date.now()), cells = [];
   $("calendar-month").textContent = `${year} 年 ${month + 1} 月`;
   for (let index = 0; index < calendar.offset; index++) cells.push(el("span"));
   for (const day of calendar.days) {

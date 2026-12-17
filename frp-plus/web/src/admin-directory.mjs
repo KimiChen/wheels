@@ -1,6 +1,5 @@
 import {cardHardwareText} from "./node-data.mjs";
-import {planText, expiryText, dateTime} from "./node-settings.mjs";
-import {expiryState} from "./admin-overview.mjs";
+import {planText, expiryText, expiryState, dateTime} from "./node-settings.mjs";
 import {adminAddresses, addressSelectionText} from "./admin-addresses.mjs";
 
 // One display model for directory rows; keep byte arithmetic in planText's BigInt path.
@@ -19,6 +18,6 @@ export function directoryRow(node, now = Date.now()) {
       meter: unlimited ? null : plan.meter,
       title: node.traffic_plan ? `已用 ${plan.used} / ${plan.quota} · ${plan.note}` : "套餐数据暂不可用"
     },
-    expires: {text: expiry ? expiry.replace(/后到期$/, "后") : expires == null ? "未设置" : "—", title: expiry ? dateTime(expires) : "未设置有效到期时间", state: expiryState(node, now)}
+    expires: {text: expiry ? expiry.replace(/后到期$/, "后") : expires == null ? "未设置" : "—", title: expiry ? dateTime(expires) : "未设置有效到期时间", state: expiryState(expires, now)}
   };
 }

@@ -1,5 +1,5 @@
 import {decimal} from "./format.mjs";
-import {nodeGroups} from "./node-data.mjs";
+import {nodeGroups, sessionCounts} from "./node-data.mjs";
 
 export const ALL_GROUPS = "all";
 export const groupKey = id => `group:${id}`;
@@ -33,7 +33,5 @@ export function overview(nodes) {
     const values = source.map(n => decimal(n.metrics?.[key])).filter(v => v !== null);
     return {value: values.length ? values.reduce((a,b) => a+b, 0n) : null, count: values.length};
   };
-  return {total: nodes.length, online: nodes.filter(n => n.session === "online").length,
-    offline: nodes.filter(n => n.session === "offline").length, waiting: nodes.filter(n => n.session === "waiting").length,
-    rx: sum("net_rx"), tx: sum("net_tx"), rxTotal: sum("net_rx_total", nodes), txTotal: sum("net_tx_total", nodes)};
+  return {...sessionCounts(nodes), rx: sum("net_rx"), tx: sum("net_tx"), rxTotal: sum("net_rx_total", nodes), txTotal: sum("net_tx_total", nodes)};
 }

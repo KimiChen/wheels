@@ -1,6 +1,16 @@
 // Public SSE cadence in monitor/service.go (separate from the agent report interval).
 export const SNAPSHOT_REFRESH_SECONDS = 2;
 
+// One public GET: same-origin, never cached, aborted through the caller's controller or after 10 seconds.
+export async function getJSON(url, controller, {fetcher, timer, cancel}) {
+  const timeout = timer(() => controller.abort(), 10000);
+  try {
+    const response = await fetcher(url, {cache: "no-store", credentials: "same-origin", signal: controller.signal});
+    if (!response.ok) throw new Error("request failed");
+    return await response.json();
+  } finally { cancel(timeout); }
+}
+
 // A reconnect always starts with an authoritative GET, then opens a new stream.
 // Native EventSource retries are closed to prevent older snapshots racing a GET.
 export function connect({onSnapshot, onState, fetcher = globalThis.fetch, Source = globalThis.EventSource, timer = globalThis.setTimeout, cancel = globalThis.clearTimeout}) {
@@ -18,11 +28,8 @@ export function connect({onSnapshot, onState, fetcher = globalThis.fetch, Source
     onState("loading");
     const controller = new AbortController();
     abort = controller;
-    const timeout = timer(() => controller.abort(), 10000);
     try {
-      const response = await fetcher("/api/public/v1/nodes", {cache: "no-store", credentials: "same-origin", signal: abort.signal});
-      if (!response.ok) throw new Error("snapshot unavailable");
-      const data = await response.json();
+      const data = await getJSON("/api/public/v1/nodes", controller, {fetcher, timer, cancel});
       if (stopped || current !== generation) return;
       onSnapshot(data);
       stream = new Source("/events/public");
@@ -37,7 +44,7 @@ export function connect({onSnapshot, onState, fetcher = globalThis.fetch, Source
       stream.onerror = () => { if (current === generation && stream === own) retry("disconnected"); };
     } catch {
       if (!stopped && current === generation) retry("error");
-    } finally { cancel(timeout); }
+    }
   }
   start();
   return {refresh: () => { attempts = 0; start(); }, stop: () => { stopped = true; generation++; clean(); }};

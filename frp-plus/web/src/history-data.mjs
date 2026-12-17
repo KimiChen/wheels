@@ -1,4 +1,4 @@
-import {UNKNOWN, bytes, uint64} from "./format.mjs";
+import {UNKNOWN, bytes, uint64, svg} from "./format.mjs";
 
 export const windows = {"1h": "最近 1 小时", "6h": "最近 6 小时", "24h": "最近 24 小时", "7d": "最近 7 天"};
 const seconds = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800};
@@ -30,9 +30,26 @@ function fraction(value, maximum) {
   if (typeof value === "bigint") return maximum === 0n ? 0 : Number(value * 1000000n / maximum) / 1000000;
   return maximum === 0 ? 0 : value / maximum;
 }
+// chart() plots into a width × height area. chartFrame() insets that area in
+// the view box for the public history charts and the admin trends alike.
+const width = 440, height = 110;
+export function chartFrame(title, count, {gridClass, seriesClass, attributes = {}}) {
+  const root = svg("svg", {viewBox: `0 0 ${width + 10} ${height + 20}`, role: "img", ...attributes});
+  const name = svg("title"), description = svg("desc"), area = svg("g", {transform: "translate(5 10)"});
+  name.textContent = title;
+  for (const y of [0, height / 2, height]) area.append(svg("line", {x1: 0, x2: width, y1: y, y2: y, class: gridClass}));
+  const series = Array.from({length: count}, (_, index) => svg("g", {class: seriesClass(index)}));
+  area.append(...series);
+  root.append(name, description, area);
+  return {root, name, description, series};
+}
+// A lone valid bucket stays visible as a dot even when no line can be drawn.
+export function drawSeries(group, {path, dots}, radius) {
+  group.replaceChildren(svg("path", {d: path}));
+  for (const point of dots) group.append(svg("circle", {cx: point.x, cy: point.y, r: radius}));
+}
 export function chart(rows, series, {window, generatedAt, step, ceiling = null}) {
   const end = Date.parse(generatedAt), start = end - seconds[window] * 1000;
-  const width = 440, height = 110;
   const values = series.map(s => rows.map(p => ({at: Date.parse(p.at), value: p.samples > 0 ? s.read(p) : null})).filter(p => p.at >= start && p.at <= end));
   const known = values.flat().filter(p => p.value !== null).map(p => p.value);
   const maximum = ceiling ?? (known.length ? known.reduce((a, b) => a > b ? a : b) : 0);
