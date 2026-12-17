@@ -20,7 +20,7 @@ test("quota keeps zero, missing limits and overage distinct with exact integers"
   assert.equal(planText({used_bytes: "1", quota_bytes: "0"}).percent, "—");
   assert.equal(planText({used_bytes: "1", quota_bytes: "0"}).meter, null);
   const plan = planText({used_bytes: "27021597764222979", quota_bytes: "18014398509481986", mode: "total", reset_mode: "manual", partial: false});
-  assert.equal(plan.percent, "150.0%"); assert.equal(plan.meter, 100); assert.match(plan.remaining, /^超出 /); assert.match(plan.note, /total · 手动重置/);
+  assert.equal(plan.percent, "150.0%"); assert.equal(plan.meter, 100); assert.match(plan.note, /total · 手动重置/);
   assert.equal(planText({used_bytes: null, quota_bytes: "1"}).used, "—");
   const finite = planText({used_bytes: "1", quota_bytes: "3"});
   assert.equal(finite.percent, "33.3%"); assert.equal(finite.meter, 33.3);

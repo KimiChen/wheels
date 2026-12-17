@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {adminClient, nextProbeDocument, byteText, fieldText, errorText} from "../src/admin-data.mjs";
+import {adminClient, nextProbeDocument, fieldText, errorText} from "../src/admin-data.mjs";
 
 const session = {csrf_token: "memory-only-csrf-value", expires_at: "2026-09-28T00:00:00Z"};
 const ok = (data, status = 200) => ({ok: true, status, json: async () => data});
@@ -68,17 +68,7 @@ test("probe replacement preserves all rows, increments version and allows empty 
   assert.throws(() => nextProbeDocument(current, [rows[0], rows[0]], new Set(["1"])));
   assert.throws(() => nextProbeDocument({version: Number.MAX_SAFE_INTEGER, nodes: []}, [], new Set()));
 });
-test("private facts and FRP byte values retain unknown versus zero and integer precision", () => {
-  assert.equal(byteText("0"), "0 B"); assert.equal(byteText(null), "—"); assert.equal(byteText(9007199254740992), "—");
-  assert.equal(byteText("18446744073709551615"), "16.0 EiB");
+test("private facts retain unknown versus zero", () => {
   assert.equal(fieldText({quality: "ok", value: 0}), "0"); assert.equal(fieldText({quality: "unsupported", value: null}), "暂不支持");
   assert.match(errorText({status: 409}), /重新读取/);
-});
-
-test('administrative errors expose only a bounded code, never raw downstream errors', async () => {
-  for (const [body, expected] of [[{code: 'source_drift', error: 'private native error'}, 'source_drift'], [{code: 'https://private.invalid/secret'}, undefined], [{code: 'x'.repeat(65)}, undefined]]) {
-    const h = harness(); const result = h.client.request('/api/admin/v1/nodes/1/configuration');
-    h.requests[0].resolve({ok: false, status: 409, json: async () => body});
-    await assert.rejects(result, error => error.status === 409 && error.code === expected && error.message === 'request_failed');
-  }
 });

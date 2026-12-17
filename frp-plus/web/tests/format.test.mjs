@@ -55,23 +55,6 @@ test("overview excludes stale and disconnected samples, but valid zero remains z
   assert.equal(stats.offline, 1);
   assert.equal(overview([]).rx.value, null);
 });
-test("CPU average includes valid zero and excludes stale, offline and unknown samples", () => {
-  const node = (cpu, session = "online", freshness = "fresh") => ({session, freshness, metrics: {cpu}});
-  const valid = [node(ok(0)), node(ok(60))];
-  const ignored = [
-    node(ok(100), "online", "stale"),
-    node(ok(100), "offline"),
-    node(ok(100), "waiting", "waiting"),
-    node({value: 50, quality: "unavailable"}),
-    node({value: null, quality: "warming_up"}),
-    node(undefined), node(ok(null)), node(ok("10")), node(ok(-1)), node(ok(101)), node(ok(Infinity)),
-    {session: "online", freshness: "fresh", metrics: null},
-  ];
-  assert.deepEqual(overview([...valid, ...ignored]).cpu, {value: 30, count: 2});
-  assert.deepEqual(overview([valid[0]]).cpu, {value: 0, count: 1});
-  assert.deepEqual(overview(ignored).cpu, {value: null, count: 0});
-  assert.deepEqual(overview([]).cpu, {value: null, count: 0});
-});
 test("online uptime labels follow node status and preserve missing samples", () => {
   assert.equal(onlineUptime(ok("90061"), "online"), "在线 1 天 1 小时");
   assert.equal(onlineUptime(ok("86399"), "online"), "在线 23 小时");

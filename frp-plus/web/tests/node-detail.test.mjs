@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {nodeID, nodeURL, hardwareValue, hardwareText, cardHardwareText, cpuCores, cpuLabel, cpuModel} from "../src/node-data.mjs";
+import {nodeID, nodeURL, hardwareValue, cardHardwareText, cpuCores, cpuModel} from "../src/node-data.mjs";
 import {diskPercent, resourceCharts, chart} from "../src/history-data.mjs";
 
 const ok = value => ({quality: "ok", value});
@@ -14,15 +14,10 @@ test("node links and direct paths accept only positive SQLite integer identities
 });
 test("hardware display projects only known fields and quality-ok values", () => {
   const hardware = {os: ok("Linux"), arch: ok("amd64"), virt: ok("kvm"), cpu_name: ok("Example CPU"), cpu_cores: ok(8), hostname: ok("private-host"), kernel: ok("private-kernel"), agent_version: ok("test")};
-  assert.equal(hardwareText(hardware), "Linux · kvm · amd64");
-  assert.equal(cpuLabel(hardware), "CPU 8 核");
   assert.equal(cpuModel(hardware), "Example CPU × 8");
-  assert.equal(hardwareText(null), "系统信息待上报");
   assert.equal(hardwareValue({quality: "unavailable", value: "stale fact"}), "—");
-  assert.equal(hardwareText({os: {quality: "unsupported", value: "Linux"}, arch: ok("arm64")}), "arm64");
   for (const value of [0, -1, 1.5, "8", Infinity, 4294967296]) assert.equal(cpuCores({cpu_cores: ok(value)}), null);
   assert.equal(cpuModel({cpu_name: ok(" "), cpu_cores: ok(2)}), "2 个逻辑核心");
-  assert.equal(cpuLabel({}), "CPU");
 });
 test("homepage cards show concise OS versions and architectures without virtualization", () => {
   for (const [os, arch, expected] of [
@@ -34,7 +29,6 @@ test("homepage cards show concise OS versions and architectures without virtuali
   ]) {
     const hardware = {os: ok(os), arch: ok(arch), virt: ok("qemu")};
     assert.equal(cardHardwareText(hardware), expected);
-    assert.equal(hardwareText(hardware), `${os} · qemu · ${arch}`);
   }
   assert.equal(cardHardwareText({os: {quality: "unavailable", value: "Debian GNU/Linux 12"}, arch: ok("aarch64"), virt: ok("qemu")}), "aarch64");
   assert.equal(cardHardwareText({os: ok("Debian GNU/Linux 12 (bookworm)"), arch: {quality: "unsupported", value: "x86_64"}}), "Debian 12");

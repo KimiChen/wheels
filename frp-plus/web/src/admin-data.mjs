@@ -1,6 +1,5 @@
-import {value, bytes, uint64, quality} from "./format.mjs";
+import {value, quality} from "./format.mjs";
 export function fieldText(field) { const v = value(field); return typeof v === "string" || typeof v === "number" ? String(v) : quality(field); }
-export function byteText(raw) { return bytes(uint64(raw)); }
 const bounded = (text, max) => typeof text === "string" && text.trim() !== "" && new TextEncoder().encode(text).length <= max && !/[\0\r\n]/.test(text);
 function validTask(task) {
   if (!task || !bounded(task.id, 128) || !bounded(task.name, 128) || !bounded(task.target, 256) || !Number.isSafeInteger(task.interval) || task.interval < 5 || task.interval > 3600) return false;
@@ -46,10 +45,7 @@ export function adminClient({fetcher = globalThis.fetch, onExpired = () => {}, t
       if (generation !== epoch || controller.signal.aborted) throw Object.assign(new Error("cancelled"), {name: "AbortError"});
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) { clear(); onExpired(); throw Object.assign(new Error("request_failed"), {status: response.status}); }
-        let code;
-        try { const failure = await response.json(); if (typeof failure?.code === "string" && /^[a-z_]{1,64}$/.test(failure.code)) code = failure.code; } catch { /* Non-JSON failures keep the HTTP status. */ }
-        if (generation !== epoch || controller.signal.aborted) throw Object.assign(new Error("cancelled"), {name: "AbortError"});
-        throw Object.assign(new Error("request_failed"), {status: response.status, code});
+        throw Object.assign(new Error("request_failed"), {status: response.status});
       }
       const data = response.status === 204 ? null : await response.json();
       if (generation !== epoch || controller.signal.aborted) throw Object.assign(new Error("cancelled"), {name: "AbortError"});

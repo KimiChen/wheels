@@ -1,4 +1,4 @@
-import {adminClient, nextProbeDocument, errorText, fieldText, byteText} from "./admin-data.mjs";
+import {adminClient, nextProbeDocument, errorText, fieldText} from "./admin-data.mjs";
 import {settingsRequest, priceInput, gibInput, localDateInput, todayText, planText, dateTime} from "./node-settings.mjs";
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar, localDayKey} from "./admin-overview.mjs";
