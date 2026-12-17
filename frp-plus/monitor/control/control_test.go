@@ -242,7 +242,7 @@ func TestControllerDayUsesLocalTimezoneAndDST(t *testing.T) {
 		t.Fatal(n)
 	}
 	if !n.TrafficTodayPartial {
-		t.Fatal("estimated crossing not marked partial")
+		t.Fatal("crossing after a reporting gap not marked partial")
 	}
 	if n.TrafficPeriodRXBytes != "5580" {
 		t.Fatal(n.TrafficPeriodRXBytes)
@@ -594,7 +594,7 @@ func TestTrafficPartialTracksCurrentRanges(t *testing.T) {
 		})
 	}
 
-	t.Run("estimated day crossing keeps exact manual period", func(t *testing.T) {
+	t.Run("continuous day crossing starts a complete day", func(t *testing.T) {
 		at := utc("2026-09-28T23:59:59Z")
 		f := setup(t, at, time.UTC)
 		cfg := DefaultNodeConfig("node")
@@ -603,23 +603,53 @@ func TestTrafficPartialTracksCurrentRanges(t *testing.T) {
 		n = f.sample(n.ID, at, 1000, 2000)
 		check(t, n, "0", "0", "0", "0", true, false)
 		n = f.sample(n.ID, at.Add(2*time.Second), 1200, 2100)
-		check(t, n, "100", "50", "200", "100", true, false)
+		check(t, n, "100", "50", "200", "100", false, false)
 		n = f.sample(n.ID, at.Add(3*time.Second), 1300, 2150)
-		check(t, n, "200", "100", "300", "150", true, false)
+		check(t, n, "200", "100", "300", "150", false, false)
 	})
 
-	t.Run("estimated month crossing stays partial", func(t *testing.T) {
+	t.Run("continuous month crossing starts complete ranges", func(t *testing.T) {
 		at := utc("2026-09-30T23:59:59Z")
 		f := setup(t, at, time.UTC)
 		n := f.create(DefaultNodeConfig("node"))
-		f.sample(n.ID, at, 1000, 2000)
+		n = f.sample(n.ID, at, 1000, 2000)
+		check(t, n, "0", "0", "0", "0", true, true)
 		n = f.sample(n.ID, at.Add(2*time.Second), 1200, 2100)
-		check(t, n, "100", "50", "100", "50", true, true)
+		check(t, n, "100", "50", "100", "50", false, false)
 		n = f.sample(n.ID, at.Add(3*time.Second), 1300, 2150)
-		check(t, n, "200", "100", "200", "100", true, true)
+		check(t, n, "200", "100", "200", "100", false, false)
 	})
 
-	t.Run("estimated manual reset keeps exact day", func(t *testing.T) {
+	t.Run("crossing after a reporting gap stays partial", func(t *testing.T) {
+		at := utc("2026-09-30T23:59:50Z")
+		f := setup(t, at, time.UTC)
+		n := f.create(DefaultNodeConfig("node"))
+		f.sample(n.ID, at, 1000, 2000)
+		// 30 s without a report: one third of the delta is before midnight.
+		n = f.sample(n.ID, at.Add(30*time.Second), 1300, 2150)
+		check(t, n, "200", "100", "200", "100", true, true)
+		n = f.sample(n.ID, at.Add(31*time.Second), 1400, 2200)
+		check(t, n, "300", "150", "300", "150", true, true)
+	})
+
+	t.Run("new day without a report stays partial", func(t *testing.T) {
+		at := utc("2026-09-28T23:59:59Z")
+		f := setup(t, at, time.UTC)
+		n := f.create(DefaultNodeConfig("node"))
+		f.sample(n.ID, at, 1000, 2000)
+		// The node goes silent; only the clock crosses midnight.
+		f.clock.Store(at.Add(time.Hour).UnixMilli())
+		n, err := f.s.Get(context.Background(), n.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *n.TrafficDay != "2026-09-29" {
+			t.Fatal(*n.TrafficDay)
+		}
+		check(t, n, "0", "0", "0", "0", true, true)
+	})
+
+	t.Run("continuous manual reset keeps exact day", func(t *testing.T) {
 		at := utc("2026-10-01T00:00:00Z")
 		f := setup(t, at, time.UTC)
 		cfg := DefaultNodeConfig("node")
@@ -632,11 +662,12 @@ func TestTrafficPartialTracksCurrentRanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Pending until the first delta across the reset is seen.
 		check(t, n, "0", "0", "0", "0", false, true)
 		n = f.sample(n.ID, at.Add(10*time.Second), 1100, 2200)
-		check(t, n, "100", "200", "50", "100", false, true)
+		check(t, n, "100", "200", "50", "100", false, false)
 		n = f.sample(n.ID, at.Add(11*time.Second), 1200, 2250)
-		check(t, n, "200", "250", "150", "150", false, true)
+		check(t, n, "200", "250", "150", "150", false, false)
 	})
 
 	for _, boundary := range []string{"day", "month", "month with boot change"} {

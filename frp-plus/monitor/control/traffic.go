@@ -72,9 +72,10 @@ func loadResetLocation(name string) *time.Location {
 }
 
 // refresh advances the day and plan period boundaries and reports whether it
-// changed the node. A boundary switch without an exact starting baseline marks
-// the totals partial: the crossing delta is prorated by receive time, i.e. an
-// estimate. Later complete samples cannot make earlier estimates exact.
+// changed the node. A new range without a baseline exactly on its start begins
+// partial: nothing is known about it until the first delta that crosses the
+// boundary arrives, and observe then decides whether that crossing was
+// continuous. A node that stops reporting therefore keeps the flag.
 func (s *Store) refresh(n *Node, at time.Time) bool {
 	changed := false
 	local := at.In(s.cfg.Location)
@@ -103,6 +104,22 @@ func (s *Store) refresh(n *Node, at time.Time) bool {
 		changed = true
 	}
 	return changed
+}
+
+// rangePartial updates one range's completeness for a delta spanning from..to.
+// The delta that carries the baseline across the range's start is the first
+// one counted in it, so it alone decides how the range begins: prorating a
+// delta no longer than the gap threshold is within the resolution of the
+// accounting, while a longer one leaves the split unknown. Every later delta
+// can only add a gap; continuous samples cannot repair missing traffic.
+func rangePartial(current, gap bool, from, to, boundary int64) bool {
+	if to < boundary {
+		return current
+	}
+	if from < boundary {
+		return gap
+	}
+	return current || gap
 }
 
 func addFraction(current string, delta uint64, from, to, boundary int64) string {
@@ -149,10 +166,9 @@ func (s *Store) observe(n *Node, next sample) bool {
 		n.TrafficPeriodRXBytes = addFraction(n.TrafficPeriodRXBytes, rx, from, next.at, periodBoundary)
 		n.TrafficPeriodTXBytes = addFraction(n.TrafficPeriodTXBytes, tx, from, next.at, periodBoundary)
 		gap := next.at-from > max(10*time.Second, 3*s.cfg.ReportInterval).Milliseconds()
-		// Completeness describes the entire current range, not only this
-		// delta. Continuous samples cannot repair missing or estimated traffic.
-		n.TrafficTodayPartial = n.TrafficTodayPartial || gap || from < dayBoundary
-		n.TrafficPeriodPartial = n.TrafficPeriodPartial || gap || from < periodBoundary
+		// Completeness describes the entire current range, not only this delta.
+		n.TrafficTodayPartial = rangePartial(n.TrafficTodayPartial, gap, from, next.at, dayBoundary)
+		n.TrafficPeriodPartial = rangePartial(n.TrafficPeriodPartial, gap, from, next.at, periodBoundary)
 	} else {
 		n.TrafficTodayPartial, n.TrafficPeriodPartial = true, true
 	}
