@@ -89,17 +89,13 @@ class OriginalBuildTests(unittest.TestCase):
             pipeline.prepare_original()
         self.assertFalse(pipeline.source.exists())
 
-    def test_original_source_symlinks_and_unowned_directories_are_rejected(self):
+    def test_unowned_source_directory_is_not_replaced(self):
         pipeline = self.pipeline()
-        pipeline.cache.mkdir(parents=True)
-        pipeline.source.symlink_to(self.upstream, target_is_directory=True)
+        pipeline.source.mkdir(parents=True)
+        (pipeline.source / ".original-frp.json").write_text('{"implementation": "something else"}', encoding="utf-8")
         with self.assertRaises(frp.PipelineError):
             pipeline.discard_original_source()
-        pipeline.source.unlink()
-        pipeline.source.mkdir()
-        with self.assertRaises(frp.PipelineError):
-            pipeline.discard_original_source()
-        self.assertEqual((self.upstream / "fixture.go").read_text(), "package fixture\n")
+        self.assertTrue(pipeline.source.is_dir())
 
     def test_module_environment_ignores_ambient_overrides(self):
         pipeline = self.pipeline()

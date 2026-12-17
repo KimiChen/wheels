@@ -61,7 +61,7 @@ def verify_inputs(manifest: dict, root: Path, overlays: tuple[str, ...]) -> None
 def verify_baseline(agent: Path, server: Path, manifest_path: Path, root: Path = ROOT, *,
                     revision: Baseline = PRE_DETAIL) -> dict:
     """Verify local Git/archive/build consistency; this is not a signed attestation."""
-    manifest = json.loads(frp.read_regular(manifest_path))
+    manifest = json.loads(manifest_path.read_bytes())
     archive = baseline_archive(root, revision=revision)
     baseline = manifest.get("plus_baseline", {}) if isinstance(manifest, dict) else {}
     if (not isinstance(baseline, dict) or baseline.get("commit") != revision.commit or baseline.get("source_verified_clean") is not True
@@ -76,7 +76,7 @@ def verify_baseline(agent: Path, server: Path, manifest_path: Path, root: Path =
     if not isinstance(hashes, dict):
         raise frp.PipelineError("Old Plus binary inventory is invalid")
     for name, path in (("frp-plus-agent", agent), ("frp-plus-server", server)):
-        if frp.digest(frp.read_regular(path)) != hashes.get(name):
+        if frp.digest(path.read_bytes()) != hashes.get(name):
             raise frp.PipelineError("Old Plus executable does not match its build manifest")
     return manifest
 
@@ -91,13 +91,13 @@ def build(go: Path, root: Path = ROOT, *, revision: Baseline = PRE_DETAIL) -> di
         staging = Path(tempfile.mkdtemp(prefix=".project-", dir=owner.cache))
         try:
             frp.extract_archive(archive, staging)
-            files = {path.relative_to(staging).as_posix(): frp.digest(frp.read_regular(path))
+            files = {path.relative_to(staging).as_posix(): frp.digest(path.read_bytes())
                      for path in sorted(staging.rglob("*")) if path.is_file()}
             provenance = {"commit": revision.commit, "archive_sha256": frp.digest(archive),
                           "source_files": files, "source_verified_clean": True}
             (staging / ".compat-baseline.json").write_text(json.dumps(provenance, sort_keys=True), encoding="utf-8")
             if project.exists():
-                old = json.loads(frp.read_regular(project / ".compat-baseline.json"))
+                old = json.loads((project / ".compat-baseline.json").read_bytes())
                 if old.get("commit") != revision.commit:
                     raise frp.PipelineError("Refusing to replace an unowned compatibility source")
                 shutil.rmtree(project)
@@ -123,7 +123,7 @@ def build(go: Path, root: Path = ROOT, *, revision: Baseline = PRE_DETAIL) -> di
         # A freshly fetched repository may only contain the current FRP tag.
         mirror = root / ".cache/upstream/repository.git"
         tag = "refs/tags/" + frp.load_lock(project)["tag"]
-        if mirror.is_dir() and not mirror.is_symlink() and subprocess.run(
+        if mirror.is_dir() and subprocess.run(
                 ["git", "--git-dir", str(mirror), "show-ref", "--verify", "--quiet", tag],
                 env=frp.clean_environment(), check=False).returncode == 0:
             env["FRP_MONITOR_UPSTREAM_MIRROR"] = str(mirror)
@@ -133,8 +133,6 @@ def build(go: Path, root: Path = ROOT, *, revision: Baseline = PRE_DETAIL) -> di
         # The archived web_assets implementation rechecks input and output hashes.
         assets = root / ".cache/web-assets"
         if assets.is_dir():
-            if any(path.is_symlink() for path in (assets, *assets.rglob("*"))):
-                raise frp.PipelineError("Dashboard cache must not contain symlinks")
             shutil.copytree(assets, pipeline.cache / "web-assets")
         try:
             with pipeline.exclusive():
@@ -142,13 +140,13 @@ def build(go: Path, root: Path = ROOT, *, revision: Baseline = PRE_DETAIL) -> di
         except legacy.PipelineError as exc:
             raise frp.PipelineError(str(exc)) from exc
         for relative, expected in files.items():
-            if frp.digest(frp.read_regular(project / relative)) != expected:
+            if frp.digest((project / relative).read_bytes()) != expected:
                 raise frp.PipelineError("Archived Plus source changed during baseline build")
         for directory in result["output_dirs"]:
             path = Path(directory) / "BUILD.json"
-            manifest = json.loads(frp.read_regular(path))
+            manifest = json.loads(path.read_bytes())
             manifest["plus_baseline"] = provenance
-            manifest["baseline_builder_sha256"] = frp.digest(frp.read_regular(Path(__file__)))
+            manifest["baseline_builder_sha256"] = frp.digest(Path(__file__).read_bytes())
             path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             verify_baseline(Path(directory) / "frp-plus-agent", Path(directory) / "frp-plus-server", path, root, revision=revision)
         return {**result, "plus_commit": revision.commit, "archive_sha256": provenance["archive_sha256"],

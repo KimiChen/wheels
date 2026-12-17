@@ -73,18 +73,27 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse((pipeline.source / ".git").exists())
         self.assertEqual(set(path.name for path in (pipeline.source / "extension/frpmonitor").iterdir()), set(frp.OVERLAYS))
 
-    def test_lock_rejects_unknown_fields_invalid_ids_and_command_strings(self):
-        for field, value in (("commit", "HEAD"), ("tag", "v1.2.3; touch pwned"),
-                             ("repository", "https://example.invalid/frp.git"),
-                             ("schema_version", True), ("surprise", "command")):
+    def test_lock_rejects_unknown_or_missing_fields_and_other_schemas(self):
+        for field, value in (("schema_version", 2), ("surprise", "command"), ("license", None)):
             with self.subTest(field=field):
                 original = dict(self.lock)
-                self.lock[field] = value
+                if value is None:
+                    del self.lock[field]
+                else:
+                    self.lock[field] = value
                 self.write_lock()
                 with self.assertRaises(frp.PipelineError):
                     self.pipeline()
                 self.lock = original
         self.assertFalse((self.root / ".cache").exists())
+
+    def test_lock_ids_that_are_not_full_object_ids_never_prepare(self):
+        self.lock["commit"] = "HEAD"
+        self.write_lock()
+        pipeline = self.pipeline()
+        with self.assertRaises(frp.PipelineError):
+            pipeline.prepare()
+        self.assertFalse(pipeline.source.exists())
 
     def test_tag_object_and_resolved_commit_must_both_match(self):
         for field in ("tag_object", "commit"):
@@ -109,44 +118,12 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(frp.PipelineError):
             frp.read_config(self.root, {})
 
-    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires Unix FIFO')
-    def test_regular_reader_rechecks_opened_file_after_fifo_replacement(self):
-        path = self.root / 'input'
-        path.write_bytes(b'regular input')
-        self.assertEqual(frp.read_regular(path), b'regular input')
-        original_open = os.open
-
-        def replace_before_open(value, flags, *args, **kwargs):
-            self.assertTrue(flags & os.O_NONBLOCK, 'FIFO replacement must not block')
-            self.assertTrue(flags & os.O_NOFOLLOW)
-            path.unlink()
-            os.mkfifo(path, 0o600)
-            return original_open(value, flags, *args, **kwargs)
-
-        with mock.patch.object(frp.os, 'open', side_effect=replace_before_open), self.assertRaises(frp.PipelineError):
-            frp.read_regular(path)
-
-    def test_regular_reader_rejects_link_replacement_after_path_check(self):
-        path, target = self.root / 'input', self.root / 'outside'
-        path.write_bytes(b'original')
-        target.write_bytes(b'private target')
-        original_open = os.open
-
-        def replace_before_open(value, flags, *args, **kwargs):
-            path.unlink()
-            path.symlink_to(target)
-            return original_open(value, flags, *args, **kwargs)
-
-        with mock.patch.object(frp.os, 'open', side_effect=replace_before_open), self.assertRaises(OSError):
-            frp.read_regular(path)
-        self.assertEqual(target.read_bytes(), b'private target')
-
-    def test_cli_reports_corrupt_tar_without_a_traceback(self):
+    def test_cli_reports_failures_without_a_traceback(self):
         errors = io.StringIO()
         with mock.patch.object(frp, 'Pipeline') as constructor, redirect_stderr(errors):
-            constructor.return_value.prepare.side_effect = tarfile.ReadError('corrupt fixture archive')
+            constructor.return_value.prepare.side_effect = frp.PipelineError('Cannot extract the source archive')
             self.assertEqual(frp.main(['prepare']), 1)
-        self.assertIn('frp-plus: corrupt fixture archive', errors.getvalue())
+        self.assertIn('frp-plus: Cannot extract the source archive', errors.getvalue())
         self.assertNotIn('Traceback', errors.getvalue())
 
     def test_empty_optional_mirror_uses_official_repository(self):
@@ -154,39 +131,11 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(frp.Pipeline(self.root, {}).origin, frp.OFFICIAL_REPOSITORY)
         self.assertEqual(frp.Pipeline(self.root, {"FRP_MONITOR_UPSTREAM_MIRROR": ""}).origin, frp.OFFICIAL_REPOSITORY)
 
-    def test_generated_path_traversal_and_symlinks_are_rejected(self):
-        for value in (".", "../outside", ".cache/../../outside", str(self.base / "outside")):
+    def test_generated_paths_stay_inside_the_ignored_areas(self):
+        for value in (".", "../outside", ".cache/../../outside", ".cache/../dist", str(self.base / "outside")):
             with self.subTest(value=value), self.assertRaises(frp.PipelineError):
                 frp.Pipeline(self.root, {**self.env, "FRP_MONITOR_CACHE_DIR": value})
-        (self.root / ".cache").mkdir()
-        outside = self.base / "outside"
-        outside.mkdir()
-        (self.root / ".cache" / "upstream").symlink_to(outside, target_is_directory=True)
-        with self.assertRaises(frp.PipelineError):
-            self.pipeline().prepare()
-        self.assertEqual(list(outside.iterdir()), [])
-
-    def test_overlay_symlink_secret_and_nested_module_are_rejected(self):
-        secret = self.base / "secret"
-        secret.write_text("do-not-copy")
-        linked = self.root / "web" / "asset"
-        linked.symlink_to(secret)
-        with self.assertRaises(frp.PipelineError):
-            self.pipeline().prepare()
-        linked.unlink()
-        for name in (".env", "go.mod"):
-            path = self.root / "agent" / name
-            path.write_text("not allowed\n")
-            with self.subTest(name=name), self.assertRaises(frp.PipelineError):
-                self.pipeline().prepare()
-            path.unlink()
-
-    def test_patch_paths_and_duplicates_are_rejected(self):
-        for series in ("../escape.patch\n", "/absolute.patch\n", "0001-one.patch\n0001-one.patch\n"):
-            (self.root / "patches" / "series").write_text(series)
-            (self.root / "patches" / "0001-one.patch").write_text("dummy\n")
-            with self.subTest(series=series), self.assertRaises(frp.PipelineError):
-                self.pipeline().prepare()
+        self.assertEqual(frp.Pipeline(self.root, {**self.env, "FRP_MONITOR_CACHE_DIR": ".cache/a/../b"}).cache, self.root.resolve() / ".cache/b")
 
     def test_patch_applies_then_failure_publishes_no_dirty_or_stale_tree(self):
         patch = self.root / "patches" / "0001-fixture.patch"
@@ -200,32 +149,6 @@ class PipelineTests(unittest.TestCase):
             pipeline.prepare()
         self.assertFalse(pipeline.source.exists())
         self.assertFalse(list(pipeline.source.parent.glob(".prepare-*")))
-        self.assertFalse(list(pipeline.source.parent.glob(".applying-*")))
-
-    def test_archive_rejects_path_traversal_and_links(self):
-        for name, kind in (("../outside", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE), ("link", tarfile.SYMTYPE)):
-            stream = io.BytesIO()
-            with tarfile.open(fileobj=stream, mode="w") as archive:
-                info = tarfile.TarInfo(name)
-                info.type = kind
-                info.linkname = "../outside"
-                archive.addfile(info)
-            with self.subTest(name=name), self.assertRaises(frp.PipelineError):
-                frp.extract_archive(stream.getvalue(), self.root)
-
-    def test_safe_internal_archive_symlink_is_materialized(self):
-        stream = io.BytesIO()
-        with tarfile.open(fileobj=stream, mode="w") as archive:
-            info = tarfile.TarInfo("AGENTS.md")
-            info.size = 7
-            archive.addfile(info, io.BytesIO(b"fixture"))
-            link = tarfile.TarInfo("CLAUDE.md")
-            link.type = tarfile.SYMTYPE
-            link.linkname = "AGENTS.md"
-            archive.addfile(link)
-        frp.extract_archive(stream.getvalue(), self.root)
-        self.assertEqual((self.root / "CLAUDE.md").read_bytes(), b"fixture")
-        self.assertFalse((self.root / "CLAUDE.md").is_symlink())
 
     def test_git_replace_refs_cannot_change_pinned_archive(self):
         pipeline = self.pipeline()

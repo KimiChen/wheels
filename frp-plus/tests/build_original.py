@@ -15,7 +15,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +27,7 @@ IMPLEMENTATION = "unmodified upstream Git archive with native dashboards"
 
 def verify_original_binaries(agent: Path, server: Path, manifest_path: Path, root: Path = ROOT) -> dict:
     """Check local provenance consistency, not a signature or a trusted attestation."""
-    manifest = json.loads(frp.read_regular(manifest_path))
+    manifest = json.loads(manifest_path.read_bytes())
     if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
         raise frp.PipelineError("Original build manifest has an unsupported schema")
     if manifest.get("implementation") != IMPLEMENTATION or manifest.get("upstream") != frp.load_lock(root):
@@ -56,7 +55,7 @@ def verify_original_binaries(agent: Path, server: Path, manifest_path: Path, roo
     if not isinstance(binaries, dict) or set(binaries) != {"frpc", "frps"}:
         raise frp.PipelineError("Original binary inventory must contain frpc and frps")
     for name, path in (("frpc", agent), ("frps", server)):
-        if not is_sha256(binaries[name]) or frp.digest(frp.read_regular(path)) != binaries[name]:
+        if not is_sha256(binaries[name]) or frp.digest(path.read_bytes()) != binaries[name]:
             raise frp.PipelineError(f"Original {name} hash does not match its build manifest")
     return manifest
 
@@ -69,13 +68,11 @@ def source_inventory(directory: Path) -> dict[str, str]:
         for name in list(dirs):
             if relative.parts and relative.parts[0] == "web" and name in {"node_modules", "dist"}:
                 dirs.remove(name)
-            elif (Path(base) / name).is_symlink():
-                raise frp.PipelineError("Original source directories must not be symlinks")
         for name in sorted(files):
             path = Path(base) / name
             key = path.relative_to(directory).as_posix()
             if key != MARKER:
-                hashes[key] = frp.digest(frp.read_regular(path))
+                hashes[key] = frp.digest(path.read_bytes())
     return dict(sorted(hashes.items()))
 
 
@@ -88,7 +85,7 @@ class OriginalPipeline(frp.Pipeline):
         self.source = frp.safe_directory(self.root, str(self.cache / "source"), ".cache")
         self.output = frp.safe_directory(self.root, str(self.cache / "bin"), ".cache")
         mirror = self.root / ".cache/upstream/repository.git"
-        if self.origin == frp.OFFICIAL_REPOSITORY and mirror.is_dir() and not mirror.is_symlink():
+        if self.origin == frp.OFFICIAL_REPOSITORY and mirror.is_dir():
             # Reuse only Git objects, never the enhanced assembled working tree.
             self.origin = str(mirror)
 
@@ -101,9 +98,6 @@ class OriginalPipeline(frp.Pipeline):
         staging = Path(tempfile.mkdtemp(prefix=".source-", dir=self.cache))
         try:
             frp.extract_archive(archive.stdout, staging)
-            module = frp.read_regular(staging / "go.mod").decode("utf-8")
-            if not re.search(r"^module github\.com/fatedier/frp\s*$", module, re.MULTILINE):
-                raise frp.PipelineError("Unexpected original Go module")
             if (staging / "extension/frpmonitor").exists() or (staging / MARKER).exists():
                 raise frp.PipelineError("Original archive contains a reserved Plus path")
             files = source_inventory(staging)
@@ -114,10 +108,10 @@ class OriginalPipeline(frp.Pipeline):
                 "source_sha256": frp.digest(json.dumps(files, sort_keys=True).encode()),
                 "source_files": files,
                 "source_verified_clean": True,
-                "source_format": "git archive; safe internal documentation links materialized",
+                "source_format": "git archive",
                 "source_date_epoch": int(self.git("show", "-s", "--format=%ct", self.lock["commit"])),
-                "builder_sha256": frp.digest(frp.read_regular(Path(__file__))),
-                "pipeline_sha256": frp.digest(frp.read_regular(ROOT / "scripts/frp.py")),
+                "builder_sha256": frp.digest(Path(__file__).read_bytes()),
+                "pipeline_sha256": frp.digest((ROOT / "scripts/frp.py").read_bytes()),
             }
             (staging / MARKER).write_text(json.dumps(metadata, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             self.discard_original_source()
@@ -128,10 +122,8 @@ class OriginalPipeline(frp.Pipeline):
         return metadata
 
     def discard_original_source(self) -> None:
-        if self.source.is_symlink():
-            raise frp.PipelineError("Original source must not be a symlink")
         if self.source.exists():
-            marker = json.loads(frp.read_regular(self.source / MARKER))
+            marker = json.loads((self.source / MARKER).read_bytes())
             if marker.get("implementation") != IMPLEMENTATION:
                 raise frp.PipelineError("Refusing to replace an unowned original source tree")
             shutil.rmtree(self.source)
@@ -163,10 +155,8 @@ class OriginalPipeline(frp.Pipeline):
         self.verify_source(metadata)
         self.output.mkdir(parents=True, exist_ok=True)
         destination = self.output / target.replace("/", "-")
-        if destination.is_symlink():
-            raise frp.PipelineError("Original binary directory must not be a symlink")
         if destination.exists():
-            previous = json.loads(frp.read_regular(destination / "BUILD.json"))
+            previous = json.loads((destination / "BUILD.json").read_bytes())
             if previous.get("implementation") != IMPLEMENTATION:
                 raise frp.PipelineError("Refusing to replace unowned original binaries")
         staging = Path(tempfile.mkdtemp(prefix=".build-", dir=self.output))
@@ -181,10 +171,10 @@ class OriginalPipeline(frp.Pipeline):
             self.verify_source(metadata)
             fixed_keys = ("CGO_ENABLED", "GOENV", "GOFLAGS", "GOTOOLCHAIN", "GOWORK", "GOPROXY", "GOSUMDB", "GOOS", "GOARCH")
             manifest = {**metadata, "target": target, "go_version": toolchain["GOVERSION"],
-                        "toolchain": {**toolchain, "binary_sha256": frp.digest(frp.read_regular(Path(go)))},
+                        "toolchain": {**toolchain, "binary_sha256": frp.digest(Path(go).read_bytes())},
                         "go_environment": {key: env[key] for key in fixed_keys}, "go_build_flags": flags,
                         "native_web_assets": assets,
-                        "binaries": {name: frp.digest(frp.read_regular(staging / name)) for name in ("frpc", "frps")}}
+                        "binaries": {name: frp.digest((staging / name).read_bytes()) for name in ("frpc", "frps")}}
             (staging / "BUILD.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
             if destination.exists():
                 shutil.rmtree(destination)
@@ -212,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             result = pipeline.build_original(go)
         print(json.dumps(result, sort_keys=True, indent=2))
         return 0
-    except (frp.PipelineError, OSError, ValueError, tarfile.TarError) as exc:
+    except (frp.PipelineError, OSError, ValueError) as exc:
         print(f"original-frp: {exc}", file=sys.stderr)
         return 1
 

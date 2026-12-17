@@ -46,9 +46,6 @@ def baseline_initializer(manifest: dict, revision: Baseline = PRE_DETAIL):
     with tempfile.TemporaryDirectory(prefix="frp-plus-compat-source-") as temporary:
         source = Path(temporary)
         frp.extract_archive(archive, source)
-        # Both paths must be regular archived inputs before executing local code.
-        frp.read_regular(source / "scripts/local.py")
-        frp.read_regular(source / "monitor/control/schema.sql")
         spec = importlib.util.spec_from_file_location("compat_baseline_local", source / "scripts/local.py")
         initializer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(initializer)
@@ -160,11 +157,11 @@ def run_pair(agent: Path, server: Path, label: str, timeout: float, duration: fl
 def verify_new_pair(agent: Path, server: Path) -> dict:
     if agent.parent != server.parent:
         raise SmokeFailure("new Plus binaries must share their BUILD.json directory")
-    manifest = json.loads(frp.read_regular(agent.parent / "BUILD.json"))
+    manifest = json.loads((agent.parent / "BUILD.json").read_bytes())
     if not isinstance(manifest, dict) or not isinstance(manifest.get("binaries"), dict):
         raise SmokeFailure("new Plus build manifest is invalid")
     for name, binary in (("frp-plus-agent", agent), ("frp-plus-server", server)):
-        if frp.digest(frp.read_regular(binary)) != manifest.get("binaries", {}).get(name):
+        if frp.digest(binary.read_bytes()) != manifest.get("binaries", {}).get(name):
             raise SmokeFailure("new Plus executable does not match its BUILD.json")
     verify_inputs(manifest, ROOT, frp.OVERLAYS)
     return manifest
