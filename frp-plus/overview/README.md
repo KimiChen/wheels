@@ -77,6 +77,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 `verify` 只校验配置并在 stdout 输出 `{"ok":true,"regions":N}`。运行时在 stdout 输出一行
 监听地址 JSON，地域状态变化写入 stderr。配置修改后重启生效，收到 TERM/INT 后退出。
+监听意外停止时进程以状态码 1 退出，由进程管理器拉起，不会留下一个不再应答的进程。
 
 ## 合并规则
 

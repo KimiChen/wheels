@@ -60,6 +60,9 @@ type Service struct {
 	server   *http.Server
 	wg       sync.WaitGroup
 	closing  sync.Once
+	// failure is why the service stopped by itself; nil after a requested
+	// shutdown.
+	failure atomic.Pointer[error]
 }
 
 // tuning carries the timings that tests shorten; production derives them from
@@ -160,13 +163,38 @@ func start(parent context.Context, cfg Config, logger *log.Logger, t tuning) (*S
 			}
 		}
 	}()
-	go func() { defer s.wg.Done(); _ = s.server.Serve(listener) }()
+	go func() {
+		defer s.wg.Done()
+		// Serve returns only when the listener stops accepting. Outside a
+		// requested shutdown that would leave a process that still follows
+		// its regions but answers nobody, so stop the whole service and let
+		// the caller exit for its supervisor to restart it.
+		if err := s.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			err = fmt.Errorf("listener stopped: %w", err)
+			s.failure.Store(&err)
+			s.logger.Print(err)
+			s.cancel()
+		}
+	}()
 	go func() { <-s.ctx.Done(); s.Close() }()
 	return s, nil
 }
 
 // Address returns the bound listener address.
 func (s *Service) Address() string { return s.listener.Addr().String() }
+
+// Done is closed once the service is stopping, whether Close was called, the
+// parent context ended or the listener failed.
+func (s *Service) Done() <-chan struct{} { return s.ctx.Done() }
+
+// Err reports why the service stopped by itself, or nil if it is running or
+// was shut down on request.
+func (s *Service) Err() error {
+	if err := s.failure.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
 
 // Close stops the listener, the upstream streams and every open response.
 func (s *Service) Close() {

@@ -636,6 +636,37 @@ func TestHistoryTimeoutCoversHeadersAndBody(t *testing.T) {
 	}
 }
 
+func TestListenerFailureStopsTheService(t *testing.T) {
+	monitor := newFakeMonitor(t, snapshotJSON())
+	upstream := RegionConfig{ID: 1, Name: "上海", Endpoint: monitor.server.URL}
+	stopped := func(s *Service) {
+		t.Helper()
+		select {
+		case <-s.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("service kept running")
+		}
+	}
+
+	s := startService(t, upstream)
+	if s.Err() != nil {
+		t.Fatal("running service reports a failure:", s.Err())
+	}
+	// The listener dies underneath the server, as after a fatal accept error.
+	s.listener.Close()
+	stopped(s)
+	if s.Err() == nil {
+		t.Fatal("a failed listener was not reported")
+	}
+
+	s = startService(t, upstream)
+	s.Close()
+	stopped(s)
+	if err := s.Err(); err != nil {
+		t.Fatal("requested shutdown reported a failure:", err)
+	}
+}
+
 func TestPagesComeFromTheMonitorWebApplication(t *testing.T) {
 	monitor := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "device-a", "online", "fresh")))
 	s := startService(t, RegionConfig{ID: 3, Name: "香港 <hk>", Endpoint: monitor.server.URL, AdminURL: "https://monitor.example.invalid/admin/"},

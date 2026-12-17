@@ -57,7 +57,13 @@ func run(args []string) int {
 		return 1
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"listening": service.Address(), "regions": len(cfg.Regions)})
-	<-ctx.Done()
+	// A signal ends ctx and with it the service; a failed listener ends only
+	// the service, and must not leave the process idling without one.
+	<-service.Done()
 	service.Close()
+	if err := service.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "frp-plus-overview:", err)
+		return 1
+	}
 	return 0
 }
