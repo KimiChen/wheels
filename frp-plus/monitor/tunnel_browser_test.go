@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,14 +103,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	batch := control.TunnelBatch{CollectorEpoch: s.tunnelHistory.collector, ReceivedAtMS: now.UnixMilli(), Snapshot: initial}
-	var mappings []control.TunnelMapping
-	for tries := 0; tries < 20; tries++ {
-		mappings, err = s.control.IngestTunnels(ctx, batch)
-		if !errors.Is(err, control.ErrTunnelBusy) {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	mappings, err := s.control.IngestTunnels(ctx, batch)
 	if err != nil || len(mappings) != 2 || s.store == nil {
 		t.Fatal("cannot seed real tunnel stores", err)
 	}
