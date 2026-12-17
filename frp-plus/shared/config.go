@@ -24,27 +24,10 @@ type AgentConfig struct {
 	ProbeEnabled          bool            `json:"probeEnabled,omitempty"`
 	ProbeAllowPrivate     bool            `json:"probeAllowPrivate,omitempty"`
 	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
-	// A legacy opt-in must fail even with non-strict native parsing.
-	LegacyStore *struct {
-		Enabled               bool   `json:"enabled"`
-		Root                  string `json:"root,omitempty"`
-		SnapshotRetentionDays int    `json:"snapshotRetentionDays,omitempty"`
-		MaxSnapshotBytes      int64  `json:"maxSnapshotBytes,omitempty"`
-	} `json:"configManagement,omitempty"`
-}
-
-func (c AgentConfig) checkLegacyStore() error {
-	if c.LegacyStore != nil && c.LegacyStore.Enabled {
-		return errors.New("managed Store retired: exit with the previous release and verify native frpc configuration first")
-	}
-	return nil
 }
 
 func (c *AgentConfig) Complete() error {
 	if err := c.PublicIP.Complete(); err != nil {
-		return err
-	}
-	if err := c.checkLegacyStore(); err != nil {
 		return err
 	}
 	if !c.Enabled {
@@ -61,9 +44,6 @@ func (c *AgentConfig) Complete() error {
 
 func (c AgentConfig) Validate() error {
 	if err := c.PublicIP.Validate(); err != nil {
-		return err
-	}
-	if err := c.checkLegacyStore(); err != nil {
 		return err
 	}
 	if !c.Enabled {
@@ -102,24 +82,21 @@ func (c AgentConfig) Validate() error {
 
 // MonitorConfig is embedded in the native frps configuration as [monitor].
 type MonitorConfig struct {
-	Enabled                bool    `json:"enabled,omitempty"`
-	BindAddr               string  `json:"bindAddr,omitempty"`
-	BindPort               int     `json:"bindPort,omitempty"`
-	ServerID               string  `json:"serverID,omitempty"`
-	CertFile               string  `json:"certFile,omitempty"`
-	KeyFile                string  `json:"keyFile,omitempty"`
-	ReportIntervalSeconds  int     `json:"reportIntervalSeconds,omitempty"`
-	DatabaseFile           string  `json:"databaseFile,omitempty"`
-	RetentionDays          int     `json:"retentionDays,omitempty"`
-	HistoryDataPath        string  `json:"historyDataPath,omitempty"`
-	GitHubClientID         string  `json:"githubClientID,omitempty"`
-	GitHubClientSecretFile string  `json:"githubClientSecretFile,omitempty"`
-	GitHubCallbackURL      string  `json:"githubCallbackURL,omitempty"`
-	GitHubAdminIDs         []int64 `json:"githubAdminIDs,omitempty"`
-	// Older generators emitted an empty login list even with OAuth disabled.
-	// Accept that inert value. A populated list always fails closed.
-	LegacyAdminUsers  []string `json:"githubAdminUsers,omitempty"`
-	TrustedProxyCIDRs []string `json:"trustedProxyCIDRs,omitempty"`
+	Enabled                bool     `json:"enabled,omitempty"`
+	BindAddr               string   `json:"bindAddr,omitempty"`
+	BindPort               int      `json:"bindPort,omitempty"`
+	ServerID               string   `json:"serverID,omitempty"`
+	CertFile               string   `json:"certFile,omitempty"`
+	KeyFile                string   `json:"keyFile,omitempty"`
+	ReportIntervalSeconds  int      `json:"reportIntervalSeconds,omitempty"`
+	DatabaseFile           string   `json:"databaseFile,omitempty"`
+	RetentionDays          int      `json:"retentionDays,omitempty"`
+	HistoryDataPath        string   `json:"historyDataPath,omitempty"`
+	GitHubClientID         string   `json:"githubClientID,omitempty"`
+	GitHubClientSecretFile string   `json:"githubClientSecretFile,omitempty"`
+	GitHubCallbackURL      string   `json:"githubCallbackURL,omitempty"`
+	GitHubAdminIDs         []int64  `json:"githubAdminIDs,omitempty"`
+	TrustedProxyCIDRs      []string `json:"trustedProxyCIDRs,omitempty"`
 }
 
 func (c *MonitorConfig) Complete() error {
@@ -166,9 +143,6 @@ func (c MonitorConfig) Validate() error {
 	}
 	if c.HistoryDataPath != "" && (c.RetentionDays < 1 || c.RetentionDays > 365) {
 		return errors.New("monitor retentionDays must be 1..365")
-	}
-	if len(c.LegacyAdminUsers) > 0 {
-		return errors.New("replace githubAdminUsers with numeric githubAdminIDs before upgrading")
 	}
 	configured := c.GitHubClientID != "" || c.GitHubClientSecretFile != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {

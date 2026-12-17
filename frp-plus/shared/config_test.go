@@ -1,24 +1,9 @@
 package shared
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
-
-func TestRetiredStoreRequiresExit(t *testing.T) {
-	var cfg AgentConfig
-	if err := json.Unmarshal([]byte(`{"configManagement":{"enabled":true,"root":"old"}}`), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Complete() == nil || cfg.Validate() == nil {
-		t.Fatal("old managed configuration was silently accepted")
-	}
-	cfg.LegacyStore.Enabled = false
-	if err := cfg.Complete(); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestMonitorConfigurationBoundary(t *testing.T) {
 	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", TokenFile: "token"}
@@ -119,23 +104,14 @@ func TestHistoryConfiguration(t *testing.T) {
 	}
 }
 
-func TestNumericAdminIDsNeverFallBackToLogins(t *testing.T) {
-	m := MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1, LegacyAdminUsers: []string{}}
+func TestAdminIDListBounds(t *testing.T) {
+	m := MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1}
 	if err := m.Validate(); err != nil {
-		t.Fatal("disabled OAuth from legacy generator", err)
-	}
-	m.LegacyAdminUsers = []string{"previous-login"}
-	if m.Validate() == nil {
-		t.Fatal("legacy account names cannot enable login")
+		t.Fatal("OAuth is optional", err)
 	}
 	m.GitHubClientID = "example"
 	m.GitHubClientSecretFile = "secret"
 	m.GitHubCallbackURL = "https://admin.example.invalid/api/admin/v1/auth/github/callback"
-	m.GitHubAdminIDs = []int64{42}
-	if m.Validate() == nil {
-		t.Fatal("mixed administrator formats were accepted")
-	}
-	m.LegacyAdminUsers = nil
 	for _, ids := range [][]int64{nil, {0}, {-1}, {42, 42}, make([]int64, 33)} {
 		m.GitHubAdminIDs = ids
 		if m.Validate() == nil {
