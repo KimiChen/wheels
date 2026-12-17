@@ -46,22 +46,18 @@ func networkReady(ip string) shared.NetworkSnapshot {
 	return value
 }
 
-func TestNetworkCapabilityNegotiationPreservesLegacyFrames(t *testing.T) {
+func TestNetworkFramesFollowTheAcceptedCapability(t *testing.T) {
 	for _, tt := range []struct {
-		name, header                   string
-		accept, wantOffer, wantNetwork bool
+		name                string
+		accept, wantNetwork bool
 	}{
-		{name: "old-server"},
-		{name: "lookalike-header", header: shared.NetworkCapability + "0"},
-		{name: "advertised-not-accepted", header: shared.NetworkCapability, wantOffer: true},
-		{name: "negotiated-disabled", header: "unknown.v1, " + shared.NetworkCapability, accept: true, wantOffer: true, wantNetwork: true},
+		{name: "not-accepted"},
+		{name: "accepted-disabled", accept: true, wantNetwork: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			completed := make(chan error, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				header := http.Header{}
-				header.Set(shared.CapabilitiesHeader, tt.header)
-				c, err := (&websocket.Upgrader{}).Upgrade(w, r, header)
+				c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 				if err != nil {
 					completed <- err
 					return
@@ -82,7 +78,7 @@ func TestNetworkCapabilityNegotiationPreservesLegacyFrames(t *testing.T) {
 				for _, capability := range frame.Hello.Capabilities {
 					offered = offered || capability == shared.NetworkCapability
 				}
-				if offered != tt.wantOffer || strings.Contains(string(data), `"snapshot"`) {
+				if !offered || strings.Contains(string(data), `"snapshot"`) {
 					completed <- fmt.Errorf("unexpected network offer/hello data")
 					return
 				}
@@ -167,9 +163,7 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 	}
 	reports := make(chan *shared.Report, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := http.Header{}
-		header.Set(shared.CapabilitiesHeader, shared.NetworkCapability)
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, header)
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
@@ -231,51 +225,10 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 	}
 }
 
-func TestNetworkRejectsCapabilityWithoutHTTPAdvertisement(t *testing.T) {
-	rejected := make(chan bool, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, data, err := c.ReadMessage()
-		if err != nil {
-			return
-		}
-		hello, err := shared.DecodeFrame(data)
-		if err != nil {
-			return
-		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": hello.ID, "result": shared.HelloResult{Schema: 1, SessionID: hello.Hello.SessionID, Capabilities: []string{"metrics.v1", shared.NetworkCapability}, ReportInterval: 1}})
-		_, _, err = c.ReadMessage()
-		rejected <- err != nil
-	}))
-	defer server.Close()
-	cfg := testConfig(t)
-	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	select {
-	case yes := <-rejected:
-		if !yes {
-			t.Fatal("Agent sent data for unadvertised capability")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Agent did not reject unadvertised capability")
-	}
-}
-
 func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 	frames := make(chan *shared.Frame, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := http.Header{}
-		header.Set(shared.CapabilitiesHeader, shared.NetworkCapability)
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, header)
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
@@ -354,9 +307,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	firstDone := make(chan struct{}, 1)
 	latest := make(chan shared.NetworkReport, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := http.Header{}
-		header.Set(shared.CapabilitiesHeader, shared.NetworkCapability)
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, header)
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}

@@ -7,10 +7,7 @@ import (
 	"unicode"
 )
 
-const (
-	CapabilitiesHeader = "X-Frp-Plus-Capabilities"
-	MaxDetailEndpoints = 32
-)
+const MaxDetailEndpoints = 32
 
 // An observed listener is not necessarily a publicly reachable endpoint.
 // Subdomain carries an unresolved native subDomain without inventing its DNS

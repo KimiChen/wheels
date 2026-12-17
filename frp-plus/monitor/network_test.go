@@ -19,14 +19,11 @@ func freshNetwork(now time.Time) shared.NetworkSnapshot {
 
 func dialNetwork(t *testing.T, s *Service, token, session string) *websocket.Conn {
 	t.Helper()
-	c, response, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", http.Header{"Authorization": []string{"Bearer " + token}})
+	c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", http.Header{"Authorization": []string{"Bearer " + token}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	if !strings.Contains(response.Header.Get(shared.CapabilitiesHeader), shared.NetworkCapability) {
-		t.Fatal("network not advertised")
-	}
 	h := fixture(t, "hello").Hello
 	h.SessionID = session
 	h.Capabilities = []string{"metrics.v1", "frp.v1", shared.NetworkCapability}
@@ -111,7 +108,7 @@ func TestNetworkAdmissionAndExpiry(t *testing.T) {
 	}
 	old := &node{}
 	if privateNetwork(old, now).State != "unsupported" {
-		t.Fatal("legacy node incorrectly supported")
+		t.Fatal("a node that did not negotiate addresses reported as supported")
 	}
 }
 

@@ -340,9 +340,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer releaseHandshake()
 	// Browser origins are unnecessary for an agent and would enable credential misuse from pages.
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }}
-	// Old servers reject unknown hello capabilities. Advertising on this
-	// authenticated upgrade lets new agents keep their first frame compatible.
-	c, err := up.Upgrade(w, r, http.Header{shared.CapabilitiesHeader: []string{shared.NetworkCapability}})
+	c, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

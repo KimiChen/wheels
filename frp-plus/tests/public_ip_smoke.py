@@ -234,8 +234,7 @@ class Capture:
                 if status != 101:
                     raise SmokeFailure("native address peer authentication failed")
                 connection.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-                    "Connection: Upgrade\r\n" + f"Sec-WebSocket-Accept: {accept}\r\n"
-                    + f"X-Frp-Plus-Capabilities: {CAPABILITY}\r\n\r\n").encode())
+                    "Connection: Upgrade\r\n" + f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
                 with self.lock:
                     self.connection, self.session, self.network = connection, None, None
                 connection.settimeout(.25)

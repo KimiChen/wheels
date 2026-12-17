@@ -31,9 +31,7 @@ func TestProbeNegotiationAndSharedReportSequence(t *testing.T) {
 	}()
 	completed := make(chan error, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := http.Header{}
-		header.Set(shared.CapabilitiesHeader, shared.NetworkCapability)
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, header)
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}

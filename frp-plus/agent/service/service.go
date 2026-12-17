@@ -387,13 +387,9 @@ func (s *Service) connect() (bool, bool) {
 	}
 	session := hex.EncodeToString(nonce[:])
 	current := s.current()
-	networkOffered := response != nil && advertisedCapability(response.Header, shared.NetworkCapability)
-	hello := shared.Hello{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: 1, CollectedAt: current.at.Format(time.RFC3339Nano)}, Capabilities: []string{"metrics.v1", "frp.v1"}, Facts: current.facts, Extensions: extension(current.frp)}
+	hello := shared.Hello{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: 1, CollectedAt: current.at.Format(time.RFC3339Nano)}, Capabilities: []string{"metrics.v1", "frp.v1", shared.NetworkCapability}, Facts: current.facts, Extensions: extension(current.frp)}
 	if s.cfg.ProbeEnabled {
 		hello.Capabilities = append(hello.Capabilities, "ping.v1")
-	}
-	if networkOffered {
-		hello.Capabilities = append(hello.Capabilities, shared.NetworkCapability)
 	}
 	if hello.Validate() != nil {
 		return false, false
@@ -413,7 +409,7 @@ func (s *Service) connect() (bool, bool) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled, networkOffered) {
+	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled) {
 		return false, false
 	}
 	negotiated := int64(answer.Result.ReportInterval)
@@ -554,12 +550,12 @@ func (s *Service) connect() (bool, bool) {
 		}
 	}
 }
-func capabilities(c []string, probeEnabled, networkOffered bool) bool {
+func capabilities(c []string, probeEnabled bool) bool {
 	metrics := false
 	for _, v := range c {
 		if v == "metrics.v1" {
 			metrics = true
-		} else if v != "frp.v1" && (v != "ping.v1" || !probeEnabled) && (v != shared.NetworkCapability || !networkOffered) {
+		} else if v != "frp.v1" && v != shared.NetworkCapability && (v != "ping.v1" || !probeEnabled) {
 			return false
 		}
 	}
@@ -572,25 +568,6 @@ func nextSequence(sequence *uint64) bool {
 	}
 	*sequence++
 	return true
-}
-
-func advertisedCapability(header http.Header, capability string) bool {
-	values := header.Values(shared.CapabilitiesHeader)
-	size := 0
-	for _, value := range values {
-		size += len(value)
-		if size > 4096 {
-			return false
-		}
-	}
-	for _, value := range values {
-		for _, token := range strings.Split(value, ",") {
-			if strings.TrimSpace(token) == capability {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // errFrameTooLarge marks a frame that exceeds shared.MaxFrameBytes before any
