@@ -3,4 +3,3 @@
 0002-storage-dependencies.patch
 0003-persistence-shutdown.patch
 0004-frps-observation.patch
-0005-server-backup-context.patch

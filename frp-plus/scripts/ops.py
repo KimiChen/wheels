@@ -33,14 +33,11 @@ FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'a
 MAX_FILE = 1024 * 1024 * 1024
 MAX_TOTAL = 2 * MAX_FILE
 MAX_ARCHIVE_FILES = 8192
-MAX_CONTEXT_BYTES = 64 * 1024 * 1024
 MAX_CONTEXT_FILE = 1024 * 1024
-MAINTENANCE_TIMEOUT = 60
 HEX_DIGEST = re.compile(r'[0-9a-f]{64}')
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
 DATABASE_IDENTITY = ((1179798836,), (13,))
-UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 PATH_KEYS = frozenset(('path', 'tokenFile', 'caFile', 'certFile', 'keyFile',
                        'githubClientSecretFile', 'databaseFile', 'historyDataPath'))
 
@@ -354,21 +351,12 @@ def archive_format(fd):
     raise ValueError('backup manifest is missing')
 
 
-def backup(directory, output, *, offline=False, complete=False, policy=None, env_file=None, server_binary=None):
-    if env_file and not policy:
-        raise ValueError('local policy is required for template values')
+def backup(directory, output, *, offline=False, complete=False):
     folder = private_directory(directory)
     output = absolute_path(output)
     private_directory(output.parent)
     if output.exists() or output == folder or folder in output.parents:
         raise ValueError('backup output must be new and outside the runtime directory')
-    if server_binary is not None:
-        if not policy:
-            raise ValueError('server checkpoints require one server binary and a local policy')
-        from ops_server_checkpoint import backup as server_backup
-        return server_backup(sys.modules[__name__], folder, output, offline=offline, server_binary=server_binary, policy=policy, env_file=env_file)
-    if policy or env_file:
-        raise ValueError('explicit mapping requires a server binary')
     if complete:
         from ops_history import backup as complete_backup
         return complete_backup(sys.modules[__name__], folder, output, offline=offline)
@@ -409,7 +397,7 @@ def backup(directory, output, *, offline=False, complete=False, policy=None, env
     return output
 
 
-def restore(archive_path, directory, *, offline=False, policy=None, source_policy=None, env_file=None, source_env_file=None, server_binary=None):
+def restore(archive_path, directory, *, offline=False):
     fd = os.open(archive_path, os.O_RDONLY)
     if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
         os.close(fd)
@@ -461,9 +449,7 @@ def restore(archive_path, directory, *, offline=False, policy=None, source_polic
         version = archive_format(fd)
         if version == 4:
             from ops_checkpoint import restore as indexed_restore
-            return indexed_restore(sys.modules[__name__], fd, directory, offline=offline, policy=policy, source_policy=source_policy, env_file=env_file, source_env_file=source_env_file, server_binary=server_binary)
-        if server_binary or policy or source_policy or env_file or source_env_file:
-            raise ValueError('explicit mapping requires a supported format4 checkpoint')
+            return indexed_restore(sys.modules[__name__], fd, directory, offline=offline)
         return new_directory(directory, write)
     finally:
         os.close(fd)
@@ -537,12 +523,6 @@ def main():
     load.add_argument('--archive', required=True)
     load.add_argument('--directory', required=True)
     load.add_argument('--offline', action='store_true', help='acknowledge stopped-service restoration')
-    for command in (save, load):
-        command.add_argument('--server-binary', help='native server with explicit-policy server-maintenance support')
-        command.add_argument('--policy', help='local private source/target policy for explicit server checkpoints')
-        command.add_argument('--env-file', help='local private template values; never archived')
-    load.add_argument('--source-policy', help='local authorization matching archived source roots and files')
-    load.add_argument('--source-env-file', help='local source template values; defaults to target values')
     unit = commands.add_parser('systemd')
     unit.add_argument('--role', choices=('server', 'agent'), required=True)
     unit.add_argument('--directory', default='/var/lib/frp-plus')
@@ -554,8 +534,8 @@ def main():
             print(systemd_unit(args.role, args.directory, args.binary_directory, args.user), end='')
         else:
             result = (server_init(args) if args.action == 'server-init' else agent_init(args) if args.action == 'agent-init'
-                      else backup(args.directory, args.output, offline=args.offline, complete=args.complete, policy=args.policy, env_file=args.env_file, server_binary=args.server_binary) if args.action == 'backup'
-                      else restore(args.archive, args.directory, offline=args.offline, policy=args.policy, source_policy=args.source_policy, env_file=args.env_file, source_env_file=args.source_env_file, server_binary=args.server_binary))
+                      else backup(args.directory, args.output, offline=args.offline, complete=args.complete) if args.action == 'backup'
+                      else restore(args.archive, args.directory, offline=args.offline))
             if isinstance(result, dict):
                 print(json.dumps(result, sort_keys=True))
             else:

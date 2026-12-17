@@ -32,7 +32,7 @@ BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
 PACKAGE_FILES = (
     "scripts/ops.py", "scripts/ops_checkpoint.py", "scripts/ops_history.py",
-    "scripts/ops_server_checkpoint.py", "scripts/local.py", "monitor/control/schema.sql",
+    "scripts/local.py", "monitor/control/schema.sql",
     "packaging/README.md", "packaging/backup-set.example.json", "packaging/overview.example.json",
     "packaging/nginx.conf.example", "packaging/nginx-overview.conf.example",
     "packaging/nginx-vhost.conf.example", ".env.example",
@@ -247,11 +247,7 @@ class Pipeline:
         prepared = self.prepare()
         env = self.go_environment()
         run(["go", "test", "-mod=readonly", "-trimpath", "-buildvcs=false", *NATIVE_TESTS], cwd=self.source, env=env, capture=False)
-        # Unit tests for the offline maintenance command do not need the Vue
-        # dashboards. The build pipeline always embeds and verifies both apps.
-        run(["go", "test", "-mod=readonly", "-trimpath", "-buildvcs=false", "-tags", "noweb", "./cmd/frps"],
-            cwd=self.source, env=env, capture=False)
-        return {"source_dir": prepared["source_dir"], "implementation": BASELINE, "tested": [*NATIVE_TESTS, "./cmd/frps"]}
+        return {"source_dir": prepared["source_dir"], "implementation": BASELINE, "tested": [*NATIVE_TESTS]}
 
     def web_assets(self) -> dict:
         """Build and verify both native dashboards; never silently select the noweb build tag."""

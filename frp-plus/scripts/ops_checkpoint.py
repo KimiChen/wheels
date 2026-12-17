@@ -65,7 +65,7 @@ def write_archive(api, output, temporary, kind, folder, manifest, payload, befor
     return output
 
 
-def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=False):
+def extract(api, fd, folder, destination, entries):
     """Read strict sequential numbered payloads; source names never enter tar headers."""
     with api.read_archive(fd, api.MAX_TOTAL + 2 * api.MAX_CONTEXT_FILE) as archive:
         def next_member(name, limit):
@@ -78,8 +78,7 @@ def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=Fa
         with archive.extractfile(first) as source: envelope = api.strict_json(source.read(api.MAX_CONTEXT_FILE + 1))
         if (not isinstance(envelope, dict) or set(envelope) != {'format', 'kind', 'original_directory', 'manifest_sha256', 'created_at_ms', 'payload_count'}
                 or envelope['format'] != 4 or envelope['kind'] != SERVER_KIND
-                or not absolute(envelope['original_directory'])
-                or (envelope['original_directory'] != str(folder) and not allow_server_relocation) or type(envelope['created_at_ms']) is not int
+                or envelope['original_directory'] != str(folder) or type(envelope['created_at_ms']) is not int
                 or envelope['created_at_ms'] <= 0 or type(envelope['payload_count']) is not int
                 or not 2 <= envelope['payload_count'] <= api.MAX_ARCHIVE_FILES + 1
                 or not isinstance(envelope['manifest_sha256'], str) or not api.HEX_DIGEST.fullmatch(envelope['manifest_sha256'])):
@@ -91,14 +90,10 @@ def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=Fa
         manifest = api.strict_json(raw)
         if not isinstance(manifest, dict):
             raise ValueError('invalid indexed manifest')
-        if allow_server_relocation and (envelope['kind'] != SERVER_KIND or manifest.get('version') != 2):
-            raise ValueError('explicit server policies require version2 server checkpoint')
-        if envelope['kind'] == SERVER_KIND and manifest.get('version') == 2 and not allow_server_relocation:
-            raise ValueError('version2 server restoration requires local policies and server binary')
-        name, values = resolve(envelope['kind'], manifest)
+        values = entries(api, manifest, folder)
         if len(values) + 1 != envelope['payload_count']:
             raise ValueError('indexed payload count mismatch')
-        api.private(destination / name, raw.decode('utf-8'))
+        api.private(destination / 'SERVER.json', raw.decode('utf-8'))
         for index, entry in enumerate(values, 1):
             member = next_member(f'payload/{index:06d}', entry['size'])
             if member.size != entry['size']:
@@ -116,7 +111,7 @@ def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=Fa
                 raise ValueError('indexed payload checksum mismatch')
         if archive.next() is not None:
             raise ValueError('unexpected indexed payload')
-    return envelope, manifest
+    return manifest
 
 
 def check_restore_parent(path):
@@ -125,35 +120,14 @@ def check_restore_parent(path):
         raise ValueError('restore parent must be a directory without group/world write permission')
 
 
-def restore(api, fd, folder, *, offline, policy=None, source_policy=None, env_file=None, source_env_file=None, server_binary=None):
+def restore(api, fd, folder, *, offline):
     if not offline:
         raise ValueError('indexed restoration requires offline acknowledgement')
-    if bool(policy) != bool(source_policy) or (env_file or source_env_file) and not policy:
-        raise ValueError('explicit restoration requires both local policies')
-    if bool(server_binary) != bool(policy):
-        raise ValueError('server restoration requires one server binary and both local policies')
     folder = api.absolute_path(folder)
     check_restore_parent(folder.parent)
     with tempfile.TemporaryDirectory(prefix='.frp-indexed-', dir=folder.parent) as temporary:
         checkpoint = Path(temporary)
         checkpoint.chmod(0o700)
-        def resolve(kind, manifest):
-            if manifest.get('version') == 2:
-                from ops_server_checkpoint import entries as server_entries
-                return 'SERVER.json', server_entries(api, manifest, Path(manifest['original_directory']))
-            from ops_history import entries as server_entries
-            return 'SERVER.json', server_entries(api, manifest, folder)
-        _, manifest = extract(api, fd, folder, checkpoint, resolve, allow_server_relocation=server_binary is not None)
-        if manifest['version'] == 2:
-            from ops_server_checkpoint import restore as explicit_server_restore
-            return explicit_server_restore(api, checkpoint, manifest, folder, offline=offline, server_binary=server_binary,
-                policy=policy, source_policy=source_policy, env_file=env_file, source_env_file=source_env_file)
-        from ops_history import restore as server_restore
-        return server_restore(api, checkpoint, manifest, folder)
-
-
-def absolute(value):
-    return (isinstance(value, str) and len(value.encode()) <= 4096 and value.startswith('/')
-            and not value.startswith('//')
-            and str(PurePosixPath(value)) == value and not any(ord(c) < 32 for c in value)
-            and '..' not in PurePosixPath(value).parts)
+        import ops_history
+        manifest = extract(api, fd, folder, checkpoint, ops_history.entries)
+        return ops_history.restore(api, checkpoint, manifest, folder)
