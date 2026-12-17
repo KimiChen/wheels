@@ -433,10 +433,6 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	document.NodeID = parts[0]
-	for i := range document.Points {
-		p := &document.Points[i]
-		p.Fields = shared.PublicHistoryFields(p.Fields)
-	}
 	encoded, err := json.Marshal(document)
 	if err != nil {
 		http.Error(w, "history unavailable", http.StatusBadGateway)

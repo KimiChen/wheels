@@ -20,23 +20,19 @@ const MaxTunnelEvents = 100000
 var ErrTunnelCapacity = fmt.Errorf("%w: tunnel history capacity exceeded", ErrConflict)
 
 type Tunnel struct {
-	ClientKey        string           `json:"client_key"`
-	TunnelID         string           `json:"tunnel_id"`
-	ServerID         string           `json:"server_id"`
-	User             string           `json:"user"`
-	RawClientID      *string          `json:"raw_client_id"`
-	Kind             string           `json:"kind"`
-	RawName          string           `json:"raw_name"`
-	IdentityQuality  string           `json:"identity_quality"`
-	CurrentInstances []TunnelInstance `json:"current_instances"`
-	RetainedFromMS   int64            `json:"retained_from_ms"`
+	ClientKey       string  `json:"client_key"`
+	TunnelID        string  `json:"tunnel_id"`
+	ServerID        string  `json:"server_id"`
+	User            string  `json:"user"`
+	RawClientID     *string `json:"raw_client_id"`
+	RawName         string  `json:"raw_name"`
+	IdentityQuality string  `json:"identity_quality"`
 }
 
 type TunnelInstance struct {
 	InstanceID       string                `json:"instance_id"`
 	TunnelID         string                `json:"tunnel_id"`
 	NativeInstanceID string                `json:"native_instance_id"`
-	Source           string                `json:"source"`
 	ProcessEpoch     string                `json:"process_epoch"`
 	Generation       string                `json:"generation"`
 	Protocol         string                `json:"protocol"`
@@ -54,7 +50,6 @@ type TunnelHistoryEvent struct {
 	EventID      string              `json:"event_id"`
 	InstanceID   *string             `json:"instance_id"`
 	Generation   *string             `json:"generation"`
-	Source       string              `json:"source"`
 	Code         string              `json:"code"`
 	State        *shared.TunnelState `json:"state"`
 	TimeBasis    string              `json:"time_basis"`
@@ -198,7 +193,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 				if o.Identity.RawClientID != nil {
 					key = shared.ClientKey(o.Identity.ServerID, o.Identity.User, *o.Identity.RawClientID, o.Identity.Temporary)
 				}
-				res, e := tx.Exec(`INSERT INTO tunnels(client_key,logical_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?)`, key, logical, o.Identity.ServerID, o.Identity.User, o.Identity.RawClientID, o.Identity.Kind, o.Identity.RawName, quality, b.ReceivedAtMS)
+				res, e := tx.Exec(`INSERT INTO tunnels(client_key,logical_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality,created_at_ms) VALUES(?,?,?,?,?,'proxy',?,?,?)`, key, logical, o.Identity.ServerID, o.Identity.User, o.Identity.RawClientID, o.Identity.RawName, quality, b.ReceivedAtMS)
 				if e != nil {
 					return TunnelMapping{}, e
 				}
@@ -221,10 +216,10 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 					return TunnelMapping{}, ErrTunnelCapacity
 				}
 				var gen int64
-				if err = tx.QueryRow(`INSERT INTO tunnel_generations(tunnel_id,source,generation) VALUES(?,?,1) ON CONFLICT(tunnel_id,source) DO UPDATE SET generation=generation+1 RETURNING generation`, tid, snap.Source).Scan(&gen); err != nil {
+				if err = tx.QueryRow(`INSERT INTO tunnel_generations(tunnel_id,source,generation) VALUES(?,'server',1) ON CONFLICT(tunnel_id,source) DO UPDATE SET generation=generation+1 RETURNING generation`, tid).Scan(&gen); err != nil {
 					return TunnelMapping{}, err
 				}
-				res, e := tx.Exec(`INSERT INTO tunnel_instances(tunnel_id,source_key,source,process_epoch,native_instance_id,generation,origin_json,object_json,state_key,created_at_ms,closed_at_ms,last_observed_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, tid, instanceSource, snap.Source, snap.ProcessEpoch, o.InstanceID, gen, string(data), string(data), key, o.CreatedAtMS, o.ClosedAtMS, b.ReceivedAtMS)
+				res, e := tx.Exec(`INSERT INTO tunnel_instances(tunnel_id,source_key,source,process_epoch,native_instance_id,generation,origin_json,object_json,state_key,created_at_ms,closed_at_ms,last_observed_at_ms) VALUES(?,?,'server',?,?,?,?,?,?,?,?,?)`, tid, instanceSource, snap.ProcessEpoch, o.InstanceID, gen, string(data), string(data), key, o.CreatedAtMS, o.ClosedAtMS, b.ReceivedAtMS)
 				if e != nil {
 					return TunnelMapping{}, e
 				}

@@ -21,7 +21,6 @@ export const eventLabels = {
   state_changed: "状态变化",
   closed: "实例关闭",
   settled: "关闭后计数结清",
-  counter_invalid: "计数异常",
   collector_gap: "采集缺口",
   event_gap: "事件缺口",
   source_overflow: "源事件溢出",

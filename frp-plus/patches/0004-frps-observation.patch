@@ -2,7 +2,7 @@ diff --git a/pkg/util/tunnelmonitor/registry.go b/pkg/util/tunnelmonitor/registr
 new file mode 100644
 --- /dev/null
 +++ b/pkg/util/tunnelmonitor/registry.go
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,290 @@
 +// Package tunnelmonitor records private instance observations independently of
 +// FRP's name-keyed dashboard and Prometheus metrics. No forwarding decision
 +// depends on the availability of this bounded, in-memory observer.
@@ -43,10 +43,6 @@ new file mode 100644
 +	return &Registry{epoch: shared.NewInstanceID(), objects: map[string]*Handle{}, now: time.Now}
 +}
 +
-+func InitialState(status string) shared.TunnelState {
-+	return shared.TunnelState{Status: status, LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}
-+}
-+
 +// Open creates a fresh handle even when the logical name already exists.
 +// Registry admission is bounded; an untracked handle only records its eventual
 +// close, allowing the inventory to recover from a temporary capacity limit.
@@ -59,7 +55,7 @@ new file mode 100644
 +		identity.RawClientID = &value
 +	}
 +	now := r.now().UTC()
-+	h := &Handle{registry: r, value: shared.TunnelObject{InstanceID: shared.NewInstanceID(), Identity: identity, State: InitialState("starting"), CreatedAtMS: now.UnixMilli(), Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}}}
++	h := &Handle{registry: r, value: shared.TunnelObject{InstanceID: shared.NewInstanceID(), Identity: identity, State: shared.TunnelState{Status: "starting"}, CreatedAtMS: now.UnixMilli(), Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}}}
 +	if identity.Protocol != "xtcp" {
 +		h.value.Counters.Epoch = shared.NewInstanceID()
 +		if identity.Protocol != "udp" {
@@ -81,7 +77,7 @@ new file mode 100644
 +	r.pruneLocked(now.UnixMilli())
 +	// The identity text comes from frpc. An instance whose identity cannot be
 +	// shown safely is forwarded as usual but left out of the inventory.
-+	if h.snapshotLocked().Validate("server") != nil || len(r.objects) >= maxInstances {
++	if h.snapshotLocked().Validate() != nil || len(r.objects) >= maxInstances {
 +		r.untracked++
 +		r.dropped++
 +		r.mu.Unlock()
@@ -151,18 +147,18 @@ new file mode 100644
 +	r.ring[(r.sequence-1)%ringSize] = shared.TunnelEvent{Sequence: strconv.FormatUint(r.sequence, 10), OccurredAtMS: r.now().UTC().UnixMilli(), Code: code, Object: o}
 +}
 +
-+func (h *Handle) State(state shared.TunnelState) {
++func (h *Handle) State(status string) {
 +	if h == nil {
 +		return
 +	}
 +	h.mu.Lock()
-+	if h.closed || h.value.State == state {
++	if h.closed || h.value.State.Status == status {
 +		h.mu.Unlock()
 +		return
 +	}
-+	h.value.State = state
++	h.value.State.Status = status
 +	code := "state_changed"
-+	if state.Status == "registered" {
++	if status == "registered" {
 +		code = "registered"
 +	}
 +	h.emitLocked(code)
@@ -239,9 +235,9 @@ new file mode 100644
 +// bounds rather than treating overwritten events as complete history.
 +func (r *Registry) Snapshot() shared.TunnelSnapshot {
 +	if r == nil {
-+		return shared.EmptyTunnelSnapshot("server", "unavailable")
++		return shared.EmptyTunnelSnapshot("unavailable")
 +	}
-+	out := shared.EmptyTunnelSnapshot("server", "unavailable")
++	out := shared.EmptyTunnelSnapshot("unavailable")
 +	if !r.mu.TryLock() {
 +		return out
 +	}
@@ -314,7 +310,7 @@ new file mode 100644
 +)
 +
 +func testIdentity() shared.TunnelIdentity {
-+	return shared.TunnelIdentity{ServerID: "test", User: "user", RawClientID: ptr("client"), Kind: "proxy", RawName: "same", Protocol: "tcp", Quality: "stable"}
++	return shared.TunnelIdentity{ServerID: "test", User: "user", RawClientID: ptr("client"), RawName: "same", Protocol: "tcp", Quality: "stable"}
 +}
 +func find(t *testing.T, r *Registry, id string) shared.TunnelObject {
 +	t.Helper()
@@ -389,11 +385,11 @@ new file mode 100644
 +	r := New()
 +	h := r.Open(testIdentity())
 +	for i := 0; i < ringSize+10; i++ {
-+		state := InitialState("starting")
++		status := "starting"
 +		if i%2 == 0 {
-+			state.Status = "registered"
++			status = "registered"
 +		}
-+		h.State(state)
++		h.State(status)
 +	}
 +	s := r.Snapshot()
 +	if len(s.Events) != shared.MaxTunnelEvents || s.DroppedEvents == "0" || s.FirstSequence == "1" {
@@ -567,7 +563,7 @@ diff --git a/server/control.go b/server/control.go
  	ctl.mu.Lock()
  	ctl.proxies[pxy.GetName()] = pxy
  	ctl.mu.Unlock()
-+	observation.State(tunnelmonitor.InitialState("registered"))
++	observation.State("registered")
  	return
  }
  
@@ -590,7 +586,7 @@ new file mode 100644
 +// authentication data, full configs, arbitrary metadata or plugin options.
 +// Each native registry copy uses TryLock and has a hard size ceiling.
 +func (svr *Service) monitorSnapshot() shared.ServerSnapshot {
-+	out := shared.ServerSnapshot{State: "unavailable", ServerID: svr.cfg.Monitor.ServerID, GeneratedAt: time.Now().UTC(), TrafficScope: "proxy_instance", Clients: []shared.ServerClient{}, Proxies: []shared.ServerProxy{}}
++	out := shared.ServerSnapshot{State: "unavailable", ServerID: svr.cfg.Monitor.ServerID, GeneratedAt: time.Now().UTC(), Clients: []shared.ServerClient{}, Proxies: []shared.ServerProxy{}}
 +	if !svr.monitorStartedAt.IsZero() {
 +		out.StartedAtMS = svr.monitorStartedAt.UnixMilli()
 +	}
@@ -633,7 +629,7 @@ new file mode 100644
 +			id = c.RunID
 +		}
 +		endpoints, ok := svr.monitorEndpoints(p.GetConfigurer())
-+		v := shared.ServerProxy{Endpoints: endpoints, EndpointsPartial: !ok, Name: p.GetName(), Type: p.GetConfigurer().GetBaseConfig().Type, User: c.User, ClientID: id, Temporary: c.ClientID == "", Online: true, Counters: shared.TunnelCounters{Quality: "unknown", ConnectionsQuality: "unknown"}}
++		v := shared.ServerProxy{Endpoints: endpoints, EndpointsPartial: !ok, Name: p.GetName(), Type: p.GetConfigurer().GetBaseConfig().Type, User: c.User, ClientID: id, Temporary: c.ClientID == "", Counters: shared.TunnelCounters{Quality: "unknown", ConnectionsQuality: "unknown"}}
 +		if provider, ok := p.(interface {
 +			MonitorInstance() (shared.TunnelObject, bool)
 +		}); ok {
@@ -1246,7 +1242,7 @@ new file mode 100644
 +	if serverID == "" {
 +		serverID = "default"
 +	}
-+	id := shared.TunnelIdentity{ServerID: serverID, User: login.User, RawName: requestedName, Kind: "proxy", Protocol: protocol, Quality: "instance_only"}
++	id := shared.TunnelIdentity{ServerID: serverID, User: login.User, RawName: requestedName, Protocol: protocol, Quality: "instance_only"}
 +	canonical := true
 +	if login.User != "" {
 +		prefix := login.User + "."

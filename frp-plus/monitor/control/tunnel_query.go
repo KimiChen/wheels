@@ -14,10 +14,9 @@ import (
 // keys, so they cannot appear on a following page. The admin API validates the
 // parameters before they reach the store.
 type TunnelPage[T any] struct {
-	Items          []T    `json:"items"`
-	NextCursor     string `json:"next_cursor"`
-	RetainedFromMS int64  `json:"retained_from_ms"`
-	EventsPruned   bool   `json:"events_pruned"`
+	Items        []T    `json:"items"`
+	NextCursor   string `json:"next_cursor"`
+	EventsPruned bool   `json:"events_pruned"`
 }
 
 // queryPage appends the limit as the last argument and reads one extra row to
@@ -45,23 +44,23 @@ func queryPage[T any](tx *sql.Tx, limit int, scan func(tunnelScanner) (T, error)
 	return items, "", nil
 }
 
-// tunnelPage fills the retention summary shown with every tunnel list.
+// tunnelPage adds whether retention has already removed older events.
 func tunnelPage[T any](tx *sql.Tx, items []T, next string) (*TunnelPage[T], error) {
 	p := &TunnelPage[T]{Items: items, NextCursor: next}
 	var pruned int64
-	err := tx.QueryRow(`SELECT pruned_through_ms,pruned_events FROM tunnel_retention WHERE id=1`).Scan(&p.RetainedFromMS, &pruned)
+	err := tx.QueryRow(`SELECT pruned_events FROM tunnel_retention WHERE id=1`).Scan(&pruned)
 	p.EventsPruned = pruned > 0
 	return p, err
 }
 
-const tunnelInstanceColumns = `instance_id,tunnel_id,native_instance_id,source,process_epoch,generation,object_json,last_observed_at_ms`
+const tunnelInstanceColumns = `instance_id,tunnel_id,native_instance_id,process_epoch,generation,object_json,last_observed_at_ms`
 
 type tunnelScanner interface{ Scan(...any) error }
 
 func scanTunnelInstance(row tunnelScanner) (TunnelInstance, error) {
 	var out TunnelInstance
 	var data string
-	err := row.Scan(&out.InstanceID, &out.TunnelID, &out.NativeInstanceID, &out.Source, &out.ProcessEpoch, &out.Generation, &data, &out.LastObservedAtMS)
+	err := row.Scan(&out.InstanceID, &out.TunnelID, &out.NativeInstanceID, &out.ProcessEpoch, &out.Generation, &data, &out.LastObservedAtMS)
 	if err != nil {
 		return out, err
 	}
@@ -96,25 +95,14 @@ func (s *Store) ListTunnels(ctx context.Context, clientKey, nativeInstanceID, cu
 			args = append(args, nativeInstanceID)
 		}
 		items, next, e := queryPage(tx, limit, func(row tunnelScanner) (t Tunnel, e error) {
-			e = row.Scan(&t.TunnelID, &t.ClientKey, &t.ServerID, &t.User, &t.RawClientID, &t.Kind, &t.RawName, &t.IdentityQuality)
+			e = row.Scan(&t.TunnelID, &t.ClientKey, &t.ServerID, &t.User, &t.RawClientID, &t.RawName, &t.IdentityQuality)
 			return t, e
-		}, func(t Tunnel) string { return t.TunnelID }, `SELECT tunnel_id,client_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
+		}, func(t Tunnel) string { return t.TunnelID }, `SELECT tunnel_id,client_key,server_id,user_name,raw_client_id,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
-		if p, e = tunnelPage(tx, items, next); e != nil {
-			return e
-		}
-		for i := range p.Items {
-			t := &p.Items[i]
-			t.RetainedFromMS = p.RetainedFromMS
-			// Only the newest generation is current; a tunnel has few instances, so no paging.
-			t.CurrentInstances, _, e = queryPage(tx, MaxTunnelInstances, scanTunnelInstance, func(v TunnelInstance) string { return v.InstanceID }, `SELECT `+tunnelInstanceColumns+` FROM tunnel_instances i WHERE tunnel_id=? AND generation=(SELECT max(generation) FROM tunnel_instances newest WHERE newest.tunnel_id=i.tunnel_id AND newest.source=i.source) ORDER BY source LIMIT ?`, t.TunnelID)
-			if e != nil {
-				return e
-			}
-		}
-		return nil
+		p, e = tunnelPage(tx, items, next)
+		return e
 	})
 	return p, err
 }
@@ -177,11 +165,11 @@ func (s *Store) ListTunnelEvents(ctx context.Context, id, instanceID, cursor str
 		}
 		items, next, e := queryPage(tx, limit, func(row tunnelScanner) (v TunnelHistoryEvent, e error) {
 			var state sql.NullString
-			if e = row.Scan(&v.EventID, &v.InstanceID, &v.Generation, &v.Source, &v.Code, &state, &v.TimeBasis, &v.OccurredAtMS, &v.ReceivedAtMS); e == nil && state.Valid {
+			if e = row.Scan(&v.EventID, &v.InstanceID, &v.Generation, &v.Code, &state, &v.TimeBasis, &v.OccurredAtMS, &v.ReceivedAtMS); e == nil && state.Valid {
 				e = json.Unmarshal([]byte(state.String), &v.State)
 			}
 			return v, e
-		}, func(v TunnelHistoryEvent) string { return v.EventID }, `SELECT e.event_id,e.instance_id,i.generation,COALESCE(i.source,'server'),e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
+		}, func(v TunnelHistoryEvent) string { return v.EventID }, `SELECT e.event_id,e.instance_id,i.generation,e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}

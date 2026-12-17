@@ -12,7 +12,7 @@ func TestServerSummaryOnlyCountsActualRegistrationsAndMonotonicInstances(t *test
 	at := time.Now()
 	id := "same"
 	clients := []shared.ServerClient{{User: "one", ClientID: id, RawClientID: &id, Online: true}, {User: "two", ClientID: id, RawClientID: &id, Online: true}, {User: "none", ClientID: id, Online: true}}
-	proxy := shared.ServerProxy{User: "one", ClientID: id, Name: "tcp", Type: "tcp", Online: true, InstanceID: "first", Counters: shared.TunnelCounters{Quality: "ok", Epoch: "counter", ConnectionsQuality: "ok", Connections: str("2"), RXBytes: str("18446744073709551610"), TXBytes: str("12")}}
+	proxy := shared.ServerProxy{User: "one", ClientID: id, Name: "tcp", Type: "tcp", InstanceID: "first", Counters: shared.TunnelCounters{Quality: "ok", Epoch: "counter", ConnectionsQuality: "ok", Connections: str("2"), RXBytes: str("18446744073709551610"), TXBytes: str("12")}}
 	extra := proxy
 	extra.Name = "udp"
 	extra.Type = "udp"

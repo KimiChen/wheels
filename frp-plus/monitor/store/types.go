@@ -18,7 +18,11 @@ type Config struct {
 	QueueCapacity int
 }
 
-type Field = shared.HistoryField
+// Field is one metric of a bucket: the mean of its samples, nil without any.
+type Field struct {
+	Value   *string `json:"value"`
+	Samples int     `json:"samples"`
+}
 type Point struct {
 	At      time.Time        `json:"at"`
 	Samples int              `json:"samples"`

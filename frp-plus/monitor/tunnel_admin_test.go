@@ -14,13 +14,13 @@ import (
 )
 
 func monitorTunnelObject() shared.TunnelObject {
-	return shared.TunnelObject{InstanceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Identity: shared.TunnelIdentity{ServerID: "example-server", User: "demo", RawClientID: nil, RawName: "private-tunnel-name", Kind: "proxy", Protocol: "stcp", Quality: "instance_only"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}, CreatedAtMS: time.Now().Add(-time.Second).UnixMilli()}
+	return shared.TunnelObject{InstanceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Identity: shared.TunnelIdentity{ServerID: "example-server", User: "demo", RawClientID: nil, RawName: "private-tunnel-name", Protocol: "stcp", Quality: "instance_only"}, State: shared.TunnelState{Status: "registered"}, Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}, CreatedAtMS: time.Now().Add(-time.Second).UnixMilli()}
 }
 func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T) {
 	s, _, secret := testAdmin(t)
 	cookie, session := login(t, s, secret)
 	o := monitorTunnelObject()
-	snapshot := shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
+	snapshot := shared.TunnelSnapshot{State: "ready", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
 	s.serverTunnelSnapshot.Store(&snapshot)
 	var page control.TunnelPage[control.Tunnel]
 	deadline := time.Now().Add(5 * time.Second)
@@ -64,13 +64,25 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 				control.TunnelPage[control.Tunnel]
 				Code string `json:"code"`
 			}
-			if json.Unmarshal(body, &data) != nil || data.Code != "ok" || len(data.Items) != 1 || data.Items[0].CurrentInstances[0].Freshness != "fresh" {
+			if json.Unmarshal(body, &data) != nil || data.Code != "ok" || len(data.Items) != 1 || data.Items[0].RawName != o.Identity.RawName {
 				t.Fatal(string(body))
 			}
 		}
 	}
 	id := page.Items[0].TunnelID
-	instance := page.Items[0].CurrentInstances[0].InstanceID
+	instances, err := s.control.ListTunnelInstances(context.Background(), id, "", 50)
+	if err != nil || len(instances.Items) != 1 {
+		t.Fatal(instances, err)
+	}
+	instance := instances.Items[0].InstanceID
+	var live struct {
+		Items []control.TunnelInstance `json:"items"`
+	}
+	res := adminRequest(t, s, "GET", "/api/admin/v1/tunnels/"+id+"/instances", "", cookie, "", nil)
+	if json.NewDecoder(res.Body).Decode(&live) != nil || len(live.Items) != 1 || live.Items[0].Freshness != "fresh" {
+		t.Fatal("live instance is not fresh", live)
+	}
+	res.Body.Close()
 	for _, path := range []string{"/tunnels/" + id + "/instances", "/tunnels/" + id + "/events", "/tunnels/" + id + "/history?instance_id=" + instance} {
 		res := adminRequest(t, s, "GET", "/api/admin/v1"+path, "", cookie, "", nil)
 		if res.StatusCode != 200 {
@@ -85,7 +97,7 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 		}
 		res.Body.Close()
 	}
-	res := adminRequest(t, s, "POST", "/api/admin/v1/tunnels", "{}", cookie, session.CSRF, nil)
+	res = adminRequest(t, s, "POST", "/api/admin/v1/tunnels", "{}", cookie, session.CSRF, nil)
 	if res.StatusCode != 405 {
 		t.Fatal(res.StatusCode)
 	}
@@ -99,7 +111,7 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 }
 func TestTunnelInputHashExcludesOnlyCounters(t *testing.T) {
 	o := monitorTunnelObject()
-	v := shared.TunnelSnapshot{State: "ready", Source: "server", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
+	v := shared.TunnelSnapshot{State: "ready", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
 	in := &v
 	first := tunnelInputHash(in)
 	v.CollectedAtMS++
@@ -117,11 +129,9 @@ func TestTunnelInputHashExcludesOnlyCounters(t *testing.T) {
 func TestTunnelUnavailableServerProviderRecordsGapWithoutNativeTimestamp(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	o := monitorTunnelObject()
-	o.Identity.Kind = "proxy"
 	o.Identity.Protocol = "tcp"
 	o.State.Status = "registered"
-	o.State.LocalState = "unknown"
-	snapshot := shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "0", LastSequence: "0", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
+	snapshot := shared.TunnelSnapshot{State: "ready", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "0", LastSequence: "0", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{}}
 	s.serverTunnelSnapshot.Store(&snapshot)
 	var id string
 	deadline := time.Now().Add(5 * time.Second)
@@ -139,7 +149,7 @@ func TestTunnelUnavailableServerProviderRecordsGapWithoutNativeTimestamp(t *test
 			t.Fatal("server inventory missing")
 		}
 	}
-	unavailable := shared.EmptyTunnelSnapshot("server", "unavailable")
+	unavailable := shared.EmptyTunnelSnapshot("unavailable")
 	s.serverTunnelSnapshot.Store(&unavailable)
 	deadline = time.Now().Add(5 * time.Second)
 	for {

@@ -212,7 +212,7 @@ func (s *Service) sampleServerTunnels() {
 		return
 	}
 	// A panicking provider must not stop the sampler; that tick is unavailable.
-	out := shared.EmptyTunnelSnapshot("server", "unavailable")
+	out := shared.EmptyTunnelSnapshot("unavailable")
 	defer func() { _ = recover(); s.serverTunnelSnapshot.Store(&out) }()
 	out = s.tunnelProvider()
 }

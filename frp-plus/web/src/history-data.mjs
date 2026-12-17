@@ -5,16 +5,12 @@ const seconds = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800};
 export const finite = n => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
 export const count = n => Number.isSafeInteger(n) && n >= 0;
 const validDate = raw => typeof raw === "string" && Number.isFinite(Date.parse(raw));
-export function memoryPercent(point) {
-  const used = uint64(point.mem_used), total = uint64(point.mem_total);
+function usedPercent(usedText, totalText) {
+  const used = uint64(usedText), total = uint64(totalText);
   return used === null || total === null || total === 0n || used > total ? null : Number(used * 10000n / total) / 100;
 }
-export function diskPercent(point) {
-  const usedField = point.fields?.disk_used, totalField = point.fields?.disk_total;
-  const used = count(usedField?.samples) && usedField.samples > 0 ? uint64(usedField.value) : null;
-  const total = count(totalField?.samples) && totalField.samples > 0 ? uint64(totalField.value) : null;
-  return used === null || total === null || total === 0n || used > total ? null : Number(used * 10000n / total) / 100;
-}
+export const memoryPercent = point => usedPercent(point.mem_used, point.mem_total);
+export const diskPercent = point => usedPercent(point.disk_used, point.disk_total);
 export function dateText(raw, withDate = true) {
   return validDate(raw) ? new Date(raw).toLocaleString("zh-CN", {month: withDate ? "2-digit" : undefined, day: withDate ? "2-digit" : undefined, hour: "2-digit", minute: "2-digit", hour12: false}) : UNKNOWN;
 }

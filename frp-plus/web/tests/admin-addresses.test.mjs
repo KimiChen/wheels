@@ -38,13 +38,13 @@ test("offline or expired report cannot make a family fresh, even if its payload 
   assert.equal(adminAddresses({...node, metrics_at: "2099-01-01T00:00:00Z", network: {...node.network, ipv4: observed("8.8.8.8", "stale")}}).ipv4.state, "stale");
 });
 
-test("legacy, unsupported, unavailable and disabled sources keep explicitly labelled local fallback", () => {
-  for (const network of [undefined, null, {state: "unsupported"}, {state: "unavailable", ipv4: observed("8.8.8.8")}, {state: "ready", ipv4: {...observed("8.8.8.8"), state: "disabled"}}, {state: "ready", ipv4: {...observed("8.8.8.8"), state: "warming_up"}}]) {
+test("missing, unavailable and disabled sources keep explicitly labelled local fallback", () => {
+  for (const network of [undefined, null, {state: "unavailable", ipv4: observed("8.8.8.8")}, {state: "ready", ipv4: {...observed("8.8.8.8"), state: "disabled"}}, {state: "ready", ipv4: {...observed("8.8.8.8"), state: "warming_up"}}]) {
     const value = adminAddresses({...node, network}).ipv4;
     assert.equal(value.address, "10.0.0.5"); assert.equal(value.label, "本机内网"); assert.equal(value.source, "local");
     assert.equal(adminAddressSearchText({...node, network}).includes("8.8.8.8"), false);
   }
-  assert.match(JSON.stringify(adminAddressDetailRows({...node, network: null})), /Agent 不支持公网地址上报/);
+  assert.match(JSON.stringify(adminAddressDetailRows({...node, network: null})), /等待公网地址报告/);
   assert.equal(adminAddresses(null).ipv4.address, null);
   assert.equal(directoryRow({id: "2", name: "等待"}).ipv4, "—");
 });

@@ -225,7 +225,7 @@ func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	raw, serverID := "example-client", "example-server"
 	online := true
 	count := "123"
-	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Online: true, Counters: shared.TunnelCounters{RXBytes: &count}}}})
+	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Counters: shared.TunnelCounters{RXBytes: &count}}}})
 	s.mu.Lock()
 	n := s.nodes["1"]
 	n.frp = report

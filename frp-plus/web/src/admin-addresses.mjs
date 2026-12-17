@@ -2,7 +2,7 @@
 // not identify a node and must not be added to the public projection.
 import {dateTimeText} from "./format.mjs";
 
-const networkLabels = {ready: "已收到报告", stale: "报告已过期", unsupported: "Agent 不支持公网地址上报", unavailable: "等待公网地址报告"};
+const networkLabels = {ready: "已收到报告", stale: "报告已过期", unavailable: "等待公网地址报告"};
 const observationLabels = {fresh: "新鲜", stale: "已过期", unavailable: "查询暂不可用", disabled: "未启用", warming_up: "等待首次查询"};
 const errorLabels = {timeout: "查询超时", request_failed: "查询失败", http_status: "查询服务返回错误", invalid_response: "响应无效", response_too_large: "响应过大", invalid_address: "地址无效", address_family_mismatch: "地址族不符"};
 
@@ -50,7 +50,7 @@ export function parseIPAddress(raw) {
 function observation(raw, family, networkState) {
   let state = raw?.state ?? "unavailable";
   const parsed = parseIPAddress(raw?.address), valid = parsed?.family === family && parsed.kind === "public";
-  if (networkState === "unsupported" || networkState === "unavailable") state = "unavailable";
+  if (networkState === "unavailable") state = "unavailable";
   if (state === "fresh" && networkState === "stale") state = "stale";
   if (["fresh", "stale"].includes(state) && !valid) state = "unavailable";
   const address = ["fresh", "stale"].includes(state) && valid ? parsed.address : null;
@@ -73,7 +73,7 @@ function selection(local, reported) {
   return {address: null, label: "地址未知", source: "unavailable", state: "unavailable", title: "尚无可用地址"};
 }
 export function adminAddresses(node) {
-  const state = node?.network?.state ?? "unsupported";
+  const state = node?.network?.state ?? "unavailable";
   const locals = {}, observations = {}, result = {state, locals, observations};
   for (const family of ["ipv4", "ipv6"]) {
     locals[family] = localAddress(node, family);

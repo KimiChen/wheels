@@ -43,7 +43,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	value := func(v string) *string { return &v }
 	now := time.Now()
 	epoch := "11111111-1111-4111-8111-111111111111"
-	old := shared.TunnelObject{InstanceID: "22222222-2222-4222-8222-222222222222", Identity: shared.TunnelIdentity{ServerID: "example", User: "demo", RawClientID: value("fixture-client"), RawName: "browser-tcp", Kind: "proxy", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: epoch, Accounting: "stream_io", ByteScope: "forwarded_stream", Connections: value("1"), RXBytes: value("100"), TXBytes: value("50")}, CreatedAtMS: now.Add(-25 * time.Minute).UnixMilli()}
+	old := shared.TunnelObject{InstanceID: "22222222-2222-4222-8222-222222222222", Identity: shared.TunnelIdentity{ServerID: "example", User: "demo", RawClientID: value("fixture-client"), RawName: "browser-tcp", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: epoch, Accounting: "stream_io", ByteScope: "forwarded_stream", Connections: value("1"), RXBytes: value("100"), TXBytes: value("50")}, CreatedAtMS: now.Add(-25 * time.Minute).UnixMilli()}
 	closed := old
 	closed.State.Status, closed.Counters.Connections = "closed", value("0")
 	closedAt := now.Add(-13 * time.Minute).UnixMilli()
@@ -64,7 +64,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 				{ClientID: "temporary-client", ConnectedAtMS: now.Add(-5 * time.Minute).UnixMilli(), DisconnectedAtMS: now.Add(-4 * time.Minute).UnixMilli()},
 			},
 			Proxies: []shared.ServerProxy{
-				{User: "demo", ClientID: "fixture-client", Name: "browser-tcp", Type: "tcp", InstanceID: current.InstanceID, Online: true, CreatedAtMS: current.CreatedAtMS, Counters: c, Endpoints: []shared.FRPEndpoint{{Kind: "tcp", Source: "observed", Host: "127.0.0.1", Port: &port}}},
+				{User: "demo", ClientID: "fixture-client", Name: "browser-tcp", Type: "tcp", InstanceID: current.InstanceID, CreatedAtMS: current.CreatedAtMS, Counters: c, Endpoints: []shared.FRPEndpoint{{Kind: "tcp", Source: "observed", Host: "127.0.0.1", Port: &port}}},
 			},
 			Events: []shared.ClientEvent{
 				{Sequence: 1, ClientID: "temporary-client", Temporary: true, Online: true, OccurredAtMS: now.Add(-5 * time.Minute).UnixMilli()},
@@ -74,7 +74,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 		}
 	}
 	initial := shared.TunnelSnapshot{
-		State: "ready", Source: "server", ProcessEpoch: epoch, CollectedAtMS: now.UnixMilli(),
+		State: "ready", ProcessEpoch: epoch, CollectedAtMS: now.UnixMilli(),
 		FirstSequence: "1", LastSequence: "3", DroppedEvents: "0",
 		Objects: []shared.TunnelObject{closed, current},
 		Events: []shared.TunnelEvent{

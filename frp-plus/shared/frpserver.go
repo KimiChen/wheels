@@ -15,17 +15,16 @@ type ServerProvider func() ServerSnapshot
 // ServerSnapshot is private administrative data. It deliberately excludes
 // native login tokens, OIDC claims, TLS settings, metadata and plugin options.
 type ServerSnapshot struct {
-	StartedAtMS  int64          `json:"started_at_ms,omitempty"`
-	BindAddr     string         `json:"bind_addr,omitempty"`
-	BindPort     int            `json:"bind_port,omitempty"`
-	Totals       ServerTotals   `json:"totals"`
-	Events       []ClientEvent  `json:"-"`
-	State        string         `json:"state"`
-	GeneratedAt  time.Time      `json:"generated_at"`
-	ServerID     string         `json:"server_id"`
-	TrafficScope string         `json:"traffic_scope"`
-	Clients      []ServerClient `json:"clients"`
-	Proxies      []ServerProxy  `json:"proxies"`
+	StartedAtMS int64          `json:"started_at_ms,omitempty"`
+	BindAddr    string         `json:"bind_addr,omitempty"`
+	BindPort    int            `json:"bind_port,omitempty"`
+	Totals      ServerTotals   `json:"totals"`
+	Events      []ClientEvent  `json:"-"`
+	State       string         `json:"state"`
+	GeneratedAt time.Time      `json:"generated_at"`
+	ServerID    string         `json:"server_id"`
+	Clients     []ServerClient `json:"clients"`
+	Proxies     []ServerProxy  `json:"proxies"`
 }
 
 type ServerClient struct {
@@ -51,7 +50,6 @@ type ServerProxy struct {
 	Type             string         `json:"type"`
 	User             string         `json:"user"`
 	ClientID         string         `json:"client_id"`
-	Online           bool           `json:"online"`
 	InstanceID       string         `json:"instance_id,omitempty"`
 	CreatedAtMS      int64          `json:"created_at_ms,omitempty"`
 	Counters         TunnelCounters `json:"counters"`

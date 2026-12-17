@@ -34,13 +34,13 @@ test("homepage cards show concise OS versions and architectures without virtuali
   assert.equal(cardHardwareText({os: ok("Debian GNU/Linux 12 (bookworm)"), arch: {quality: "unsupported", value: "x86_64"}}), "Debian 12");
   for (const hardware of [null, {}, {os: ok(" "), virt: ok("qemu")}, {os: ok("GNU/Linux (unknown)")}]) assert.equal(cardHardwareText(hardware), "系统信息待上报");
 });
-test("disk history reads quality-counted fields with precise integer ratios", () => {
-  const fields = (used, total, samples = 1) => ({disk_used: {value: used, samples}, disk_total: {value: total, samples}});
-  assert.equal(diskPercent({fields: fields("9007199254740993", "18014398509481986")}), 50);
-  assert.equal(diskPercent({fields: fields("0", "1")}), 0);
-  for (const point of [{}, {fields: fields("1", "0")}, {fields: fields("2", "1")}, {fields: fields("1", "2", 0)}, {fields: fields("01", "2")}]) assert.equal(diskPercent(point), null);
+test("disk history uses precise integer ratios and leaves gaps where a bucket has no sample", () => {
+  const fields = (used, total) => ({disk_used: used, disk_total: total});
+  assert.equal(diskPercent(fields("9007199254740993", "18014398509481986")), 50);
+  assert.equal(diskPercent(fields("0", "1")), 0);
+  for (const point of [{}, fields("1", "0"), fields("2", "1"), fields(null, "2"), fields("01", "2")]) assert.equal(diskPercent(point), null);
   const spec = resourceCharts.find(item => item.key === "disk");
-  const rows = [{at: "2026-09-27T11:58:00Z", samples: 1, fields: fields("0", "2")}, {at: "2026-09-27T11:59:00Z", samples: 1, fields: fields("1", "2", 0)}];
+  const rows = [{at: "2026-09-27T11:58:00Z", samples: 1, ...fields("0", "2")}, {at: "2026-09-27T11:59:00Z", samples: 1, ...fields(null, null)}];
   const result = chart(rows, spec.series, {window: "1h", generatedAt: "2026-09-27T12:00:00Z", step: 60, ceiling: 100});
   assert.equal(result.paths[0].dots.length, 1);
   assert.equal(result.paths[0].dots[0].y, "110.00");

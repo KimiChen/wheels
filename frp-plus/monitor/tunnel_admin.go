@@ -183,11 +183,6 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 			tunnelHTTPError(w, err)
 			return true
 		}
-		for i := range page.Items {
-			for j := range page.Items[i].CurrentInstances {
-				s.overlayTunnelInstance(&page.Items[i].CurrentInstances[j], now)
-			}
-		}
 		adminJSON(w, 200, s.tunnelResponse(page))
 		return true
 	}

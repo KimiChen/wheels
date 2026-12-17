@@ -15,10 +15,10 @@ const tunnelTestEpoch = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 const tunnelTestCollector = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 func testTunnelObject(id string) shared.TunnelObject {
-	return shared.TunnelObject{InstanceID: id, Identity: shared.TunnelIdentity{ServerID: "server", User: "tenant", RawClientID: ptr("client"), RawName: "web", Kind: "proxy", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: tunnelTestEpoch, Accounting: "connection_close", ByteScope: "forwarded_stream", Connections: ptr("1"), RXBytes: ptr("9007199254740993"), TXBytes: ptr("3")}, CreatedAtMS: 1791000000000}
+	return shared.TunnelObject{InstanceID: id, Identity: shared.TunnelIdentity{ServerID: "server", User: "tenant", RawClientID: ptr("client"), RawName: "web", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: tunnelTestEpoch, Accounting: "connection_close", ByteScope: "forwarded_stream", Connections: ptr("1"), RXBytes: ptr("9007199254740993"), TXBytes: ptr("3")}, CreatedAtMS: 1791000000000}
 }
 func testTunnelBatch(o shared.TunnelObject) TunnelBatch {
-	return TunnelBatch{CollectorEpoch: tunnelTestCollector, ReceivedAtMS: 1791000001000, Snapshot: shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: tunnelTestEpoch, CollectedAtMS: 1791000000000, FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: 1791000000000, Code: "registered", Object: o}}}}
+	return TunnelBatch{CollectorEpoch: tunnelTestCollector, ReceivedAtMS: 1791000001000, Snapshot: shared.TunnelSnapshot{State: "ready", ProcessEpoch: tunnelTestEpoch, CollectedAtMS: 1791000000000, FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: 1791000000000, Code: "registered", Object: o}}}}
 }
 func tunnelCount(t *testing.T, s *Store, table string) int {
 	t.Helper()
@@ -50,7 +50,11 @@ func TestTunnelReplayStateWritesAndExactCounters(t *testing.T) {
 	if err != nil || len(list.Items) != 1 {
 		t.Fatal(list, err)
 	}
-	v := list.Items[0].CurrentInstances[0]
+	instances, err := f.s.ListTunnelInstances(ctx, list.Items[0].TunnelID, "", 50)
+	if err != nil || len(instances.Items) != 1 {
+		t.Fatal(instances, err)
+	}
+	v := instances.Items[0]
 	if *v.Counters.RXBytes != "9007199254740993" || v.Freshness != "stale" {
 		t.Fatal("ordinary sample overwrote transition snapshot", v)
 	}
@@ -152,7 +156,7 @@ func TestTunnelRetentionBoundedAndNoCascade(t *testing.T) {
 		t.Fatal("current instance removed")
 	}
 	page, err := f.s.ListTunnelEvents(ctx, m[0].TunnelID, "", "", 200)
-	if err != nil || !page.EventsPruned || page.RetainedFromMS == 0 {
+	if err != nil || !page.EventsPruned {
 		t.Fatal(page, err)
 	}
 }
@@ -196,7 +200,7 @@ func TestTunnelUnavailableDoesNotRewindSequenceOrInventClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := b
-	b.Snapshot = shared.EmptyTunnelSnapshot("server", "unavailable")
+	b.Snapshot = shared.EmptyTunnelSnapshot("unavailable")
 	b.Snapshot.ProcessEpoch = tunnelTestEpoch
 	b.Snapshot.CollectedAtMS = b.ReceivedAtMS
 	if _, err = f.s.IngestTunnels(context.Background(), b); err != nil {

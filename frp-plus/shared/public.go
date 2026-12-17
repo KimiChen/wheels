@@ -106,10 +106,6 @@ type PublicNode struct {
 	AccountingState string          `json:"accounting_state"`
 }
 
-type HistoryField struct {
-	Value   *string `json:"value"`
-	Samples int     `json:"samples"`
-}
 type ProbePoint struct {
 	At        time.Time `json:"at"`
 	LatencyMS *float64  `json:"latency_ms"`
@@ -117,15 +113,16 @@ type ProbePoint struct {
 	Failures  int       `json:"failures"`
 }
 type HistoryPoint struct {
-	At       time.Time               `json:"at"`
-	Samples  int                     `json:"samples"`
-	CPU      *float64                `json:"cpu"`
-	Load     []float64               `json:"load"`
-	MemUsed  *string                 `json:"mem_used"`
-	MemTotal *string                 `json:"mem_total"`
-	NetRX    *string                 `json:"net_rx"`
-	NetTX    *string                 `json:"net_tx"`
-	Fields   map[string]HistoryField `json:"fields"`
+	At        time.Time `json:"at"`
+	Samples   int       `json:"samples"`
+	CPU       *float64  `json:"cpu"`
+	Load      []float64 `json:"load"`
+	MemUsed   *string   `json:"mem_used"`
+	MemTotal  *string   `json:"mem_total"`
+	DiskUsed  *string   `json:"disk_used"`
+	DiskTotal *string   `json:"disk_total"`
+	NetRX     *string   `json:"net_rx"`
+	NetTX     *string   `json:"net_tx"`
 }
 type StorageState struct {
 	State   string `json:"state"`
@@ -151,15 +148,4 @@ type PublicHistory struct {
 	ProbesState string         `json:"probes_state"`
 	Points      []HistoryPoint `json:"points"`
 	Probes      []PublicProbe  `json:"probes"`
-}
-
-// PublicHistoryFields is the same allowlist on both sides of a regional link.
-func PublicHistoryFields(fields map[string]HistoryField) map[string]HistoryField {
-	out := make(map[string]HistoryField)
-	for _, key := range []string{"cpu", "load1", "load2", "load3", "mem_used", "mem_total", "swap_used", "swap_total", "disk_used", "disk_total", "net_rx", "net_tx", "uptime", "tcp", "udp", "procs"} {
-		if value, ok := fields[key]; ok {
-			out[key] = value
-		}
-	}
-	return out
 }

@@ -26,7 +26,6 @@ type TunnelProvider func() TunnelSnapshot
 // Epochs identify process instances; they never authenticate a client or node.
 type TunnelSnapshot struct {
 	State         string         `json:"state"`
-	Source        string         `json:"source"`
 	ProcessEpoch  string         `json:"process_epoch"`
 	CollectedAtMS int64          `json:"collected_at_ms"`
 	FirstSequence string         `json:"first_sequence"`
@@ -42,18 +41,14 @@ type TunnelIdentity struct {
 	User        string  `json:"user"`
 	RawClientID *string `json:"raw_client_id"`
 	RawName     string  `json:"raw_name"`
-	Kind        string  `json:"kind"`
 	Protocol    string  `json:"protocol"`
 	Quality     string  `json:"quality"`
 }
 
+// TunnelState is what frps knows about a proxy: its place in the registration
+// lifecycle. frps does not see the client's local service.
 type TunnelState struct {
-	Status        string `json:"status"`
-	LocalState    string `json:"local_state"`
-	RemoteState   string `json:"remote_state"`
-	P2PState      string `json:"p2p_state"`
-	FallbackState string `json:"fallback_state"`
-	ErrorCode     string `json:"error_code"`
+	Status string `json:"status"`
 }
 
 // RX is bytes recorded from the server toward frpc; TX is the reverse.
@@ -87,8 +82,8 @@ type TunnelEvent struct {
 	Object       TunnelObject `json:"object"`
 }
 
-func EmptyTunnelSnapshot(source, state string) TunnelSnapshot {
-	return TunnelSnapshot{Source: source, State: state, FirstSequence: "0", LastSequence: "0", DroppedEvents: "0", Objects: []TunnelObject{}, Events: []TunnelEvent{}}
+func EmptyTunnelSnapshot(state string) TunnelSnapshot {
+	return TunnelSnapshot{State: state, FirstSequence: "0", LastSequence: "0", DroppedEvents: "0", Objects: []TunnelObject{}, Events: []TunnelEvent{}}
 }
 
 func tunnelUint(value string) (uint64, bool) {
@@ -123,22 +118,19 @@ func (o TunnelObject) Clone() TunnelObject {
 func SameTunnelOrigin(a, b TunnelObject) bool {
 	x, y := a.Identity, b.Identity
 	clientEqual := x.RawClientID == nil && y.RawClientID == nil || x.RawClientID != nil && y.RawClientID != nil && *x.RawClientID == *y.RawClientID
-	return a.InstanceID == b.InstanceID && x.ServerID == y.ServerID && x.User == y.User && x.Temporary == y.Temporary && clientEqual && x.RawName == y.RawName && x.Kind == y.Kind && x.Protocol == y.Protocol && x.Quality == y.Quality && a.CreatedAtMS == b.CreatedAtMS && a.Counters.Epoch == b.Counters.Epoch && a.Counters.Accounting == b.Counters.Accounting && a.Counters.ByteScope == b.Counters.ByteScope
+	return a.InstanceID == b.InstanceID && x.ServerID == y.ServerID && x.User == y.User && x.Temporary == y.Temporary && clientEqual && x.RawName == y.RawName && x.Protocol == y.Protocol && x.Quality == y.Quality && a.CreatedAtMS == b.CreatedAtMS && a.Counters.Epoch == b.Counters.Epoch && a.Counters.Accounting == b.Counters.Accounting && a.Counters.ByteScope == b.Counters.ByteScope
 }
 
-func (o TunnelObject) Validate(source string) error {
+func (o TunnelObject) Validate() error {
 	i, s, c := o.Identity, o.State, o.Counters
-	if !ValidInstanceID(o.InstanceID) || !detailText(i.ServerID, 128, false) || !detailText(i.User, 128, true) || !detailText(i.RawName, 256, false) || i.Kind != "proxy" || !detailEnum(i.Protocol, "tcp", "udp", "http", "https", "tcpmux", "stcp", "sudp", "xtcp") || !detailEnum(i.Quality, "stable", "instance_only") || !tunnelTime(o.CreatedAtMS) || (o.ClosedAtMS != nil && !tunnelTime(*o.ClosedAtMS)) {
+	if !ValidInstanceID(o.InstanceID) || !detailText(i.ServerID, 128, false) || !detailText(i.User, 128, true) || !detailText(i.RawName, 256, false) || !detailEnum(i.Protocol, "tcp", "udp", "http", "https", "tcpmux", "stcp", "sudp", "xtcp") || !detailEnum(i.Quality, "stable", "instance_only") || !tunnelTime(o.CreatedAtMS) || (o.ClosedAtMS != nil && !tunnelTime(*o.ClosedAtMS)) {
 		return errors.New("invalid tunnel identity")
 	}
 	if i.RawClientID != nil && !detailText(*i.RawClientID, 128, false) || i.Quality == "stable" && (i.RawClientID == nil || i.Temporary) {
 		return errors.New("invalid stable tunnel identity")
 	}
-	if !detailEnum(s.Status, "starting", "registered", "running", "error", "closed", "unknown") || !detailEnum(s.LocalState, "unknown", "configured", "starting", "listening", "error", "closed") || !detailEnum(s.RemoteState, "unknown", "connecting", "connected", "error", "closed") || !detailEnum(s.P2PState, "unknown", "connecting", "connected", "failed") || !detailEnum(s.FallbackState, "unknown", "active", "failed") || !detailEnum(s.ErrorCode, "", "start_failed", "listen_failed", "plugin_failed", "remote_failed", "p2p_failed", "fallback_failed", "connection_failed", "health_check_failed", "counter_invalid") {
+	if !detailEnum(s.Status, "starting", "registered", "running", "error", "closed", "unknown") {
 		return errors.New("invalid tunnel state")
-	}
-	if source == "server" && (i.Kind != "proxy" || s.LocalState != "unknown" || s.RemoteState != "unknown" || s.P2PState != "unknown" || s.FallbackState != "unknown") {
-		return errors.New("invalid server tunnel state")
 	}
 	if !detailEnum(c.Quality, "ok", "unknown", "unsupported") || !detailEnum(c.ConnectionsQuality, "ok", "unknown", "unsupported") || !detailEnum(c.Accounting, "stream_io", "connection_close", "datagram", "not_observed") || !detailEnum(c.ByteScope, "forwarded_stream", "datagram_payload", "not_observed") {
 		return errors.New("invalid tunnel counter scope")
@@ -163,7 +155,7 @@ func (o TunnelObject) Validate(source string) error {
 	} else if !ValidInstanceID(c.Epoch) {
 		return errors.New("observed counters require an epoch")
 	}
-	if c.ConnectionsQuality != "unsupported" && (source != "server" || i.Protocol == "udp" || i.Protocol == "xtcp") {
+	if c.ConnectionsQuality != "unsupported" && (i.Protocol == "udp" || i.Protocol == "xtcp") {
 		return errors.New("connection count is not observed")
 	}
 	if c.Quality == "unsupported" {
@@ -171,7 +163,7 @@ func (o TunnelObject) Validate(source string) error {
 			return errors.New("unsupported bytes require unknown accounting")
 		}
 	} else {
-		if source != "server" || i.Protocol == "xtcp" || i.Protocol == "sudp" {
+		if i.Protocol == "xtcp" || i.Protocol == "sudp" {
 			return errors.New("byte counters are not observed uniformly")
 		}
 		if i.Protocol == "udp" {
