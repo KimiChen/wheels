@@ -81,7 +81,7 @@ monitor:
 
 ## SQLite 控制库与节点凭据
 
-新建控制库使用 [schema v13](control/schema.sql)。有效的 v4 至 v12 库在迁移前检查遗留操作，用 `VACUUM INTO` 封存一致副本并同步文件和目录，随后在一个事务中迁移。旧配置审计、操作、节点绑定、地域内分组和客户端隧道记录随旧库保留。服务端历史保留实例 ID，与原时序键对应。完整步骤见[升级及回退](../README.md#从旧版升级及回退)。
+新建控制库使用 [schema v13](control/schema.sql)。主控只打开空库或 v13 库，其他版本的库拒绝启动且不改动文件，没有迁移。旧版上线到本版的步骤见[全新安装](../README.md#全新安装)。
 
 | 表 | 内容 |
 |---|---|
@@ -111,7 +111,7 @@ monitor:
 
 ## 节点地址来源
 
-`network.addresses.v1` 通过已鉴权升级响应头预告、hello 声明及响应接受后协商。
+`network.addresses.v1` 由 Agent 在 hello 中声明，主控在响应中接受后生效。
 `network.addresses` 与指标共用 session 和递增 sequence，但独立记录接收时间，不推进
 指标新鲜度。管理快照的 `network` 含两族公网观察与连接来源；公开节点 JSON、SSE、
 历史接口不返回这些地址。旧 Agent 为 `unsupported`，新 Agent 未报告为 `unavailable`；

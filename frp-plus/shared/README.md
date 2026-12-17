@@ -144,7 +144,7 @@ id 对应请求、会话和能力子集匹配。协商拒绝时返回 JSON-RPC e
 
 ### 公网地址
 
-独立能力 `network.addresses.v1` 由服务端通过已认证的升级响应预告，再通过 hello 协商；通知 `network.addresses` 在
+独立能力 `network.addresses.v1` 通过 hello 协商；通知 `network.addresses` 在
 原有 Meta 后带 `snapshot {ipv4,ipv6,refresh_seconds}`。观察字段为
 `state,address,last_success_at,last_attempt_at,error,source`，全部必填，三个可空字段
 显式为 null。状态为 fresh、stale、unavailable、disabled、warming_up。fresh/stale

@@ -37,8 +37,6 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰�
 
 Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 仅保留只读运行状态，主控中的主机摘要显示是否连接、代理总数和运行数。客户端上报不决定当前 frps 代理的归属。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
 
-旧安装如启用 `[telemetry.configManagement]`，先使用它的原版本完成未决操作并退出托管。核对原生 `store.path` 和实际文件后移除旧段。新版拒绝启动仍启用托管的 Agent，避免静默跳过未完成的状态恢复。
-
 ## 公网出口地址
 
 本机网卡地址仍由 `Facts()` 采集；公网出口由 `address/` 独立后台获取。公网出口用于描述

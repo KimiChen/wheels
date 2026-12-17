@@ -28,9 +28,9 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
   ./pkg/util/tunnelmonitor ./client/... ./server/... ./extension/frpmonitor/...
 ```
 
-- 主控覆盖 v4 至 v12 升级、封存前后失败、未完恢复阻断、私有权限、节点账本、历史、令牌轮换、探测更新、GitHub ID 允许列表和已退役 API。
+- 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、令牌轮换、探测更新、GitHub ID 允许列表和已退役 API。
 - FRP 覆盖稳定和临时客户端、原生注册与关闭、计数重置、范围隔离、部分覆盖和事件缺口。历史按主控、客户端和代理实例分别查询。
-- 运维测试覆盖配置、备份、恢复、跨目录转换、旧版本兼容和归档校验。`ops_server_native_test.py` 使用真实二进制、外部依赖、持久时序和回环连接做恢复演练。独立 `metricsServer` 启用 TLS 和基本认证，删除源目录后再验证目标证书、指标和管理接口隔离。
+- 运维测试覆盖配置、备份、恢复、跨目录转换和归档校验。`ops_server_native_test.py` 使用真实二进制、外部依赖、持久时序和回环连接做恢复演练。独立 `metricsServer` 启用 TLS 和基本认证，删除源目录后再验证目标证书、指标和管理接口隔离。
 
 ## 真实二进制
 
@@ -137,52 +137,6 @@ go -C .cache/upstream/worktree test -mod=readonly -count=1 -v ./test/e2e/compati
 ```
 
 上游 `Makefile` 默认覆盖最近 8 个发布版本，另有最低基线 v0.61.0。v0.69.1 之前的对端不支持普通 UDP 的 v2 帧格式，上游会跳过对应的两个方向，仍验证默认 UDP。完整上游套件可在相同环境运行 `go -C .cache/upstream/worktree test -mod=readonly -count=1 -timeout=30m -v ./test/e2e -args -frpc-path="$B/frp-plus-agent" -frps-path="$B/frp-plus-server"`。
-
-## 旧版 Plus 滚动升级兼容
-
-用含以下提交的 Git 仓库重建两组旧 Plus。每组都使用归档内的补丁、Overlay 和数据库初始化器。构建时如果本地上游缓存只有新标签，工具会从配置的上游镜像或官方仓库获取旧标签。
-
-| `--baseline` | 固定提交 | 旧主控 → 新主控 |
-|---|---|---|
-| `v0.71.0` | `940606386b0c150b9887df68b2915bd50213f911`，上游升级前，含 Overview | v13 → v13 |
-| `pre-detail`（默认） | `23851a2298eac85e384c8ba61cb9ba89710d24e5`，早期监控 | v6 → v13 |
-
-```sh
-python3 tests/build_compat_baseline.py --baseline v0.71.0
-python3 tests/frp_compat_smoke.py --baseline v0.71.0 \
-  --agent dist/darwin-arm64/frp-plus-agent \
-  --server dist/darwin-arm64/frp-plus-server \
-  --old-agent .cache/compat-v0.71.0/project/dist/darwin-arm64/frp-plus-agent \
-  --old-server .cache/compat-v0.71.0/project/dist/darwin-arm64/frp-plus-server
-```
-
-以下命令保留早期监控的兼容验证。
-
-```sh
-python3 tests/build_compat_baseline.py
-python3 tests/frp_compat_smoke.py \
-  --agent dist/darwin-arm64/frp-plus-agent \
-  --server dist/darwin-arm64/frp-plus-server \
-  --old-agent .cache/compat-baseline/project/dist/darwin-arm64/frp-plus-agent \
-  --old-server .cache/compat-baseline/project/dist/darwin-arm64/frp-plus-server
-```
-
-执行前核对固定归档、两端各自的上游锁、补丁、Overlay 和实际二进制摘要。修改源文件后需要重建当前版本。新/新、新/旧、旧/新、旧/旧分别在私有
-回环 TLS 环境连续观察 12 秒：指标和 last_seen 持续推进、TCP 载荷正确，监控必须保持
-一个连接且没有关闭/重连。监控桥只统计 TLS 连接，不截取凭据或解密流量。
-此检查验证版本组合稳定性，不代替持续负载或真实公网升级演练。
-
-### v12 停机升级与回退
-
-用 `e635035` 的 Agent 和 `b00ab2f` 的主控做一次真实旧库演练。可分别从 `git archive e635035:frp-plus`、`git archive b00ab2f:frp-plus` 解压到两个空目录，在各目录执行 `python3 scripts/frp.py build --native`。以下路径按旧版构建目录替换，新版二进制使用本页开头的两个 `FRP_SERVER_BACKUP_E2E_*` 环境变量。
-
-```sh
-export FRP_V12_E2E_AGENT=/path/to/old-agent/dist/darwin-arm64/frp-plus-agent
-export FRP_V12_E2E_SERVER=/path/to/old-server/dist/darwin-arm64/frp-plus-server
-python3 -m unittest discover -s tests -p v12_upgrade_test.py -v
-```
-
-测试使用旧版结构、临时凭据和真实双端进程。先在旧版关闭空 Store 托管，产生主机、探测和代理记录，再验证新版 Agent 接入旧主控。停机保存整套目录后，用新版主控升级并依次接入旧、新 Agent。每次连接都要求新的监控时间戳和 TCP 回显。检查私有归档、外键、流量校准、时序和实例编号，最后切回旧目录并复测 TCP 转发。
 
 ## Linux 实机对照
 
