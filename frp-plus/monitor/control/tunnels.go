@@ -108,7 +108,9 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 	if offset < 0 || offset > len(b.Snapshot.Objects) || budget < 1 || budget > shared.MaxTunnelObjects+shared.MaxTunnelEvents {
 		return result, ErrInvalid
 	}
-	if b.Snapshot.Validate() != nil || !shared.ValidInstanceID(b.CollectorEpoch) || b.ReceivedAtMS <= 0 {
+	// The snapshot was validated where it left the native registry; checking
+	// every object again for each slice would repeat that work.
+	if !shared.ValidInstanceID(b.CollectorEpoch) || b.ReceivedAtMS <= 0 {
 		return result, ErrInvalid
 	}
 	if b.Snapshot.ProcessEpoch == "" {

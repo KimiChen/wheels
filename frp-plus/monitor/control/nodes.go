@@ -264,7 +264,7 @@ func (s *Store) UpdateNode(ctx context.Context, id string, cfg NodeConfig, usedB
 		if err != nil {
 			return err
 		}
-		if expectedRevision <= 0 || n.ConfigRevision != expectedRevision {
+		if n.ConfigRevision != expectedRevision {
 			return ErrConflict
 		}
 		now := s.cfg.Now()
