@@ -260,18 +260,11 @@ func validNodeID(id string) bool {
 }
 
 // nodeIDLess orders node IDs numerically. IDs come from the control store's
-// autoincrement and always parse; a parse failure falls back to a total order
-// (parseable first, then lexical) instead of silently sorting as zero.
+// autoincrement and always parse.
 func nodeIDLess(a, b string) bool {
-	ai, aerr := strconv.ParseInt(a, 10, 64)
-	bi, berr := strconv.ParseInt(b, 10, 64)
-	if aerr == nil && berr == nil {
-		return ai < bi
-	}
-	if (aerr == nil) != (berr == nil) {
-		return aerr == nil
-	}
-	return a < b
+	ai, _ := strconv.ParseInt(a, 10, 64)
+	bi, _ := strconv.ParseInt(b, 10, 64)
+	return ai < bi
 }
 
 func (s *Service) authenticateCredential(r *http.Request) credential {
