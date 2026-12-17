@@ -22,7 +22,7 @@ func (s *Store) SaveClientEvents(ctx context.Context, server, collector string, 
 		return after, ErrInvalid
 	}
 	last := after
-	err := s.maintenanceCall(ctx, func(tx *sql.Tx) error {
+	err := s.call(ctx, func(tx *sql.Tx) error {
 		stmt, err := tx.Prepare(`INSERT INTO frps_client_events(server_id,client_key,user_name,client_id,temporary,online,occurred_at_ms,missing,collector_epoch,native_sequence) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(collector_epoch,native_sequence) DO NOTHING`)
 		if err != nil {
 			return err

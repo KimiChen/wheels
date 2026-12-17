@@ -17,6 +17,8 @@ import (
 const MaxTunnelInstances = 10000
 const MaxTunnelEvents = 100000
 
+// ErrTunnelBusy is never returned by the store. It stays exported because the
+// admin API reports its own query limit with it.
 var ErrTunnelBusy = errors.New("tunnel history busy")
 var ErrTunnelCapacity = fmt.Errorf("%w: tunnel history capacity exceeded", ErrConflict)
 
@@ -84,8 +86,7 @@ func tunnelStateKey(o shared.TunnelObject) string {
 	}{o.State, o.ClosedAtMS, o.Counters.Quality, o.Counters.ConnectionsQuality})
 }
 
-// IngestTunnels is deliberately low priority. It gives way while the control
-// queue is backlogged, and is called outside socket/Service locks. Only lifecycle
+// IngestTunnels is called outside socket/Service locks. Only lifecycle
 // transitions are written: ordinary byte samples belong in the optional TSDB.
 // IngestTunnels is the full bounded import used by local test/bootstrap callers.
 func (s *Store) IngestTunnels(ctx context.Context, b TunnelBatch) ([]TunnelMapping, error) {
@@ -114,12 +115,9 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 		result.Complete = true
 		return result, nil
 	}
-	if s.backlogged() {
-		return result, ErrTunnelBusy
-	}
 	out := []TunnelMapping{}
 	remaining := budget
-	err := s.maintenanceCall(ctx, func(tx *sql.Tx) error {
+	err := s.call(ctx, func(tx *sql.Tx) error {
 		var err error
 		sourceKey := "server"
 		snap := b.Snapshot
@@ -316,10 +314,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 // PruneTunnels deletes a bounded oldest event batch. Current instance metadata
 // survives, and IDs are never reused. The retention boundary remains visible.
 func (s *Store) PruneTunnels(ctx context.Context) error {
-	if s.backlogged() {
-		return ErrTunnelBusy
-	}
-	return s.maintenanceCall(ctx, func(tx *sql.Tx) error {
+	return s.call(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM frps_client_events WHERE event_id IN(
     SELECT event_id FROM frps_client_events WHERE occurred_at_ms<? ORDER BY event_id LIMIT 512)`, s.cfg.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
 			return err

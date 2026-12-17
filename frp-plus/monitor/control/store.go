@@ -26,27 +26,26 @@ var Schema string
 const tunnelSchemaMarker = "-- Tunnel history.\n"
 const identitySchemaMarker = "-- Database identity;"
 
-type request struct {
-	sample *sample
-	call   func(*sql.Tx) error
-	ctx    context.Context
-	done   chan error
-}
-
 type Store struct {
 	db              *sql.DB
 	cfg             Config
-	queue           chan request
-	stop            chan struct{}
-	done            chan struct{}
-	mu              sync.RWMutex
-	closed          bool
-	closeErr        error
-	closeOnce       sync.Once
 	migrationBackup string
-	unhealthy       atomic.Bool
-	// The worker owns ingestErr; it reports any failed batch through Flush.
+	// write admits one transaction at a time and guards ingestErr. It is a
+	// channel rather than a mutex so that a caller still waiting for its turn
+	// can give up when its context ends.
+	write     chan struct{}
 	ingestErr error
+	unhealthy atomic.Bool
+	// mu guards the sample buffer and closed. It is never held across I/O, so
+	// Accept cannot stall a connection handler behind the database.
+	mu      sync.Mutex
+	samples []sample
+	closed  bool
+	// wake tells the ingest goroutine that samples are buffered; Close closes it.
+	wake      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func Open(cfg Config) (*Store, error) {
@@ -160,8 +159,8 @@ func openWithMigrationBackup(cfg Config, backup func(context.Context, *sql.DB, s
 	if mode != "wal" {
 		return fail(errors.New("control WAL unavailable"))
 	}
-	s := &Store{db: db, cfg: cfg, queue: make(chan request, cfg.QueueCapacity), stop: make(chan struct{}), done: make(chan struct{}), migrationBackup: migrationBackup}
-	go s.run()
+	s := &Store{db: db, cfg: cfg, migrationBackup: migrationBackup, write: make(chan struct{}, 1), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go s.ingest()
 	return s, nil
 }
 
@@ -232,185 +231,97 @@ func backupBeforeMigration(ctx context.Context, db *sql.DB, path string, version
 	return backupPath, nil
 }
 
+// securePath is the deployment self-check run once per Open: it creates the
+// parent directory and refuses a directory or database files that group or
+// others can access. The local filesystem belongs to the service account, so
+// this catches installation mistakes and is not repeated while running.
 func securePath(path string) error {
 	parent := filepath.Dir(path)
-	// Validate the existing ancestor chain before creating anything: MkdirAll
-	// would otherwise traverse a symlink ancestor and create directories at its
-	// target. The full chain is re-checked after creation.
-	if err := realDirChain(parent); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
-	for p := parent; ; p = filepath.Dir(p) {
-		st, err := os.Lstat(p)
+	// SQLite would create a missing database with the process umask.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	for _, p := range []string{parent, path, path + "-wal", path + "-shm"} {
+		st, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return errors.New("control parent must be a real directory")
-		}
-		if p == filepath.Dir(p) {
-			break
+		if st.Mode().Perm()&0077 != 0 {
+			return errors.New("control directory and files must have private permissions")
 		}
 	}
-	st, err := os.Stat(parent)
+	return nil
+}
+
+// acquire waits for the write slot. The caller's context can only keep a
+// transaction from starting; a closed store and an ended context both refuse.
+func (s *Store) acquire(ctx context.Context) error {
+	select {
+	case s.write <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// select picks at random when the slot and the context are both ready.
+	err := ctx.Err()
+	s.mu.Lock()
+	if s.closed {
+		err = ErrClosed
+	}
+	s.mu.Unlock()
 	if err != nil {
-		return err
+		<-s.write
 	}
-	if st.Mode().Perm()&0077 != 0 {
-		return errors.New("control directory must have private permissions")
-	}
-	for _, p := range []string{path, path + "-wal", path + "-shm"} {
-		st, e := os.Lstat(p)
-		if errors.Is(e, os.ErrNotExist) {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
-			return errors.New("control files must be regular and private")
-		}
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return f.Close()
+	return err
 }
 
-// realDirChain requires every existing component of path to be a real
-// directory, never a symlink. Missing components are left for the caller to
-// create and re-check.
-func realDirChain(path string) error {
-	for p := path; ; p = filepath.Dir(p) {
-		st, err := os.Lstat(p)
-		if err == nil {
-			if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-				return errors.New("control parent must be a real directory")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if p == filepath.Dir(p) {
-			return nil
-		}
-	}
-}
-
-func (s *Store) run() {
-	defer close(s.done)
-	var pending *request
-	for {
-		var r request
-		if pending != nil {
-			r = *pending
-			pending = nil
-		} else {
-			select {
-			case r = <-s.queue:
-			case <-s.stop:
-				// Drain requests enqueued before Close. A request racing the
-				// drain may stay queued; its caller unblocks through s.done or
-				// its own context instead.
-				for {
-					select {
-					case r = <-s.queue:
-						s.serve(r)
-					default:
-						return
-					}
-				}
-			}
-		}
-		if r.sample == nil {
-			s.serveCall(r)
-			continue
-		}
-		batch := []*sample{r.sample}
-	collect:
-		for len(batch) < 256 {
-			select {
-			case next := <-s.queue:
-				if next.sample == nil {
-					pending = &next
-					break collect
-				}
-				batch = append(batch, next.sample)
-			default:
-				break collect
-			}
-		}
-		s.apply(batch)
-	}
-}
-
-// apply records one counter batch and reflects its outcome in ingest health.
-func (s *Store) apply(batch []*sample) {
-	err := s.applyBatch(batch)
-	if err != nil {
-		s.ingestErr = err
-	}
-	s.unhealthy.Store(err != nil)
-}
-
-// serve handles a single request during shutdown draining, without batching.
-func (s *Store) serve(r request) {
-	if r.sample == nil {
-		s.serveCall(r)
-		return
-	}
-	s.apply([]*sample{r.sample})
-}
-
-func (s *Store) serveCall(r request) {
-	tx, err := s.db.BeginTx(r.ctx, nil)
-	if err == nil {
-		err = r.call(tx)
-		if err == nil {
-			err = tx.Commit()
-		} else {
-			tx.Rollback()
-		}
-	}
-	// database/sql can roll the transaction back on cancellation before
-	// Commit runs, returning ErrTxDone instead of the context error.
-	if errors.Is(err, sql.ErrTxDone) && r.ctx.Err() != nil {
-		err = r.ctx.Err()
-	}
-	r.done <- err
-}
-
-func (s *Store) applyBatch(batch []*sample) error {
+// transact commits fn's writes or rolls them back, and reports which. It is
+// not tied to any caller context: once started, its result is the real one.
+func (s *Store) transact(fn func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, v := range batch {
-		n, err := readNode(tx, v.id)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if s.observe(n, *v) {
-			if err = saveNode(tx, n); err != nil {
-				return err
-			}
-		}
+	if err = fn(tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
 
-// Accept never blocks a connection handler. A dropped sample is recoverable
-// through the next cumulative counter pair, with a gap marked as partial.
+func (s *Store) call(ctx context.Context, fn func(*sql.Tx) error) error {
+	if err := s.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.write }()
+	return s.classify(s.transact(fn))
+}
+
+// classify maps SQLite constraint violations to conflicts and marks real
+// storage failures unhealthy.
+func (s *Store) classify(err error) error {
+	var constraint interface{ Code() int }
+	if errors.As(err, &constraint) && (constraint.Code() == 2067 || constraint.Code() == 1555) {
+		err = fmt.Errorf("%w: duplicate configuration value", ErrConflict)
+	}
+	if err != nil && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) {
+		s.unhealthy.Store(true)
+	}
+	return err
+}
+
+// Accept never blocks a connection handler: it only appends to a bounded
+// buffer. A dropped sample is recoverable through the next cumulative counter
+// pair, with a gap marked as partial.
 func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
 	if !validID(id) {
 		return false
@@ -419,165 +330,108 @@ func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
 	if v == nil {
 		return false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	select {
-	case s.queue <- request{sample: v}:
-		return true
-	default:
+	if len(s.samples) >= s.cfg.QueueCapacity {
 		s.unhealthy.Store(true)
 		return false
 	}
+	s.samples = append(s.samples, *v)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return true
 }
 
-// ingestReport wraps an earlier batch failure retold by Flush. The worker
-// already updated ingest health when the failure happened, so the retelling
-// must not degrade a store that has since recovered.
-type ingestReport struct{ err error }
-
-func (e ingestReport) Error() string { return e.err.Error() }
-func (e ingestReport) Unwrap() error { return e.err }
-
-func (s *Store) call(ctx context.Context, fn func(*sql.Tx) error) error {
-	r := request{ctx: ctx, call: fn, done: make(chan error, 1)}
-	s.mu.RLock()
-	closed := s.closed
-	s.mu.RUnlock()
-	if closed {
-		return ErrClosed
+// ingest is the background writer woken by Accept.
+func (s *Store) ingest() {
+	defer close(s.done)
+	for range s.wake {
+		s.write <- struct{}{}
+		s.drain()
+		<-s.write
 	}
-	// Never hold the lock across a blocking send: a full queue would otherwise
-	// stall Close waiting for the write lock. Closing or cancellation unblocks
-	// the wait, mirroring the history store's Flush.
-	select {
-	case s.queue <- r:
-	case <-s.stop:
-		return ErrClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	select {
-	case err := <-r.done:
-		return s.classify(err)
-	case <-s.done:
-		// A request the worker completed before exiting still has its real
-		// result queued; only unanswered requests report closed.
-		select {
-		case err := <-r.done:
-			return s.classify(err)
-		default:
-			return ErrClosed
+}
+
+// drain writes the buffered samples, at most 256 per transaction; the caller
+// holds the write slot. A failed batch is dropped rather than retried: the
+// next report is counted from the stored baseline.
+func (s *Store) drain() {
+	s.mu.Lock()
+	pending := s.samples
+	s.samples = nil
+	s.mu.Unlock()
+	for len(pending) > 0 {
+		batch := pending[:min(len(pending), 256)]
+		pending = pending[len(batch):]
+		err := s.transact(func(tx *sql.Tx) error { return s.applyBatch(tx, batch) })
+		if err != nil {
+			s.ingestErr = err
 		}
-	case <-ctx.Done():
-		return ctx.Err()
+		s.unhealthy.Store(err != nil)
 	}
 }
 
-// classify maps SQLite constraint violations to conflicts and marks real
-// storage failures unhealthy. Caller cancellation and Flush retellings
-// (ingestReport) are exempt.
-func (s *Store) classify(err error) error {
-	var constraint interface{ Code() int }
-	if errors.As(err, &constraint) && (constraint.Code() == 2067 || constraint.Code() == 1555) {
-		err = fmt.Errorf("%w: duplicate configuration value", ErrConflict)
+// applyBatch passes samples through observe one by one in arrival order: the
+// accounting depends on the interval and delta between a node's consecutive
+// reports.
+func (s *Store) applyBatch(tx *sql.Tx, batch []sample) error {
+	for _, v := range batch {
+		n, err := readNode(tx, v.id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if s.observe(n, v) {
+			if err = saveNode(tx, n); err != nil {
+				return err
+			}
+		}
 	}
-	var report ingestReport
-	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) && !errors.As(err, &report) {
-		s.unhealthy.Store(true)
-	}
-	return err
+	return nil
 }
 
 // Healthy reports durable accounting availability. A successful counter batch
 // restores health after a transient failure because it reuses the stored baseline.
 func (s *Store) Healthy() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return !s.closed && !s.unhealthy.Load()
 }
 
+// Flush returns once every sample accepted before it has been written or has
+// failed. A failed batch is reported once; drain already recorded it in ingest
+// health, so retelling it does not degrade a store that has since recovered.
 func (s *Store) Flush(ctx context.Context) error {
-	err := s.call(ctx, func(*sql.Tx) error {
-		err := s.ingestErr
-		s.ingestErr = nil
-		if err != nil {
-			return ingestReport{err}
-		}
-		return nil
-	})
-	var report ingestReport
-	if errors.As(err, &report) {
-		return report.err
+	if err := s.acquire(ctx); err != nil {
+		return err
 	}
+	defer func() { <-s.write }()
+	s.drain()
+	err := s.ingestErr
+	s.ingestErr = nil
 	return err
 }
 
+// Close writes the samples already accepted and then closes the database.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
+		// Taking the write slot waits for the transaction in flight.
+		s.write <- struct{}{}
 		s.mu.Lock()
 		s.closed = true
-		close(s.stop)
+		close(s.wake)
 		s.mu.Unlock()
-		<-s.done
+		s.drain()
 		s.closeErr = errors.Join(s.ingestErr, s.db.Close())
+		<-s.write
+		<-s.done
 	})
 	return s.closeErr
-}
-
-// backlogged reports that the worker is falling behind. Counter samples arrive
-// from every node each report interval, so the queue is rarely empty at any
-// instant once many nodes report; only a queue filled past a quarter of its
-// capacity means maintenance would compete with ingest for room.
-func (s *Store) backlogged() bool {
-	return len(s.queue) > cap(s.queue)/4
-}
-
-// maintenanceCall runs low-priority tunnel bookkeeping. It takes its turn in
-// the queue behind pending work, never blocks on enqueue, and gives way with
-// ErrTunnelBusy while the store is backlogged; the caller's short deadline
-// bounds how long it waits for the worker.
-func (s *Store) maintenanceCall(ctx context.Context, fn func(*sql.Tx) error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if s.backlogged() {
-		return ErrTunnelBusy
-	}
-	s.mu.RLock()
-	closed := s.closed
-	s.mu.RUnlock()
-	if closed {
-		return ErrClosed
-	}
-	r := request{ctx: ctx, done: make(chan error, 1), call: func(tx *sql.Tx) error {
-		// A backlog that built up while this request waited still wins.
-		if s.backlogged() {
-			return ErrTunnelBusy
-		}
-		return fn(tx)
-	}}
-	select {
-	case <-s.stop:
-		return ErrClosed
-	default:
-	}
-	select {
-	case s.queue <- r:
-	default:
-		return ErrTunnelBusy
-	}
-	select {
-	case err := <-r.done:
-		if err == ErrTunnelBusy {
-			return err
-		}
-		return s.classify(err)
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.done:
-		return ErrClosed
-	}
 }

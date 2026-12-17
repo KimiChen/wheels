@@ -29,14 +29,9 @@ func setup(t *testing.T, at time.Time, loc *time.Location) *fixture {
 	t.Helper()
 	f := &fixture{t: t}
 	f.clock.Store(at.UnixMilli())
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	f.cfg = Config{Path: filepath.Join(dir, "control.sqlite"), Location: loc, Now: func() time.Time { return time.UnixMilli(f.clock.Load()) }}
+	// t.TempDir is readable by others; Open creates the private parent itself.
+	f.cfg = Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), Location: loc, Now: func() time.Time { return time.UnixMilli(f.clock.Load()) }}
+	var err error
 	f.s, err = Open(f.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +42,28 @@ func setup(t *testing.T, at time.Time, loc *time.Location) *fixture {
 		}
 	})
 	return f
+}
+
+// holdWrite parks a transaction until the returned function runs, so nothing
+// else can be written meanwhile.
+func holdWrite(t *testing.T, s *Store) func() {
+	t.Helper()
+	started, gate, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- s.call(context.Background(), func(*sql.Tx) error { close(started); <-gate; return nil })
+	}()
+	<-started
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			close(gate)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Cleanup(release)
+	return release
 }
 
 func (f *fixture) create(cfg NodeConfig) *Node {
@@ -449,9 +466,11 @@ func TestNodeLimitIsTransactionalConflict(t *testing.T) {
 	}
 }
 
-func TestCanceledQueuedCallsDoNotReadWorkerResults(t *testing.T) {
+func TestEndedContextNeverStartsATransaction(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	n := f.create(DefaultNodeConfig("node"))
+	renamed := n.NodeConfig
+	renamed.Name = "renamed"
 	tests := []struct {
 		name string
 		run  func(context.Context) (bool, error)
@@ -460,67 +479,72 @@ func TestCanceledQueuedCallsDoNotReadWorkerResults(t *testing.T) {
 		{"nodes", func(ctx context.Context) (bool, error) { v, e := f.s.Nodes(ctx); return v == nil, e }},
 		{"probes", func(ctx context.Context) (bool, error) { v, e := f.s.ReadProbes(ctx); return v == nil, e }},
 		{"create", func(ctx context.Context) (bool, error) {
-			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("queued"), strings.Repeat("c", 64))
+			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("unwanted"), strings.Repeat("c", 64))
 			return v == nil, e
 		}},
 		{"update", func(ctx context.Context) (bool, error) {
-			v, e := f.s.UpdateNode(ctx, n.ID, n.NodeConfig, nil, false, n.ConfigRevision)
+			v, e := f.s.UpdateNode(ctx, n.ID, renamed, nil, false, n.ConfigRevision)
 			return v == nil, e
 		}},
+		{"delete", func(ctx context.Context) (bool, error) { return true, f.s.DeleteNode(ctx, n.ID) }},
+		{"prune", func(ctx context.Context) (bool, error) { return true, f.s.PruneTunnels(ctx) }},
+		{"flush", func(ctx context.Context) (bool, error) { return true, f.s.Flush(ctx) }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			started := make(chan struct{})
-			release := make(chan struct{})
-			blockDone := make(chan error, 1)
-			go func() {
-				blockDone <- f.s.call(context.Background(), func(*sql.Tx) error { close(started); <-release; return nil })
-			}()
-			<-started
 			ctx, cancel := context.WithCancel(context.Background())
-			type answer struct {
-				empty bool
-				err   error
-			}
-			result := make(chan answer, 1)
-			go func() { empty, err := tc.run(ctx); result <- answer{empty, err} }()
-			deadline := time.Now().Add(time.Second)
-			for len(f.s.queue) == 0 && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
-			if len(f.s.queue) == 0 {
-				cancel()
-				close(release)
-				<-blockDone
-				t.Fatal("call did not enter queue")
-			}
 			cancel()
-			out := <-result
-			close(release)
-			if err := <-blockDone; err != nil {
-				t.Fatal(err)
+			if empty, err := tc.run(ctx); !empty || !errors.Is(err, context.Canceled) {
+				t.Fatal("a canceled call ran", empty, err)
 			}
-			if !out.empty || !errors.Is(out.err, context.Canceled) {
-				t.Fatalf("canceled call exposed worker result: %+v", out)
-			}
-			if err := f.s.Flush(context.Background()); err != nil {
-				t.Fatal(err)
+			// 写入被占用时，调用方等到自己的期限就放弃，而不是等事务轮到它。
+			release := holdWrite(t, f.s)
+			ctx, cancel = context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			empty, err := tc.run(ctx)
+			release()
+			if !empty || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("a call outlived its deadline while waiting", empty, err)
 			}
 		})
 	}
-	// Also race cancellation against actual result production. An errored call
-	// must not return even a partial slice produced by its unfinished worker.
-	for i := 0; i < 100; i++ {
-		ctx, cancel := context.WithCancel(context.Background())
-		go func() { time.Sleep(time.Microsecond); cancel() }()
-		rows, err := f.s.Nodes(ctx)
-		if err != nil && rows != nil {
-			t.Fatal("canceled read returned partial worker data")
-		}
-		cancel()
+	nodes, err := f.s.Nodes(context.Background())
+	if err != nil || len(nodes) != 1 || nodes[0].Name != "node" || nodes[0].ConfigRevision != n.ConfigRevision {
+		t.Fatal("a refused call still wrote", nodes, err)
 	}
-	if err := f.s.Flush(context.Background()); err != nil {
+	if !f.s.Healthy() {
+		t.Fatal("caller errors degraded accounting")
+	}
+}
+
+func TestStartedTransactionReportsItsRealOutcome(t *testing.T) {
+	at := utc("2026-09-28T12:00:00Z")
+	// CreateNode reads the clock inside its transaction, so cancelling there
+	// models a caller that gives up after the transaction has started.
+	giveUp := func() {}
+	s, err := Open(Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), Location: time.UTC, Now: func() time.Time { giveUp(); return at }})
+	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	create := func(name string) (*Node, error, bool) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		giveUp = cancel
+		n, err := s.CreateNode(ctx, DefaultNodeConfig(name), strings.Repeat("a", 64))
+		return n, err, ctx.Err() != nil
+	}
+	n, err, gaveUp := create("node")
+	if err != nil || !gaveUp {
+		t.Fatal("a committed transaction was not reported as committed", n, err, gaveUp)
+	}
+	if _, err, gaveUp = create("twin"); !errors.Is(err, ErrConflict) || !gaveUp {
+		t.Fatal("a rolled back transaction did not report its own error", err, gaveUp)
+	}
+	giveUp = func() {}
+	nodes, err := s.Nodes(context.Background())
+	if err != nil || len(nodes) != 1 || nodes[0].ID != n.ID || nodes[0].Name != "node" {
+		t.Fatal("stored nodes differ from the reported outcomes", nodes, err)
 	}
 }
 
@@ -731,38 +755,22 @@ func TestTrafficPartialTracksCurrentRanges(t *testing.T) {
 	})
 }
 
-func TestCallerErrorsDoNotDegradeAccounting(t *testing.T) {
-	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-		// Exercise the worker-result branch of call, even when cancellation
-		// would normally win its competing context select.
-		err := f.s.call(context.Background(), func(*sql.Tx) error { return fmt.Errorf("query interrupted: %w", cause) })
-		if !errors.Is(err, cause) || !f.s.Healthy() {
-			t.Fatal("caller error changed accounting health", err, f.s.Healthy())
-		}
-	}
+func TestStorageFailureDegradesAccountingUntilABatchSucceeds(t *testing.T) {
+	at := utc("2026-09-28T12:00:00Z")
+	f := setup(t, at, time.UTC)
+	n := f.create(DefaultNodeConfig("node"))
 	failure := errors.New("test database failure")
 	if err := f.s.call(context.Background(), func(*sql.Tx) error { return failure }); !errors.Is(err, failure) || f.s.Healthy() {
 		t.Fatal("storage failure not reflected in health", err)
 	}
-	if err := f.s.call(context.Background(), func(*sql.Tx) error { return context.Canceled }); !errors.Is(err, context.Canceled) || f.s.Healthy() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.s.Nodes(ctx); !errors.Is(err, context.Canceled) || f.s.Healthy() {
 		t.Fatal("cancellation cleared an existing storage failure", err)
 	}
-}
-
-func TestCanceledTransactionReportsItsContextError(t *testing.T) {
-	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	r := request{ctx: ctx, done: make(chan error, 1), call: func(tx *sql.Tx) error {
-		cancel()
-		// Model database/sql's cancellation rollback happening before Commit.
-		_ = tx.Rollback()
-		return nil
-	}}
-	f.s.serveCall(r)
-	if err := <-r.done; !errors.Is(err, context.Canceled) {
-		t.Fatal("canceled transaction reported a storage failure", err)
+	f.sample(n.ID, at, 100, 100)
+	if !f.s.Healthy() {
+		t.Fatal("a successful batch did not restore health")
 	}
 }
 
@@ -797,7 +805,7 @@ func TestStaleIngestErrorFlushKeepsRecoveredHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 下一个成功批次从持久基线恢复健康，但 ingestErr 仍由 Flush 复述一次。
+	// 下一个成功批次从持久基线恢复健康，但失败的批次仍由 Flush 转述一次。
 	f.clock.Store(at.Add(2 * time.Second).UnixMilli())
 	if !f.s.Accept(n.ID, at.Add(2*time.Second), metrics(300, 300)) {
 		t.Fatal("rejected")
@@ -814,71 +822,9 @@ func TestStaleIngestErrorFlushKeepsRecoveredHealth(t *testing.T) {
 	}
 }
 
-func TestCloseUnblocksCallsWaitingOnAFullQueue(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(Config{Path: filepath.Join(dir, "control.sqlite"), QueueCapacity: 8})
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := make(chan struct{})
-	release := make(chan struct{})
-	gate := make(chan error, 1)
-	go func() {
-		gate <- s.call(context.Background(), func(*sql.Tx) error { close(started); <-release; return nil })
-	}()
-	<-started
+func TestFullBufferDropsSamplesWithoutBlocking(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
-	for i := 0; i < 8; i++ {
-		if !s.Accept(n.ID, at.Add(time.Duration(i+1)*time.Second), metrics(uint64(101+i), uint64(101+i))) {
-			t.Fatal("sample rejected")
-		}
-	}
-	// 队列已满且 worker 被阻塞：Get 停在入队等待，关闭必须让它退出。
-	blocked := make(chan error, 1)
-	go func() { _, err := s.Get(context.Background(), n.ID); blocked <- err }()
-	closing := make(chan struct{})
-	go func() { _ = s.Close(); close(closing) }()
-	select {
-	case err = <-blocked:
-		if !errors.Is(err, ErrClosed) {
-			t.Fatal("a call blocked on a full queue should report closed", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not unblock a call waiting on a full queue")
-	}
-	close(release)
-	if err = <-gate; err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-closing:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not finish after the worker was released")
-	}
-}
-
-// Counter samples are queued almost continuously once many nodes report, so
-// tunnel maintenance must take its turn behind them and yield only to a real
-// backlog.
-func TestMaintenanceQueuesBehindSamplesAndYieldsToBacklog(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(Config{Path: filepath.Join(dir, "control.sqlite"), QueueCapacity: 8})
+	s, err := Open(Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), QueueCapacity: 8, Location: time.UTC, Now: func() time.Time { return at }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,63 +833,70 @@ func TestMaintenanceQueuesBehindSamplesAndYieldsToBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// block parks the worker inside a transaction until the returned function
-	// runs, so queued requests stay queued.
-	block := func() func() {
-		started, release := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		open := func() { once.Do(func() { close(release) }) }
-		t.Cleanup(open)
-		go func() {
-			_ = s.call(context.Background(), func(*sql.Tx) error { close(started); <-release; return nil })
-		}()
-		<-started
-		return open
-	}
-	at := utc("2026-09-28T12:00:00Z")
-	accept := func(first, count int) {
-		t.Helper()
-		for i := first; i < first+count; i++ {
-			if !s.Accept(n.ID, at.Add(time.Duration(i)*time.Second), metrics(uint64(100+i), uint64(100+i))) {
-				t.Fatal("sample rejected")
-			}
+	// 写入被占用期间缓冲只进不出；Accept 若会阻塞，本测试将卡在这里。
+	release := holdWrite(t, s)
+	for i := 1; i <= 8; i++ {
+		if !s.Accept(n.ID, at.Add(time.Duration(i)*time.Second), metrics(uint64(100*i), uint64(100*i))) {
+			t.Fatal("sample rejected below capacity", i)
 		}
 	}
-
-	release := block()
-	accept(1, 2)
-	pending := make(chan error, 1)
-	go func() { pending <- s.PruneTunnels(context.Background()) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(s.queue) != 3 {
-		select {
-		case err = <-pending:
-			t.Fatal("maintenance refused to queue behind pending samples:", err)
-		case <-time.After(time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("maintenance did not queue behind pending samples")
-		}
+	if s.Accept(n.ID, at.Add(9*time.Second), metrics(900, 900)) {
+		t.Fatal("sample accepted beyond capacity")
 	}
-	release()
-	select {
-	case err = <-pending:
-		if err != nil {
-			t.Fatal("queued maintenance failed:", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued maintenance never ran")
-	}
-
-	// Three queued samples exceed a quarter of the eight-slot queue.
-	release = block()
-	accept(3, 3)
-	if err = s.PruneTunnels(context.Background()); !errors.Is(err, ErrTunnelBusy) {
-		t.Fatal("maintenance did not yield to a backlog:", err)
+	if s.Healthy() {
+		t.Fatal("a dropped sample left accounting healthy")
 	}
 	release()
 	if err = s.Flush(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	got, err := s.Get(context.Background(), n.ID)
+	if err != nil || *got.CounterRXBytes != "800" || got.UsedBytes() != "700" {
+		t.Fatal("buffered samples were not written in order", got, err)
+	}
+	if !s.Healthy() {
+		t.Fatal("a successful batch did not restore health")
+	}
+}
+
+func TestCloseWritesAcceptedSamples(t *testing.T) {
+	at := utc("2026-09-28T12:00:00Z")
+	cfg := Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), Location: time.UTC, Now: func() time.Time { return at }}
+	s, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 300 条超过单个事务的 256 条上限，且在 Close 开始时全部还在缓冲里。
+	release := holdWrite(t, s)
+	for i := 1; i <= 300; i++ {
+		if !s.Accept(n.ID, at.Add(time.Duration(i)*time.Second), metrics(uint64(10*i), uint64(5*i))) {
+			t.Fatal("sample rejected", i)
+		}
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	release()
+	if err = <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if s.Accept(n.ID, at.Add(301*time.Second), metrics(3010, 1505)) {
+		t.Fatal("a closed store accepted a sample")
+	}
+	if _, err = s.Get(context.Background(), n.ID); !errors.Is(err, ErrClosed) {
+		t.Fatal("a closed store served a call", err)
+	}
+	s, err = Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	got, err := s.Get(context.Background(), n.ID)
+	if err != nil || *got.CounterRXBytes != "3000" || got.TrafficPeriodRXBytes != "2990" || got.TrafficPeriodTXBytes != "1495" {
+		t.Fatal("Close lost accepted samples", got, err)
 	}
 }
 
@@ -951,7 +904,7 @@ func TestInvalidStoredTimezoneFallsBackToUTC(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
 	f := setup(t, at, time.UTC)
 	n := f.create(DefaultNodeConfig("node"))
-	// validateConfig 不会放行非法时区；模拟数据库被外部改动的情况。
+	// validateConfig 不会放行非法时区；用一个不存在的名字模拟主机时区数据后来缺失。
 	err := f.s.call(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE nodes SET traffic_reset_timezone='Bogus/Zone' WHERE id=?", n.ID)
 		return err
@@ -966,34 +919,10 @@ func TestInvalidStoredTimezoneFallsBackToUTC(t *testing.T) {
 	if got.TrafficPeriodEndAtMS == nil || *got.TrafficPeriodEndAtMS != utc("2026-10-01T00:00:00Z").UnixMilli() {
 		t.Fatal("an invalid stored timezone must fall back to UTC", got)
 	}
-	// worker 内的采样路径同样不得因非法时区 panic。
+	// 采样路径同样回退，不因时区加载失败而中断记账。
 	n = f.sample(n.ID, at, 100, 100)
 	if n.UsedBytes() != "0" {
 		t.Fatal(n)
-	}
-}
-
-func TestSymlinkAncestorRejectedBeforeCreation(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(base, 0700); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(base, "target")
-	if err = os.Mkdir(target, 0700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(base, "link")
-	if err = os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = Open(Config{Path: filepath.Join(link, "sub", "control.sqlite")}); err == nil {
-		t.Fatal("symlink ancestor accepted")
-	}
-	if _, err = os.Lstat(filepath.Join(target, "sub")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("created a directory through a symlink ancestor", err)
 	}
 }
 

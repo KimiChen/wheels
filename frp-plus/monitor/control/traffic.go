@@ -60,9 +60,9 @@ func periodBounds(at time.Time, day int, loc *time.Location) (time.Time, time.Ti
 	return start, resetInMonth(next.Year(), next.Month(), day, loc)
 }
 
-// loadResetLocation resolves the plan timezone. Configurations are validated
-// before being stored, so a failure here means the row was modified outside
-// the API; fall back to UTC instead of panicking inside the worker goroutine.
+// loadResetLocation resolves the plan timezone. The name was valid when the
+// configuration was stored, but the host's timezone data can change or go
+// missing afterwards; fall back to UTC instead of failing the accounting.
 func loadResetLocation(name string) *time.Location {
 	loc, err := time.LoadLocation(name)
 	if err != nil {
