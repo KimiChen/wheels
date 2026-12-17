@@ -716,7 +716,10 @@ func TestFrozenSourceDoesNotRenewFreshnessOrRepublishAnOlderNode(t *testing.T) {
 		row := merged(t, s).node("1000000007")
 		return row != nil && row.Name == "frozen"
 	})
-	waitFor(t, "repeated frame is stale", func() bool { return regionStates(t, s)[1].State == stateStale })
+	waitFor(t, "repeated snapshot is stale", func() bool {
+		state := regionStates(t, s)[1]
+		return state.State == stateStale && state.Error != nil && *state.Error == failTimeout
+	})
 	status := regionStates(t, s)[1]
 	if status.SourceGeneratedAt == nil || !status.SourceGeneratedAt.Equal(generated) || status.LastSnapshotAt == nil {
 		t.Fatalf("regional clocks: %+v", status)

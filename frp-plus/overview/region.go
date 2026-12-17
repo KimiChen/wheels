@@ -151,6 +151,13 @@ func (r *region) poll(parent context.Context, timeout time.Duration) string {
 	defer r.mu.Unlock()
 	if !r.valid || snapshot.generated.After(r.snapshot.generated) {
 		r.snapshot, r.received, r.valid = snapshot, now, true
+		return ""
+	}
+	// Seeing the same snapshot again is normal within one publishing period.
+	// A monitor that still has nothing newer after timeout is reported like
+	// one that stopped answering, so a stale region always names a cause.
+	if time.Since(r.received) > timeout {
+		return failTimeout
 	}
 	return ""
 }
