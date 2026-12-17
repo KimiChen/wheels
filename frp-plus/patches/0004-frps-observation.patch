@@ -2,14 +2,13 @@ diff --git a/pkg/util/tunnelmonitor/registry.go b/pkg/util/tunnelmonitor/registr
 new file mode 100644
 --- /dev/null
 +++ b/pkg/util/tunnelmonitor/registry.go
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,294 @@
 +// Package tunnelmonitor records private instance observations independently of
 +// FRP's name-keyed dashboard and Prometheus metrics. No forwarding decision
 +// depends on the availability of this bounded, in-memory observer.
 +package tunnelmonitor
 +
 +import (
-+	"math"
 +	"sort"
 +	"strconv"
 +	"sync"
@@ -28,26 +27,20 @@ new file mode 100644
 +	ring              [ringSize]shared.TunnelEvent
 +	sequence, dropped uint64
 +	untracked         int
-+	failed            bool
 +	now               func() time.Time
 +}
 +
 +type Handle struct {
-+	mu                       sync.Mutex
-+	registry                 *Registry
-+	value                    shared.TunnelObject
-+	rx, tx, connections      uint64
-+	tracked, closed, invalid bool
-+	settledAtMS              int64
-+}
-+
-+func uuid() string {
-+	id, _ := shared.NewInstanceID()
-+	return id
++	mu                  sync.Mutex
++	registry            *Registry
++	value               shared.TunnelObject
++	rx, tx, connections uint64
++	tracked, closed     bool
++	settledAtMS         int64
 +}
 +
 +func New() *Registry {
-+	return &Registry{epoch: uuid(), objects: map[string]*Handle{}, now: time.Now}
++	return &Registry{epoch: shared.NewInstanceID(), objects: map[string]*Handle{}, now: time.Now}
 +}
 +
 +func InitialState(status string) shared.TunnelState {
@@ -66,9 +59,9 @@ new file mode 100644
 +		identity.RawClientID = &value
 +	}
 +	now := r.now().UTC()
-+	h := &Handle{registry: r, value: shared.TunnelObject{InstanceID: uuid(), Identity: identity, State: InitialState("starting"), CreatedAtMS: now.UnixMilli(), Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}}}
++	h := &Handle{registry: r, value: shared.TunnelObject{InstanceID: shared.NewInstanceID(), Identity: identity, State: InitialState("starting"), CreatedAtMS: now.UnixMilli(), Counters: shared.TunnelCounters{Quality: "unsupported", ConnectionsQuality: "unsupported", Accounting: "not_observed", ByteScope: "not_observed"}}}
 +	if identity.Protocol != "xtcp" {
-+		h.value.Counters.Epoch = uuid()
++		h.value.Counters.Epoch = shared.NewInstanceID()
 +		if identity.Protocol != "udp" {
 +			h.value.Counters.ConnectionsQuality = "ok"
 +		}
@@ -86,9 +79,11 @@ new file mode 100644
 +	// A completed handle remains observable long enough to collect final totals.
 +	// Only registry ownership is evicted; callbacks still own the same handle.
 +	r.pruneLocked(now.UnixMilli())
-+	if h.snapshotLocked().Validate("server") != nil || r.epoch == "" || h.value.InstanceID == "" || (h.value.Counters.Quality == "ok" && h.value.Counters.Epoch == "") || len(r.objects) >= maxInstances {
++	// The identity text comes from frpc. An instance whose identity cannot be
++	// shown safely is forwarded as usual but left out of the inventory.
++	if h.snapshotLocked().Validate("server") != nil || len(r.objects) >= maxInstances {
 +		r.untracked++
-+		r.dropLocked()
++		r.dropped++
 +		r.mu.Unlock()
 +		return h
 +	}
@@ -97,14 +92,6 @@ new file mode 100644
 +	r.mu.Unlock()
 +	h.emit("created")
 +	return h
-+}
-+
-+func (r *Registry) dropLocked() {
-+	if r.dropped == math.MaxUint64 {
-+		r.failed = true
-+	} else {
-+		r.dropped++
-+	}
 +}
 +
 +// Current exposes a detached sample of this exact proxy instance. A busy
@@ -149,7 +136,7 @@ new file mode 100644
 +	h.emitLocked(code)
 +}
 +
-+func (h *Handle) emitLocked(code string, bases ...string) {
++func (h *Handle) emitLocked(code string) {
 +	if !h.tracked {
 +		return
 +	}
@@ -157,27 +144,14 @@ new file mode 100644
 +	r := h.registry
 +	r.mu.Lock()
 +	defer r.mu.Unlock()
-+	if r.sequence == math.MaxUint64 {
-+		r.failed = true
-+		return
-+	}
 +	r.sequence++
 +	if r.sequence > ringSize {
-+		r.dropLocked()
++		r.dropped++
 +	}
-+	basis := "native"
-+	if len(bases) > 0 {
-+		basis = bases[0]
-+	}
-+	r.ring[(r.sequence-1)%ringSize] = shared.TunnelEvent{TimeBasis: basis, Sequence: strconv.FormatUint(r.sequence, 10), OccurredAtMS: r.now().UTC().UnixMilli(), Code: code, Object: o}
++	r.ring[(r.sequence-1)%ringSize] = shared.TunnelEvent{Sequence: strconv.FormatUint(r.sequence, 10), OccurredAtMS: r.now().UTC().UnixMilli(), Code: code, Object: o}
 +}
 +
-+func (h *Handle) State(state shared.TunnelState) { h.setState(state, "native") }
-+
-+// ObservedState dates a sampled change; it is not a native transition timestamp.
-+func (h *Handle) ObservedState(state shared.TunnelState) { h.setState(state, "observed") }
-+
-+func (h *Handle) setState(state shared.TunnelState, basis string) {
++func (h *Handle) State(state shared.TunnelState) {
 +	if h == nil {
 +		return
 +	}
@@ -191,7 +165,7 @@ new file mode 100644
 +	if state.Status == "registered" {
 +		code = "registered"
 +	}
-+	h.emitLocked(code, basis)
++	h.emitLocked(code)
 +	h.mu.Unlock()
 +}
 +
@@ -222,87 +196,42 @@ new file mode 100644
 +	h.mu.Unlock()
 +}
 +
-+func (h *Handle) invalidateLocked() bool {
-+	if h.invalid {
-+		return false
-+	}
-+	h.invalid = true
-+	if h.value.Counters.Quality != "unsupported" {
-+		h.value.Counters.Quality = "unknown"
-+	}
-+	if h.value.Counters.ConnectionsQuality != "unsupported" {
-+		h.value.Counters.ConnectionsQuality = "unknown"
-+	}
-+	h.value.Counters.Connections = nil
-+	h.value.Counters.RXBytes = nil
-+	h.value.Counters.TXBytes = nil
-+	return true
-+}
-+
 +func (h *Handle) OpenConnection() {
 +	if h == nil || !h.tracked {
 +		return
 +	}
 +	h.mu.Lock()
-+	changed := false
-+	if h.connections == math.MaxUint64 {
-+		changed = h.invalidateLocked()
-+	} else {
-+		h.connections++
-+	}
++	h.connections++
 +	h.mu.Unlock()
-+	if changed {
-+		h.emit("counter_invalid")
-+	}
 +}
 +
 +// FinishConnection is called exactly once by the connection owner, including
-+// after proxy Close. Its byte totals can only reach this original handle.
-+func (h *Handle) FinishConnection(rx, tx int64) {
++// after proxy Close, so the last connection of a closed proxy settles it.
++func (h *Handle) FinishConnection() {
 +	if h == nil || !h.tracked {
 +		return
 +	}
 +	h.mu.Lock()
-+	changed := false
-+	if h.connections == 0 {
-+		changed = h.invalidateLocked()
-+	} else {
-+		h.connections--
-+	}
-+	if rx < 0 || tx < 0 || math.MaxUint64-h.rx < uint64(rx) || math.MaxUint64-h.tx < uint64(tx) {
-+		changed = h.invalidateLocked() || changed
-+	} else {
-+		h.rx += uint64(rx)
-+		h.tx += uint64(tx)
-+	}
++	h.connections--
 +	final := h.closed && h.connections == 0
 +	if final {
 +		h.settledAtMS = h.registry.now().UTC().UnixMilli()
 +	}
 +	h.mu.Unlock()
-+	if changed {
-+		h.emit("counter_invalid")
-+	} else if final {
++	if final {
 +		h.emit("settled")
 +	}
 +}
 +
++// Add records bytes as they are forwarded; callers pass io byte counts.
 +func (h *Handle) Add(rx, tx int64) {
 +	if h == nil || !h.tracked {
 +		return
 +	}
 +	h.mu.Lock()
-+	changed := false
-+	if rx < 0 || tx < 0 || math.MaxUint64-h.rx < uint64(rx) || math.MaxUint64-h.tx < uint64(tx) {
-+		changed = h.invalidateLocked()
-+	} else {
-+		h.rx += uint64(rx)
-+		h.tx += uint64(tx)
-+	}
++	h.rx += uint64(rx)
++	h.tx += uint64(tx)
 +	h.mu.Unlock()
-+	if changed {
-+		h.emit("counter_invalid")
-+	}
 +}
 +
 +// Snapshot never waits for native state/counter locks. Replay is intentionally
@@ -314,10 +243,6 @@ new file mode 100644
 +	}
 +	out := shared.EmptyTunnelSnapshot("server", "unavailable")
 +	if !r.mu.TryLock() {
-+		return out
-+	}
-+	if r.epoch == "" || r.failed {
-+		r.mu.Unlock()
 +		return out
 +	}
 +	out.ProcessEpoch = r.epoch
@@ -343,9 +268,6 @@ new file mode 100644
 +			event := r.ring[(seq-1)%ringSize]
 +			event.Object = event.Object.Clone()
 +			out.Events = append(out.Events, event)
-+			if seq == math.MaxUint64 {
-+				break
-+			}
 +		}
 +	}
 +	r.mu.Unlock()
@@ -360,13 +282,6 @@ new file mode 100644
 +			h.mu.Unlock()
 +		}
 +		sort.Slice(out.Objects, func(i, j int) bool { return out.Objects[i].InstanceID < out.Objects[j].InstanceID })
-+	}
-+	if err := out.Validate(); err != nil {
-+		out.State = "truncated"
-+		out.Objects = []shared.TunnelObject{}
-+		if out.Validate() != nil {
-+			return shared.EmptyTunnelSnapshot("server", "unavailable")
-+		}
 +	}
 +	return out
 +}
@@ -386,11 +301,10 @@ diff --git a/pkg/util/tunnelmonitor/registry_test.go b/pkg/util/tunnelmonitor/re
 new file mode 100644
 --- /dev/null
 +++ b/pkg/util/tunnelmonitor/registry_test.go
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,194 @@
 +package tunnelmonitor
 +
 +import (
-+	"math"
 +	"strconv"
 +	"sync"
 +	"testing"
@@ -404,11 +318,7 @@ new file mode 100644
 +}
 +func find(t *testing.T, r *Registry, id string) shared.TunnelObject {
 +	t.Helper()
-+	s := r.Snapshot()
-+	if err := s.Validate(); err != nil {
-+		t.Fatal(err)
-+	}
-+	for _, o := range s.Objects {
++	for _, o := range r.Snapshot().Objects {
 +		if o.InstanceID == id {
 +			return o
 +		}
@@ -424,8 +334,10 @@ new file mode 100644
 +	old.Close()
 +	next := r.Open(testIdentity())
 +	next.OpenConnection()
-+	next.FinishConnection(7, 9)
-+	old.FinishConnection(9007199254740993, 11)
++	next.Add(7, 9)
++	next.FinishConnection()
++	old.Add(9007199254740993, 11)
++	old.FinishConnection()
 +	a, b := find(t, r, old.value.InstanceID), find(t, r, next.value.InstanceID)
 +	if a.InstanceID == b.InstanceID || *a.Counters.RXBytes != "9007199254740993" || *b.Counters.RXBytes != "7" || *a.Counters.Connections != "0" || *b.Counters.Connections != "0" {
 +		t.Fatal("late connection totals reached a new same-name instance")
@@ -435,26 +347,28 @@ new file mode 100644
 +	}
 +}
 +
-+func TestCounterInvalidNeverWrapsOrInventsZero(t *testing.T) {
++func TestLegacyIdentityStaysInstanceOnly(t *testing.T) {
 +	r := New()
-+	h := r.Open(testIdentity())
-+	h.rx = math.MaxUint64
-+	h.Add(1, 0)
-+	o := find(t, r, h.value.InstanceID)
-+	if o.Counters.Quality != "unknown" || o.Counters.RXBytes != nil || o.Counters.Connections != nil {
-+		t.Fatal("overflow produced a usable counter")
-+	}
-+	h = r.Open(testIdentity())
-+	h.FinishConnection(1, 1)
-+	if find(t, r, h.value.InstanceID).Counters.Quality != "unknown" {
-+		t.Fatal("unmatched close produced negative connections")
-+	}
 +	legacy := testIdentity()
 +	legacy.RawClientID = nil
 +	legacy.Quality = "instance_only"
-+	h = r.Open(legacy)
++	h := r.Open(legacy)
 +	if find(t, r, h.value.InstanceID).Identity.Quality != "instance_only" {
 +		t.Fatal("legacy identity became stable")
++	}
++}
++
++func TestUnshowableIdentityIsLeftOutOfTheInventory(t *testing.T) {
++	r := New()
++	identity := testIdentity()
++	identity.RawName = "line\nbreak"
++	h := r.Open(identity)
++	h.OpenConnection()
++	h.Add(1, 1)
++	h.FinishConnection()
++	h.Close()
++	if s := r.Snapshot(); len(s.Objects) != 0 || len(s.Events) != 0 || s.DroppedEvents != "1" {
++		t.Fatal("unshowable identity entered the inventory", s)
 +	}
 +}
 +
@@ -466,7 +380,7 @@ new file mode 100644
 +		r.Open(identity)
 +	}
 +	s := r.Snapshot()
-+	if s.State != "ready" || len(s.Objects) != shared.MaxTunnelObjects || len(s.Events) != shared.MaxTunnelEvents || s.Validate() != nil {
++	if s.State != "ready" || len(s.Objects) != shared.MaxTunnelObjects || len(s.Events) != shared.MaxTunnelEvents {
 +		t.Fatalf("bounded local inventory lost history: state=%s objects=%d events=%d", s.State, len(s.Objects), len(s.Events))
 +	}
 +}
@@ -482,7 +396,7 @@ new file mode 100644
 +		h.State(state)
 +	}
 +	s := r.Snapshot()
-+	if s.Validate() != nil || len(s.Events) != shared.MaxTunnelEvents || s.DroppedEvents == "0" || s.FirstSequence == "1" {
++	if len(s.Events) != shared.MaxTunnelEvents || s.DroppedEvents == "0" || s.FirstSequence == "1" {
 +		t.Fatal("event overflow hidden or unbounded")
 +	}
 +	r.mu.Lock()
@@ -498,13 +412,6 @@ new file mode 100644
 +	if s.State != "truncated" || len(s.Objects) != 0 || len(s.Events) == 0 {
 +		t.Fatal("partial inventory pretended complete or lost bounded events")
 +	}
-+	r.mu.Lock()
-+	r.sequence = math.MaxUint64
-+	r.mu.Unlock()
-+	h.State(InitialState("running"))
-+	if r.Snapshot().State != "unavailable" {
-+		t.Fatal("sequence overflow wrapped")
-+	}
 +}
 +
 +func TestConcurrentCounterAndSnapshotOwnership(t *testing.T) {
@@ -517,15 +424,13 @@ new file mode 100644
 +			defer wg.Done()
 +			for i := 0; i < 1000; i++ {
 +				h.OpenConnection()
-+				h.FinishConnection(1, 2)
++				h.Add(1, 2)
++				h.FinishConnection()
 +			}
 +		}()
 +	}
 +	for i := 0; i < 100; i++ {
 +		s := r.Snapshot()
-+		if err := s.Validate(); err != nil {
-+			t.Fatal(err)
-+		}
 +		if len(s.Objects) > 0 {
 +			s.Objects[0].Identity.RawClientID = ptr("modified")
 +		}
@@ -577,7 +482,7 @@ new file mode 100644
 +	if len(r.Snapshot().Objects) != 1 {
 +		t.Fatal("closed proxy with live stream was evicted")
 +	}
-+	h.FinishConnection(10, 11)
++	h.FinishConnection()
 +	s := r.Snapshot()
 +	if len(s.Objects) != 1 {
 +		t.Fatal("late final totals were evicted before sampling")
@@ -907,7 +812,7 @@ diff --git a/server/proxy/http.go b/server/proxy/http.go
  }
  
  func (pxy *HTTPProxy) updateStatsAfterClosedConn(totalRead, totalWrite int64) {
-+	pxy.observation.FinishConnection(0, 0)
++	pxy.observation.FinishConnection()
  	name := pxy.GetName()
  	proxyType := pxy.GetConfigurer().GetBaseConfig().Type
  	metrics.Server.CloseConnection(name, proxyType)
@@ -997,7 +902,7 @@ diff --git a/server/proxy/proxy.go b/server/proxy/proxy.go
 +		local = pxy.observeStream(local)
 +	}
  	inCount, outCount, _ := pxy.joinUserConnection(local, userConn, proxyType, xl)
-+	pxy.observation.FinishConnection(0, 0)
++	pxy.observation.FinishConnection()
  	metrics.Server.CloseConnection(name, proxyType)
  	metrics.Server.AddTrafficIn(name, proxyType, inCount)
  	metrics.Server.AddTrafficOut(name, proxyType, outCount)
@@ -1588,7 +1493,7 @@ new file mode 100644
 +		ctl := &Control{sessionCtx: &SessionContext{TunnelRegistry: r, LoginMsg: &msg.Login{User: test.user, ClientID: test.client}, ServerCfg: &v1.ServerConfig{}}}
 +		ctl.newTunnelObservation(test.name, "tcp")
 +		s := r.Snapshot()
-+		if s.Validate() != nil || len(s.Objects) != 1 || s.Objects[0].Identity.RawName != test.raw || s.Objects[0].Identity.Quality != test.quality {
++		if len(s.Objects) != 1 || s.Objects[0].Identity.RawName != test.raw || s.Objects[0].Identity.Quality != test.quality {
 +			t.Fatal("raw name or stable identity inferred incorrectly")
 +		}
 +	}

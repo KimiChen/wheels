@@ -18,10 +18,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Schema is also used by the development initializer to build an empty database.
-//
 //go:embed schema.sql
-var Schema string
+var schema string
 
 // These identify a database written by this release. They equal the two
 // PRAGMA lines that end schema.sql.
@@ -116,7 +114,7 @@ func Open(cfg Config) (*Store, error) {
 		if e != nil {
 			return fail(e)
 		}
-		if _, e = tx.ExecContext(ctx, Schema); e != nil {
+		if _, e = tx.ExecContext(ctx, schema); e != nil {
 			tx.Rollback()
 			return fail(e)
 		}
@@ -230,9 +228,6 @@ func (s *Store) classify(err error) error {
 // buffer. A dropped sample is recoverable through the next cumulative counter
 // pair, with a gap marked as partial.
 func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
-	if !validID(id) {
-		return false
-	}
 	v := observation(id, at, m)
 	if v == nil {
 		return false

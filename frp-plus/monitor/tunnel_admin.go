@@ -63,57 +63,46 @@ func tunnelHTTPError(w http.ResponseWriter, err error) {
 	}
 	adminJSON(w, status, map[string]string{"code": code})
 }
-func tunnelQuery(r *http.Request, allowed string) (control.TunnelFilter, string, int, string, error) {
-	f := control.TunnelFilter{}
-	cursor, window := "", "1h"
-	limit := 50
-	if len(r.URL.RawQuery) > 4096 {
-		return f, "", 0, "", control.ErrInvalid
-	}
+
+type tunnelParams struct {
+	clientKey, nativeInstanceID, instanceID, cursor, window string
+	limit                                                   int
+}
+
+// tunnelQuery reads the query of one admin endpoint. Each endpoint names the
+// keys it accepts, and every value is checked here, so the store is handed
+// clean input.
+func tunnelQuery(r *http.Request, allowed ...string) (tunnelParams, error) {
+	p := tunnelParams{window: "1h", limit: 50}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return f, "", 0, "", control.ErrInvalid
+		return p, control.ErrInvalid
 	}
-	allowedKeys := strings.Split(allowed, ",")
 	for key, entries := range q {
-		if len(entries) != 1 || !slices.Contains(allowedKeys, key) {
-			return f, "", 0, "", control.ErrInvalid
+		if len(entries) != 1 || !slices.Contains(allowed, key) {
+			return p, control.ErrInvalid
 		}
-		v := entries[0]
+		v, ok := entries[0], true
 		switch key {
 		case "client_key":
-			f.ClientKey = v
+			p.clientKey, ok = v, shared.ValidClientKey(v)
 		case "native_instance_id":
-			f.NativeInstanceID = v
-		case "kind":
-			f.Kind = v
-		case "source":
-			f.Source = v
+			p.nativeInstanceID, ok = v, shared.ValidInstanceID(v)
 		case "instance_id":
-			f.InstanceID = v
+			p.instanceID, ok = v, validNodeID(v)
 		case "cursor":
-			cursor = v
+			p.cursor, ok = v, validNodeID(v)
 		case "window":
-			window = v
+			p.window = v
 		case "limit":
-			n, e := strconv.Atoi(v)
-			if e != nil || n < 1 || n > 200 || strconv.Itoa(n) != v {
-				return f, "", 0, "", control.ErrInvalid
-			}
-			limit = n
-		case "from_ms", "to_ms":
-			n, e := strconv.ParseInt(v, 10, 64)
-			if e != nil || n < 1 || strconv.FormatInt(n, 10) != v {
-				return f, "", 0, "", control.ErrInvalid
-			}
-			if key == "from_ms" {
-				f.FromMS = n
-			} else {
-				f.ToMS = n
-			}
+			p.limit, err = strconv.Atoi(v)
+			ok = err == nil && p.limit >= 1 && p.limit <= 200
+		}
+		if !ok {
+			return p, control.ErrInvalid
 		}
 	}
-	return f, cursor, limit, window, nil
+	return p, nil
 }
 func frpsWindow(window string) (time.Duration, bool) {
 	duration, ok := map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}[window]
@@ -139,39 +128,39 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 	case s.queries <- struct{}{}:
 		defer func() { <-s.queries }()
 	default:
-		tunnelHTTPError(w, control.ErrTunnelBusy)
+		tunnelHTTPError(w, control.ErrClosed)
 		return true
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	now := time.Now()
 	if path == "frp/history" {
-		f, _, _, window, err := tunnelQuery(r, "client_key,window")
-		duration, ok := frpsWindow(window)
-		if err != nil || !ok || f.ClientKey != "" && !shared.ValidClientKey(f.ClientKey) {
+		q, err := tunnelQuery(r, "client_key", "window")
+		duration, ok := frpsWindow(q.window)
+		if err != nil || !ok {
 			tunnelHTTPError(w, control.ErrInvalid)
 			return true
 		}
 		history := emptyTunnelHistory()
 		if s.store != nil {
-			history, err = s.store.FRPSHistory(ctx, s.cfg.ServerID, f.ClientKey, now.Add(-duration), now)
+			history, err = s.store.FRPSHistory(ctx, s.cfg.ServerID, q.clientKey, now.Add(-duration), now)
 			if err != nil {
 				tunnelHTTPError(w, err)
 				return true
 			}
 		}
 		out := s.tunnelResponse(history)
-		out["client_key"] = f.ClientKey
+		out["client_key"] = q.clientKey
 		adminJSON(w, 200, out)
 		return true
 	}
 	if path == "frp/events" {
-		f, c, limit, _, err := tunnelQuery(r, "client_key,limit,cursor")
+		q, err := tunnelQuery(r, "client_key", "limit", "cursor")
 		if err != nil {
 			tunnelHTTPError(w, err)
 			return true
 		}
-		page, err := s.control.ClientEvents(ctx, s.cfg.ServerID, f.ClientKey, c, limit)
+		page, err := s.control.ClientEvents(ctx, s.cfg.ServerID, q.clientKey, q.cursor, q.limit)
 		if err != nil {
 			tunnelHTTPError(w, err)
 			return true
@@ -184,12 +173,12 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 		return true
 	}
 	if path == "tunnels" {
-		f, c, limit, _, err := tunnelQuery(r, "client_key,native_instance_id,kind,limit,cursor")
+		q, err := tunnelQuery(r, "client_key", "native_instance_id", "limit", "cursor")
 		if err != nil {
 			tunnelHTTPError(w, err)
 			return true
 		}
-		page, err := s.control.ListTunnels(ctx, f, c, limit)
+		page, err := s.control.ListTunnels(ctx, q.clientKey, q.nativeInstanceID, q.cursor, q.limit)
 		if err != nil {
 			tunnelHTTPError(w, err)
 			return true
@@ -210,12 +199,12 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 	id := parts[1]
 	switch parts[2] {
 	case "instances":
-		f, c, limit, _, err := tunnelQuery(r, "source,limit,cursor")
+		q, err := tunnelQuery(r, "limit", "cursor")
 		if err != nil {
 			tunnelHTTPError(w, err)
 			break
 		}
-		page, err := s.control.ListTunnelInstances(ctx, id, f, c, limit)
+		page, err := s.control.ListTunnelInstances(ctx, id, q.cursor, q.limit)
 		if err != nil {
 			tunnelHTTPError(w, err)
 			break
@@ -225,34 +214,25 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 		}
 		adminJSON(w, 200, s.tunnelResponse(page))
 	case "events":
-		f, c, limit, _, err := tunnelQuery(r, "instance_id,from_ms,to_ms,limit,cursor")
+		q, err := tunnelQuery(r, "instance_id", "limit", "cursor")
 		if err != nil {
 			tunnelHTTPError(w, err)
 			break
 		}
-		// Explicit paired bounds make every cursor page use the same range.
-		if (f.FromMS == 0) != (f.ToMS == 0) {
-			tunnelHTTPError(w, control.ErrInvalid)
-			break
-		}
-		page, err := s.control.ListTunnelEvents(ctx, id, f, c, limit)
+		page, err := s.control.ListTunnelEvents(ctx, id, q.instanceID, q.cursor, q.limit)
 		if err != nil {
 			tunnelHTTPError(w, err)
 			break
 		}
 		adminJSON(w, 200, s.tunnelResponse(page))
 	case "history":
-		f, _, _, window, err := tunnelQuery(r, "instance_id,window")
-		if err != nil || !validNodeID(f.InstanceID) {
+		q, err := tunnelQuery(r, "instance_id", "window")
+		duration, ok := frpsWindow(q.window)
+		if err != nil || !ok || q.instanceID == "" {
 			tunnelHTTPError(w, control.ErrInvalid)
 			break
 		}
-		duration, ok := frpsWindow(window)
-		if !ok {
-			tunnelHTTPError(w, control.ErrInvalid)
-			break
-		}
-		instance, err := s.control.GetTunnelInstance(ctx, id, f.InstanceID)
+		instance, err := s.control.GetTunnelInstance(ctx, id, q.instanceID)
 		if err != nil {
 			tunnelHTTPError(w, err)
 			break

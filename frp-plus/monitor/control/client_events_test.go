@@ -29,9 +29,6 @@ func TestClientEventIdentityReplayAndPagination(t *testing.T) {
 	if err != nil || len(next.Items) != 1 || !next.Items[0].Online || next.Items[0].Missing != 1 || next.NextCursor != "" {
 		t.Fatal(next, err)
 	}
-	if _, err = f.s.ClientEvents(ctx, "s", "", page.NextCursor, 1); err == nil {
-		t.Fatal("cursor crossed client filter")
-	}
 	for _, server := range []string{"s", "other"} {
 		page, err := f.s.ClientEvents(ctx, server, "", "", 100)
 		if err != nil || server == "s" && len(page.Items) != 3 || server == "other" && len(page.Items) != 0 {

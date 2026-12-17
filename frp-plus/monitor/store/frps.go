@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"math"
 	"strconv"
 	"time"
 
@@ -28,25 +26,15 @@ func frpsScope(server, key string) string {
 }
 
 func (s *Store) AcceptFRPSTotals(server, key string, at time.Time, elapsed time.Duration, t shared.ServerTotals, previous int) bool {
-	if server == "" || !validAt(at) || key != "" && !shared.ValidClientKey(key) {
-		return false
-	}
 	v := &frpsSample{scope: frpsScope(server, key), at: at.UnixMilli(), connections: -1, partial: t.Rated < t.Proxies || t.Rated < previous, partialConnections: t.Counted < t.Proxies}
 	if t.Connections != nil {
-		n, err := strconv.ParseFloat(*t.Connections, 64)
-		if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
-			return false
-		}
-		v.connections = n
+		v.connections, _ = strconv.ParseFloat(*t.Connections, 64)
 	}
 	// Totals use per-instance deltas. Never difference two sums across reloads.
 	if elapsed >= 250*time.Millisecond && elapsed <= 5*time.Second {
 		if t.RXRate != nil && t.TXRate != nil && (t.Rated > 0 || t.Proxies == 0 && previous == 0) {
 			v.seconds = elapsed.Seconds()
 			v.rx, v.tx = *t.RXRate*v.seconds, *t.TXRate*v.seconds
-			if math.IsNaN(v.rx+v.tx) || math.IsInf(v.rx+v.tx, 0) || v.rx < 0 || v.tx < 0 {
-				return false
-			}
 		}
 	}
 	if v.seconds == 0 && v.connections < 0 {
@@ -80,8 +68,5 @@ func (s *Store) consumeFRPS(v frpsSample) {
 }
 
 func (s *Store) FRPSHistory(ctx context.Context, server, key string, from, to time.Time) (TunnelHistoryResult, error) {
-	if server == "" || key != "" && !shared.ValidClientKey(key) {
-		return TunnelHistoryResult{}, errors.New("invalid frps history scope")
-	}
 	return s.observationHistory(ctx, "frps_scope_id", frpsScope(server, key), from, to, 0)
 }

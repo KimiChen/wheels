@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -190,7 +189,6 @@ type adminNode struct {
 	TrafficPlan     *nodePlan      `json:"traffic_plan"`
 }
 type adminSnapshot struct {
-	ServerID         string                `json:"server_id"`
 	GeneratedAt      time.Time             `json:"generated_at"`
 	Nodes            []adminNode           `json:"nodes"`
 	CredentialsState string                `json:"credentials_state"`
@@ -257,7 +255,7 @@ func (s *Service) adminSnapshot() adminSnapshot {
 func (s *Service) adminSnapshotLocked() adminSnapshot {
 	now := time.Now()
 	public := s.snapshotFor(now, true)
-	out := adminSnapshot{ServerID: s.cfg.ServerID, GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready", ProbesState: "ready"}
+	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready", ProbesState: "ready"}
 	if s.taskError.Load() {
 		out.ProbesState = "degraded"
 	}
@@ -447,42 +445,14 @@ func (s *Service) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try later", 503)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("X-Accel-Buffering", "no")
-	controller := http.NewResponseController(w)
-	send := func() bool {
+	// The session is checked again before every event, so a logout or an
+	// expired session ends the stream within a second.
+	s.streamSnapshots(w, r, time.Second, func() []byte {
 		if _, _, ok := s.session(r); !ok {
-			return false
+			return nil
 		}
-		data := s.adminSnapshotBytes()
-		if data == nil {
-			return false
-		}
-		if controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", data); err != nil {
-			return false
-		}
-		return controller.Flush() == nil
-	}
-	if !send() {
-		return
-	}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-r.Context().Done():
-			return
-		case <-ticker.C:
-			if !send() {
-				return
-			}
-		}
-	}
+		return s.adminSnapshotBytes()
+	})
 }
 
 func (s *Service) serverLoop() {

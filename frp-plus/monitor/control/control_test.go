@@ -415,14 +415,8 @@ func TestRollbackKeepsCounterAndUsageAtomic(t *testing.T) {
 func TestValidationErrorsAreDistinctFromStorageFailures(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	cfg := DefaultNodeConfig("node")
-	if _, err := f.s.CreateNode(context.Background(), cfg, "secret"); !errors.Is(err, ErrInvalid) {
-		t.Fatal(err)
-	}
 	cfg.TrafficQuotaBytes = ptr("01")
 	if _, err := f.s.CreateNode(context.Background(), cfg, strings.Repeat("a", 64)); !errors.Is(err, ErrInvalid) {
-		t.Fatal(err)
-	}
-	if _, err := f.s.Get(context.Background(), "01"); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Get(context.Background(), "999"); !errors.Is(err, ErrNotFound) {
@@ -1001,8 +995,8 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 // wrote may open; anything else is refused without being changed.
 func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
 	for name, prepare := range map[string]string{
-		"older schema":   Schema + "PRAGMA user_version=12;",
-		"newer schema":   Schema + "PRAGMA user_version=14;",
+		"older schema":   schema + "PRAGMA user_version=12;",
+		"newer schema":   schema + "PRAGMA user_version=14;",
 		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=13;",
 		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
 	} {

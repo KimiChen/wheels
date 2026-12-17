@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -39,24 +38,18 @@ type event struct {
 }
 
 type Store struct {
-	db                       *storage.Storage
-	cfg                      Config
-	queue                    chan event
-	stop, done               chan struct{}
-	mu                       sync.RWMutex
-	closed                   bool
-	closeErr                 error
-	queryMu                  sync.RWMutex
-	dropped, writes, queries atomic.Uint64
-	failure                  atomic.Pointer[string]
-	// maxTracked bounds per-node coverage baselines; zero selects the default
-	// 1024. Node IDs are never reused, so a full map evicts the least recently
-	// seen node instead of rejecting every new node.
-	maxTracked int
-	// Only the worker accesses coverage baselines and its bounded write batch.
+	db         *storage.Storage
+	cfg        Config
+	queue      chan event
+	stop, done chan struct{}
+	mu         sync.RWMutex
+	closed     bool
+	closeErr   error
+	queryMu    sync.RWMutex
+	dropped    atomic.Uint64
+	failure    atomic.Pointer[string]
+	// Only the worker accesses the tunnel baselines and its bounded write batch.
 	tunnelBaselines map[string]tunnelBaseline
-	lastObserved    map[string]map[string]int64
-	lastSeen        map[string]int64
 	rows            []storage.MetricRow
 }
 
@@ -138,7 +131,7 @@ func Open(cfg Config) (out *Store, err error) {
 		db.MustClose()
 		return nil, errors.New("history disk space low")
 	}
-	s := &Store{db: db, cfg: cfg, queue: make(chan event, cfg.QueueCapacity), stop: make(chan struct{}), done: make(chan struct{}), maxTracked: 1024, lastObserved: map[string]map[string]int64{}, lastSeen: map[string]int64{}}
+	s := &Store{db: db, cfg: cfg, queue: make(chan event, cfg.QueueCapacity), stop: make(chan struct{}), done: make(chan struct{})}
 	instanceOpen = true
 	go s.run()
 	return s, nil
@@ -162,23 +155,6 @@ func secureDirectory(path string) error {
 	return nil
 }
 
-func validNode(s string) bool {
-	n, err := strconv.ParseInt(s, 10, 64)
-	return err == nil && n > 0 && strconv.FormatInt(n, 10) == s
-}
-func validTask(s string) bool {
-	if len(s) == 0 || len(s) > 128 {
-		return false
-	}
-	for _, r := range s {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-func validAt(at time.Time) bool     { return !at.IsZero() && at.Year() >= 2000 && at.Year() <= 2261 }
 func (s *Store) drop(reason string) { s.dropped.Add(1); s.failure.Store(&reason) }
 func (s *Store) offer(e event) bool {
 	s.mu.RLock()
@@ -195,13 +171,9 @@ func (s *Store) offer(e event) bool {
 		return false
 	}
 }
+
+// Accept takes metrics the monitor has already validated at the agent frame.
 func (s *Store) Accept(nodeID string, at time.Time, m shared.Metrics) bool {
-	if !validNode(nodeID) || !validAt(at) || m.Validate() != nil {
-		// Invalid input is a caller bug, not a storage failure: count the drop
-		// without degrading the store (degraded would persist until restart).
-		s.dropped.Add(1)
-		return false
-	}
 	values := map[string]float64{}
 	addFloat := func(name string, f shared.Field[float64]) {
 		if f.Quality == shared.QualityOK && f.Value != nil {
@@ -228,15 +200,10 @@ func (s *Store) Accept(nodeID string, at time.Time, m shared.Metrics) bool {
 	return s.offer(event{node: nodeID, at: at.UTC(), values: values})
 }
 func (s *Store) AcceptProbe(nodeID, taskID string, at time.Time, latencyMS float64) bool {
-	if !validNode(nodeID) || !validTask(taskID) || !validAt(at) || math.IsNaN(latencyMS) || math.IsInf(latencyMS, 0) || latencyMS < 0 && latencyMS != -1 || latencyMS > 900 {
-		// As in Accept, invalid input only counts as dropped, never degraded.
-		s.dropped.Add(1)
-		return false
-	}
 	return s.offer(event{node: nodeID, task: taskID, at: at.UTC(), latency: latencyMS})
 }
 func (s *Store) Status() Status {
-	out := Status{Dropped: s.dropped.Load(), WriteErrors: s.writes.Load(), QueryErrors: s.queries.Load(), QueueDepth: len(s.queue)}
+	out := Status{Dropped: s.dropped.Load()}
 	if reason := s.failure.Load(); reason != nil {
 		out.Degraded = true
 		out.LastError = *reason
@@ -354,50 +321,19 @@ func (s *Store) consume(e event) {
 		s.consumeTunnel(*e.tunnel)
 		return
 	}
-	limit := s.maxTracked
-	if limit <= 0 {
-		limit = 1024
-	}
-	if _, ok := s.lastObserved[e.node]; !ok {
-		if len(s.lastObserved) >= limit {
-			// Node IDs are AUTOINCREMENT and never reused; without eviction a
-			// full table would silently drop every new node's history and hold
-			// Degraded. Evict the node unseen for the longest time instead.
-			s.evictOldestNode()
-		}
-		s.lastObserved[e.node] = map[string]int64{}
-	}
-	if at := e.at.UnixNano(); s.lastSeen[e.node] < at {
-		s.lastSeen[e.node] = at
-	}
 	if e.values == nil {
 		// A probe keeps its failure as -1; it is excluded from the mean at query time.
 		s.rows = append(s.rows, metricRow("probe", e.node, e.task, e.at.UnixMilli(), e.latency))
 	} else {
-		s.rows = append(s.rows, metricRow("reports", e.node, "", e.at.UnixMilli(), s.coverage(e.node, "", e.at)))
+		// One row per report lets a query count samples even when every field is missing.
+		s.rows = append(s.rows, metricRow("reports", e.node, "", e.at.UnixMilli(), 1))
 		for name, value := range e.values {
-			s.rows = append(s.rows, metricRow(name, e.node, "", e.at.UnixMilli(), value), metricRow(name+"_coverage", e.node, "", e.at.UnixMilli(), s.coverage(e.node, name, e.at)))
+			s.rows = append(s.rows, metricRow(name, e.node, "", e.at.UnixMilli(), value))
 		}
 	}
 	if len(s.rows) >= 512 {
 		_ = s.persist(false)
 	}
-}
-
-// evictOldestNode drops the coverage baselines of the node unseen for the
-// longest time, keeping the table bounded. Stored history itself is untouched;
-// if the evicted node reports again, its baselines start over like a new node.
-func (s *Store) evictOldestNode() {
-	var oldest string
-	var seen int64
-	first := true
-	for node, at := range s.lastSeen {
-		if first || at < seen {
-			oldest, seen, first = node, at, false
-		}
-	}
-	delete(s.lastObserved, oldest)
-	delete(s.lastSeen, oldest)
 }
 
 func metricRow(field, node, task string, at int64, value float64) storage.MetricRow {
@@ -407,26 +343,12 @@ func metricRow(field, node, task string, at int64, value float64) storage.Metric
 	}
 	return storage.MetricRow{MetricNameRaw: storage.MarshalMetricNameRaw(nil, labels), Timestamp: at, Value: value}
 }
-func (s *Store) coverage(node, name string, at time.Time) float64 {
-	times := s.lastObserved[node]
-	now := at.UnixNano()
-	old, exists := times[name]
-	if exists && now <= old {
-		return 0
-	}
-	times[name] = now
-	if !exists {
-		return math.Min(60, s.cfg.ReportInterval.Seconds())
-	}
-	return math.Min(s.cfg.ReportInterval.Seconds(), float64(now-old)/1e9)
-}
 func (s *Store) persist(flush bool) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = errors.New("history write failed")
 		}
 		if err != nil {
-			s.writes.Add(1)
 			reason := "write_failed"
 			s.failure.Store(&reason)
 		}
@@ -444,17 +366,10 @@ func (s *Store) persist(flush bool) (err error) {
 	}
 	return nil
 }
-func queryRange(node string, from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration, error) {
-	if !validNode(node) {
-		return from, to, step, errors.New("invalid history range")
-	}
-	return bucketRange(from, to, step)
-}
 
-func bucketRange(from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration, error) {
-	if !validAt(from) || !validAt(to) || !to.After(from) || to.Sub(from) > 31*24*time.Hour || step < 0 || step > 31*24*time.Hour {
-		return from, to, step, errors.New("invalid history range")
-	}
+// bucketRange aligns a query window to whole minutes and widens the step until
+// the window holds at most 500 buckets. Callers pass one of the fixed windows.
+func bucketRange(from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration) {
 	from = from.UTC().Truncate(time.Minute)
 	to = to.UTC()
 	if to != to.Truncate(time.Minute) {
@@ -468,7 +383,7 @@ func bucketRange(from, to time.Time, step time.Duration) (time.Time, time.Time, 
 	if step < minStep {
 		step = minStep
 	}
-	return from, to, step, nil
+	return from, to, step
 }
 func (s *Store) queryError(parent context.Context, err error) error {
 	// A caller abandoning its request says nothing about storage health.
@@ -478,17 +393,24 @@ func (s *Store) queryError(parent context.Context, err error) error {
 		return cause
 	}
 	if err != nil {
-		s.queries.Add(1)
 		reason := "query_failed"
 		s.failure.Store(&reason)
 	}
 	return err
 }
 
-// scan streams TSDB blocks into bounded result buckets. No raw history array is
-// retained. VictoriaMetrics' deadline plus per-block context checks bound work;
-// an operating-system disk stall can still delay the storage library itself.
-func (s *Store) scan(ctx context.Context, node, task string, from, to time.Time, visit func(string, int64, float64) error) (err error) {
+// tag selects series by one label; an empty name matches the metric name.
+type tag struct {
+	name, value string
+	exclude     bool
+}
+
+// scan streams the samples of the selected series to visit, one at a time, so
+// no raw history array is retained. The field handed to visit is the metric
+// name without prefix. VictoriaMetrics' deadline plus per-block context checks
+// bound the work; an operating-system disk stall can still delay the storage
+// library itself.
+func (s *Store) scan(ctx context.Context, prefix string, maxSeries, maxSamples int, from, to time.Time, visit func(string, int64, float64) error, tags ...tag) (err error) {
 	parent := ctx
 	defer func() {
 		if recover() != nil {
@@ -510,25 +432,15 @@ func (s *Store) scan(ctx context.Context, node, task string, from, to time.Time,
 		return ErrClosed
 	}
 	tfs := storage.NewTagFilters()
-	if err = tfs.Add([]byte("node_id"), []byte(node), false, false); err != nil {
-		return err
-	}
-	if task != "" {
-		if err = tfs.Add(nil, []byte("frpmonitor_probe"), false, false); err != nil {
-			return err
-		}
-		if err = tfs.Add([]byte("task_id"), []byte(task), false, false); err != nil {
-			return err
-		}
-	} else {
-		if err = tfs.Add(nil, []byte("frpmonitor_probe"), true, false); err != nil {
+	for _, t := range tags {
+		if err = tfs.Add([]byte(t.name), []byte(t.value), t.exclude, false); err != nil {
 			return err
 		}
 	}
 	tr := storage.TimeRange{MinTimestamp: from.UnixMilli(), MaxTimestamp: to.UnixMilli() - 1}
 	deadline, _ := ctx.Deadline()
 	var search storage.Search
-	search.Init(nil, s.db, []*storage.TagFilters{tfs}, tr, 2*len(fieldNames)+1, uint64(deadline.Unix()+1))
+	search.Init(nil, s.db, []*storage.TagFilters{tfs}, tr, maxSeries, uint64(deadline.Unix()+1))
 	defer search.MustClose()
 	var timestamps []int64
 	var values []float64
@@ -542,7 +454,7 @@ func (s *Store) scan(ctx context.Context, node, task string, from, to time.Time,
 		if err = mn.Unmarshal(mbr.MetricName); err != nil {
 			return errors.New("invalid history series")
 		}
-		field := strings.TrimPrefix(string(mn.MetricGroup), "frpmonitor_")
+		field := strings.TrimPrefix(string(mn.MetricGroup), prefix)
 		var block storage.Block
 		mbr.BlockRef.MustReadBlock(&block)
 		if err = block.UnmarshalData(); err != nil {
@@ -550,13 +462,10 @@ func (s *Store) scan(ctx context.Context, node, task string, from, to time.Time,
 		}
 		timestamps, values = block.AppendRowsWithTimeRangeFilter(timestamps[:0], values[:0], tr)
 		seen += len(timestamps)
-		if seen > 32000000 {
+		if seen > maxSamples {
 			return errors.New("history sample limit exceeded")
 		}
 		for i, at := range timestamps {
-			if math.IsNaN(values[i]) || math.IsInf(values[i], 0) {
-				return errors.New("invalid history value")
-			}
 			if err = visit(field, at, values[i]); err != nil {
 				return err
 			}
@@ -579,10 +488,7 @@ func (a *average) add(v float64) {
 	}
 }
 func (s *Store) History(ctx context.Context, node string, from, to time.Time, step time.Duration) (HistoryResult, error) {
-	from, to, step, err := queryRange(node, from, to, step)
-	if err != nil {
-		return HistoryResult{}, err
-	}
+	from, to, step = bucketRange(from, to, step)
 	result := HistoryResult{StepSeconds: int64(step / time.Second), Points: []Point{}}
 	count := int((to.Sub(from) + step - 1) / step)
 	means := make([]map[string]*average, count)
@@ -594,26 +500,15 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		result.Points = append(result.Points, p)
 		means[i] = map[string]*average{}
 	}
-	err = s.scan(ctx, node, "", from, to, func(name string, at int64, v float64) error {
+	err := s.scan(ctx, "frpmonitor_", len(fieldNames)+1, 32000000, from, to, func(name string, at int64, v float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
 		p := &result.Points[idx]
 		if name == "reports" {
 			p.Samples++
-			p.CoverageSeconds = math.Min(step.Seconds(), p.CoverageSeconds+v)
-			return nil
-		}
-		if strings.HasSuffix(name, "_coverage") {
-			key := strings.TrimSuffix(name, "_coverage")
-			f, ok := p.Fields[key]
-			if !ok {
-				return errors.New("unknown history field")
-			}
-			f.CoverageSeconds = math.Min(step.Seconds(), f.CoverageSeconds+v)
-			p.Fields[key] = f
 			return nil
 		}
 		if _, ok := p.Fields[name]; !ok {
-			return errors.New("unknown history field")
+			return nil
 		}
 		a := means[idx][name]
 		if a == nil {
@@ -622,7 +517,7 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		}
 		a.add(v)
 		return nil
-	})
+	}, tag{name: "node_id", value: node}, tag{value: "frpmonitor_probe", exclude: true})
 	if err != nil {
 		return HistoryResult{}, err
 	}
@@ -642,23 +537,14 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 }
 func (s *Store) ProbeHistory(ctx context.Context, node, task string, from, to time.Time, step time.Duration) (ProbeHistoryResult, error) {
 	result := ProbeHistoryResult{Points: []ProbePoint{}}
-	if !validTask(task) {
-		return result, errors.New("invalid task")
-	}
-	from, to, step, err := queryRange(node, from, to, step)
-	if err != nil {
-		return result, err
-	}
+	from, to, step = bucketRange(from, to, step)
 	result.StepSeconds = int64(step / time.Second)
 	count := int((to.Sub(from) + step - 1) / step)
 	means := make([]average, count)
 	for i := 0; i < count; i++ {
 		result.Points = append(result.Points, ProbePoint{At: from.Add(time.Duration(i) * step)})
 	}
-	err = s.scan(ctx, node, task, from, to, func(_ string, at int64, v float64) error {
-		if v < -1 || v > 900 {
-			return errors.New("invalid probe value")
-		}
+	err := s.scan(ctx, "frpmonitor_", 1, 32000000, from, to, func(_ string, at int64, v float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
 		p := &result.Points[idx]
 		p.Samples++
@@ -676,7 +562,7 @@ func (s *Store) ProbeHistory(ctx context.Context, node, task string, from, to ti
 			result.LatencyMS = &value
 		}
 		return nil
-	})
+	}, tag{name: "node_id", value: node}, tag{value: "frpmonitor_probe"}, tag{name: "task_id", value: task})
 	if err != nil {
 		return ProbeHistoryResult{}, err
 	}
@@ -687,7 +573,4 @@ func (s *Store) ProbeHistory(ctx context.Context, node, task string, from, to ti
 		}
 	}
 	return result, nil
-}
-func (s *Store) String() string {
-	return fmt.Sprintf("VictoriaMetrics history (retention=%dd)", s.cfg.RetentionDays)
 }

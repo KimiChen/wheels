@@ -78,9 +78,9 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 		FirstSequence: "1", LastSequence: "3", DroppedEvents: "0",
 		Objects: []shared.TunnelObject{closed, current},
 		Events: []shared.TunnelEvent{
-			{Sequence: "1", TimeBasis: "native", OccurredAtMS: old.CreatedAtMS, Code: "registered", Object: old},
-			{Sequence: "2", TimeBasis: "native", OccurredAtMS: closedAt, Code: "closed", Object: closed},
-			{Sequence: "3", TimeBasis: "native", OccurredAtMS: current.CreatedAtMS, Code: "registered", Object: current},
+			{Sequence: "1", OccurredAtMS: old.CreatedAtMS, Code: "registered", Object: old},
+			{Sequence: "2", OccurredAtMS: closedAt, Code: "closed", Object: closed},
+			{Sequence: "3", OccurredAtMS: current.CreatedAtMS, Code: "registered", Object: current},
 		},
 	}
 	instanceProvider := func() shared.TunnelSnapshot {

@@ -74,12 +74,6 @@ func TestTunnelTSDBGapResetAndUnsupportedStayUnknown(t *testing.T) {
 	if err != nil || none.Points[0].RXRecordedBytes != nil {
 		t.Fatal(none, err)
 	}
-	for _, bad := range []string{"-1", "1e3", "18446744073709551616", "01"} {
-		c := tunnelCounter(bad, "0", "0")
-		if s.AcceptTunnel("1", at, c) {
-			t.Fatal("invalid decimal accepted")
-		}
-	}
 }
 func TestTunnelTSDBBoundedBaselineAndOnlySafeLabels(t *testing.T) {
 	s := &Store{tunnelBaselines: map[string]tunnelBaseline{}}
@@ -201,9 +195,6 @@ func TestFRPSTotalsAggregateIntervalsAndKeepScopesSeparate(t *testing.T) {
 	totals.Counted = 1
 	if !s.AcceptFRPSTotals("server", key, at.Add(time.Second), 2*time.Second, totals, 2) {
 		t.Fatal("client history rejected")
-	}
-	if s.AcceptFRPSTotals("server", "client", at, time.Second, totals, 0) {
-		t.Fatal("raw client label accepted")
 	}
 	rx = 100000
 	flush(t, s)

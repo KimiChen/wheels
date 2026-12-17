@@ -35,11 +35,7 @@ type tunnelLive struct {
 }
 
 func newTunnelObserver() *tunnelObserver {
-	id, err := shared.NewInstanceID()
-	if err != nil {
-		return &tunnelObserver{status: "degraded"}
-	}
-	return &tunnelObserver{collector: id, live: map[string]tunnelLive{}, status: "ready"}
+	return &tunnelObserver{collector: shared.NewInstanceID(), live: map[string]tunnelLive{}, status: "ready"}
 }
 func tunnelInputHash(snapshot *shared.TunnelSnapshot) string {
 	// Counters are deliberately excluded; persist only metadata/state/events.
@@ -88,7 +84,7 @@ func (s *Service) tunnelObserveLoop() {
 }
 func (s *Service) observeTunnels(now time.Time) {
 	h := s.tunnelHistory
-	if h == nil || h.collector == "" {
+	if h == nil {
 		return
 	}
 	v := s.serverTunnelSnapshot.Load()
@@ -181,10 +177,6 @@ func (s *Service) observeTunnels(now time.Time) {
 			continue
 		}
 		old, exists := h.live[m.InstanceID]
-		if exists && !shared.SameTunnelOrigin(old.object, o) {
-			h.status = "degraded"
-			continue
-		}
 		if !exists && len(h.live) >= shared.MaxTunnelObjects {
 			h.status = "capacity_limited"
 			continue
@@ -219,11 +211,8 @@ func (s *Service) sampleServerTunnels() {
 	if s.tunnelProvider == nil {
 		return
 	}
+	// A panicking provider must not stop the sampler; that tick is unavailable.
 	out := shared.EmptyTunnelSnapshot("server", "unavailable")
 	defer func() { _ = recover(); s.serverTunnelSnapshot.Store(&out) }()
-	v := s.tunnelProvider()
-	if v.Source != "server" || v.Validate() != nil {
-		return
-	}
-	out = v.Clone()
+	out = s.tunnelProvider()
 }

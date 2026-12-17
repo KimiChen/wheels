@@ -45,7 +45,7 @@ func number(value *string) *float64 {
 }
 func projectPoint(p store.Point) historyPoint {
 	fields := shared.PublicHistoryFields(p.Fields)
-	out := historyPoint{At: p.At, Samples: p.Samples, CoverageSeconds: p.CoverageSeconds, CPU: number(p.Fields["cpu"].Value), MemUsed: p.Fields["mem_used"].Value, MemTotal: p.Fields["mem_total"].Value, NetRX: p.Fields["net_rx"].Value, NetTX: p.Fields["net_tx"].Value, Fields: fields}
+	out := historyPoint{At: p.At, Samples: p.Samples, CPU: number(p.Fields["cpu"].Value), MemUsed: p.Fields["mem_used"].Value, MemTotal: p.Fields["mem_total"].Value, NetRX: p.Fields["net_rx"].Value, NetTX: p.Fields["net_tx"].Value, Fields: fields}
 	l1, l2, l3 := number(p.Fields["load1"].Value), number(p.Fields["load2"].Value), number(p.Fields["load3"].Value)
 	if l1 != nil && l2 != nil && l3 != nil {
 		out.Load = []float64{*l1, *l2, *l3}

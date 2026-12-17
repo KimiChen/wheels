@@ -20,10 +20,9 @@ type Config struct {
 
 type Field = shared.HistoryField
 type Point struct {
-	At              time.Time        `json:"at"`
-	Samples         int              `json:"samples"`
-	CoverageSeconds float64          `json:"coverage_seconds"`
-	Fields          map[string]Field `json:"fields"`
+	At      time.Time        `json:"at"`
+	Samples int              `json:"samples"`
+	Fields  map[string]Field `json:"fields"`
 }
 type HistoryResult struct {
 	StepSeconds int64   `json:"step_seconds"`
@@ -39,10 +38,7 @@ type ProbeHistoryResult struct {
 	Failures    int          `json:"failures"`
 }
 type Status struct {
-	Degraded    bool   `json:"degraded"`
-	Dropped     uint64 `json:"dropped"`
-	WriteErrors uint64 `json:"write_errors"`
-	QueryErrors uint64 `json:"query_errors"`
-	QueueDepth  int    `json:"queue_depth"`
-	LastError   string `json:"last_error,omitempty"`
+	Degraded  bool   `json:"degraded"`
+	Dropped   uint64 `json:"dropped"`
+	LastError string `json:"last_error,omitempty"`
 }

@@ -107,9 +107,8 @@ type PublicNode struct {
 }
 
 type HistoryField struct {
-	Value           *string `json:"value"`
-	Samples         int     `json:"samples"`
-	CoverageSeconds float64 `json:"coverage_seconds"`
+	Value   *string `json:"value"`
+	Samples int     `json:"samples"`
 }
 type ProbePoint struct {
 	At        time.Time `json:"at"`
@@ -118,16 +117,15 @@ type ProbePoint struct {
 	Failures  int       `json:"failures"`
 }
 type HistoryPoint struct {
-	At              time.Time               `json:"at"`
-	Samples         int                     `json:"samples"`
-	CoverageSeconds float64                 `json:"coverage_seconds"`
-	CPU             *float64                `json:"cpu"`
-	Load            []float64               `json:"load"`
-	MemUsed         *string                 `json:"mem_used"`
-	MemTotal        *string                 `json:"mem_total"`
-	NetRX           *string                 `json:"net_rx"`
-	NetTX           *string                 `json:"net_tx"`
-	Fields          map[string]HistoryField `json:"fields"`
+	At       time.Time               `json:"at"`
+	Samples  int                     `json:"samples"`
+	CPU      *float64                `json:"cpu"`
+	Load     []float64               `json:"load"`
+	MemUsed  *string                 `json:"mem_used"`
+	MemTotal *string                 `json:"mem_total"`
+	NetRX    *string                 `json:"net_rx"`
+	NetTX    *string                 `json:"net_tx"`
+	Fields   map[string]HistoryField `json:"fields"`
 }
 type StorageState struct {
 	State   string `json:"state"`

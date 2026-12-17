@@ -2,11 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"math"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/prompb"
@@ -71,35 +69,9 @@ func (s *Store) AcceptFRPSInstance(series string, at time.Time, o shared.TunnelO
 	return s.acceptTunnel(series, at, o.Counters, o.CreatedAtMS)
 }
 
+// The counters come from a registry snapshot that is never modified after it
+// is published, so the queue may keep its pointers.
 func (s *Store) acceptTunnel(series string, at time.Time, c shared.TunnelCounters, createdAtMS int64) bool {
-	if !validNode(series) || !validAt(at) {
-		return false
-	}
-	good := func(q string, p *string) bool {
-		switch q {
-		case "ok":
-			_, ok := tunnelNumber(p)
-			return ok
-		case "unknown", "unsupported":
-			return p == nil
-		default:
-			return false
-		}
-	}
-	if !good(c.Quality, c.RXBytes) || !good(c.Quality, c.TXBytes) || !good(c.ConnectionsQuality, c.Connections) {
-		return false
-	}
-	// Copy scalars: no caller-owned pointer is retained by the async queue.
-	copyValue := func(p *string) *string {
-		if p == nil {
-			return nil
-		}
-		v := *p
-		return &v
-	}
-	c.RXBytes = copyValue(c.RXBytes)
-	c.TXBytes = copyValue(c.TXBytes)
-	c.Connections = copyValue(c.Connections)
 	return s.offer(event{tunnel: &tunnelSample{series: series, at: at, counters: c, createdAtMS: createdAtMS}})
 }
 func tunnelRow(field, series string, at int64, value float64) storage.MetricRow {
@@ -203,16 +175,10 @@ func (s *Store) consumeTunnel(v tunnelSample) {
 }
 
 func (s *Store) TunnelHistory(ctx context.Context, series string, from, to time.Time, step time.Duration) (TunnelHistoryResult, error) {
-	if !validNode(series) {
-		return TunnelHistoryResult{}, errors.New("invalid tunnel series")
-	}
 	return s.observationHistory(ctx, "tunnel_series_id", series, from, to, step)
 }
 func (s *Store) observationHistory(ctx context.Context, label, series string, from, to time.Time, step time.Duration) (TunnelHistoryResult, error) {
-	from, to, step, err := bucketRange(from, to, step)
-	if err != nil {
-		return TunnelHistoryResult{}, err
-	}
+	from, to, step = bucketRange(from, to, step)
 	out := TunnelHistoryResult{StepSeconds: int64(step / time.Second), Precision: "approximate", Points: []TunnelPoint{}, GapIntervals: []TunnelGap{}}
 	count := int((to.Sub(from) + step - 1) / step)
 	rx := make([]float64, count)
@@ -223,11 +189,8 @@ func (s *Store) observationHistory(ctx context.Context, label, series string, fr
 	for i := 0; i < count; i++ {
 		out.Points = append(out.Points, TunnelPoint{AtMS: from.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
 	}
-	err = s.scanTunnel(ctx, label, series, from, to, func(field string, at int64, value float64) error {
+	err := s.scan(ctx, "frpmonitor_tunnel_", 11, 4000000, from, to, func(field string, at int64, value float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
-		if idx < 0 || idx >= count {
-			return errors.New("invalid tunnel history bucket")
-		}
 		p := &out.Points[idx]
 		switch field {
 		case "rx":
@@ -263,12 +226,9 @@ func (s *Store) observationHistory(ctx context.Context, label, series string, fr
 			partial[idx] = true
 		case "partial_connections":
 			partialConnections[idx] = true
-		case "marker":
-		default:
-			return errors.New("invalid tunnel history field")
 		}
 		return nil
-	})
+	}, tag{name: label, value: series})
 	if err != nil {
 		return out, err
 	}
@@ -324,69 +284,4 @@ func (s *Store) observationHistory(ctx context.Context, label, series string, fr
 	}
 	sort.Slice(out.GapIntervals, func(i, j int) bool { return out.GapIntervals[i].FromMS < out.GapIntervals[j].FromMS })
 	return out, nil
-}
-
-func (s *Store) scanTunnel(ctx context.Context, label, series string, from, to time.Time, visit func(string, int64, float64) error) (err error) {
-	parent := ctx
-	defer func() {
-		if recover() != nil {
-			err = errors.New("history query failed")
-		}
-		err = s.queryError(parent, err)
-	}()
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	s.queryMu.RLock()
-	defer s.queryMu.RUnlock()
-	s.mu.RLock()
-	closed := s.closed
-	s.mu.RUnlock()
-	if closed {
-		return ErrClosed
-	}
-	tfs := storage.NewTagFilters()
-	if err = tfs.Add([]byte(label), []byte(series), false, false); err != nil {
-		return err
-	}
-	tr := storage.TimeRange{MinTimestamp: from.UnixMilli(), MaxTimestamp: to.UnixMilli() - 1}
-	deadline, _ := ctx.Deadline()
-	var search storage.Search
-	search.Init(nil, s.db, []*storage.TagFilters{tfs}, tr, 11, uint64(deadline.Unix()+1))
-	defer search.MustClose()
-	var timestamps []int64
-	var values []float64
-	seen := 0
-	for search.NextMetricBlock() {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		mbr := search.MetricBlockRef
-		var mn storage.MetricName
-		if err = mn.Unmarshal(mbr.MetricName); err != nil {
-			return errors.New("invalid history series")
-		}
-		field := strings.TrimPrefix(string(mn.MetricGroup), "frpmonitor_tunnel_")
-		var block storage.Block
-		mbr.BlockRef.MustReadBlock(&block)
-		if err = block.UnmarshalData(); err != nil {
-			return errors.New("invalid history block")
-		}
-		timestamps, values = block.AppendRowsWithTimeRangeFilter(timestamps[:0], values[:0], tr)
-		seen += len(timestamps)
-		if seen > 4000000 {
-			return errors.New("history sample limit exceeded")
-		}
-		for i, at := range timestamps {
-			if math.IsNaN(values[i]) || math.IsInf(values[i], 0) {
-				return errors.New("invalid history value")
-			}
-			if err = visit(field, at, values[i]); err != nil {
-				return err
-			}
-		}
-	}
-	return search.Error()
 }

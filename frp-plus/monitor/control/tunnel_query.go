@@ -3,96 +3,55 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-type TunnelFilter struct {
-	ClientKey        string `json:"client_key"`
-	NativeInstanceID string `json:"native_instance_id"`
-	Kind             string `json:"kind"`
-	Source           string `json:"source"`
-	InstanceID       string `json:"instance_id"`
-	FromMS           int64  `json:"from_ms"`
-	ToMS             int64  `json:"to_ms"`
-}
-type TunnelPage struct {
-	Items          []Tunnel `json:"items"`
-	NextCursor     string   `json:"next_cursor"`
-	RetainedFromMS int64    `json:"retained_from_ms"`
-	EventsPruned   bool     `json:"events_pruned"`
-}
-type TunnelInstancePage struct {
-	Items          []TunnelInstance `json:"items"`
-	NextCursor     string           `json:"next_cursor"`
-	RetainedFromMS int64            `json:"retained_from_ms"`
-	EventsPruned   bool             `json:"events_pruned"`
-}
-type TunnelEventPage struct {
-	Items          []TunnelHistoryEvent `json:"items"`
-	NextCursor     string               `json:"next_cursor"`
-	RetainedFromMS int64                `json:"retained_from_ms"`
-	EventsPruned   bool                 `json:"events_pruned"`
-}
-type tunnelCursor struct {
-	Version int    `json:"v"`
-	High    string `json:"h"`
-	Last    string `json:"l"`
-	Hash    string `json:"f"`
+// TunnelPage is one page of a list ordered by descending primary key. The
+// cursor is the last key of the previous page: rows written later have larger
+// keys, so they cannot appear on a following page. The admin API validates the
+// parameters before they reach the store.
+type TunnelPage[T any] struct {
+	Items          []T    `json:"items"`
+	NextCursor     string `json:"next_cursor"`
+	RetainedFromMS int64  `json:"retained_from_ms"`
+	EventsPruned   bool   `json:"events_pruned"`
 }
 
-func tunnelPageInput(filter TunnelFilter, cursor string, limit int, key string) (*tunnelCursor, error) {
-	if filter.ClientKey != "" && !shared.ValidClientKey(filter.ClientKey) || filter.NativeInstanceID != "" && !shared.ValidInstanceID(filter.NativeInstanceID) || limit < 1 || limit > 200 || filter.InstanceID != "" && !validID(filter.InstanceID) || filter.Kind != "" && filter.Kind != "proxy" || filter.Source != "" && filter.Source != "server" || filter.FromMS < 0 || filter.ToMS < 0 || filter.ToMS != 0 && (filter.ToMS <= filter.FromMS || filter.ToMS-filter.FromMS > 31*86400000) {
-		return nil, ErrInvalid
-	}
-	c := &tunnelCursor{Version: 1, Hash: tunnelHash(struct {
-		Key    string
-		Filter TunnelFilter
-	}{key, filter})}
-	if cursor == "" {
-		return c, nil
-	}
-	if len(cursor) > 1024 {
-		return nil, ErrInvalid
-	}
-	data, err := base64.RawURLEncoding.DecodeString(cursor)
+// queryPage appends the limit as the last argument and reads one extra row to
+// learn whether another page exists.
+func queryPage[T any](tx *sql.Tx, limit int, scan func(tunnelScanner) (T, error), id func(T) string, query string, args ...any) ([]T, string, error) {
+	rows, err := tx.Query(query, append(args, limit+1)...)
 	if err != nil {
-		return nil, ErrInvalid
+		return nil, "", err
 	}
-	var x tunnelCursor
-	if json.Unmarshal(data, &x) != nil || x.Version != 1 || !validID(x.High) || !validID(x.Last) || x.Hash != c.Hash {
-		return nil, ErrInvalid
+	defer rows.Close()
+	items := []T{}
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, v)
 	}
-	canonical, _ := json.Marshal(x)
-	if string(canonical) != string(data) {
-		return nil, ErrInvalid
+	if err = rows.Err(); err != nil {
+		return nil, "", err
 	}
-	h, _ := strconv.ParseInt(x.High, 10, 64)
-	l, _ := strconv.ParseInt(x.Last, 10, 64)
-	if l > h {
-		return nil, ErrInvalid
+	if len(items) > limit {
+		return items[:limit], id(items[limit-1]), nil
 	}
-	return &x, nil
+	return items, "", nil
 }
-func tunnelNext(c *tunnelCursor, last string) string {
-	c.Last = last
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-func tunnelRetention(tx *sql.Tx) (int64, bool, error) {
-	var at, n int64
-	err := tx.QueryRow(`SELECT pruned_through_ms,pruned_events FROM tunnel_retention WHERE id=1`).Scan(&at, &n)
-	return at, n > 0, err
-}
-func tunnelWatermark(tx *sql.Tx, table, column string, c *tunnelCursor) error {
-	if c.High != "" {
-		return nil
-	}
-	return tx.QueryRow("SELECT CAST(COALESCE(max(" + column + "),0) AS TEXT) FROM " + table).Scan(&c.High)
+
+// tunnelPage fills the retention summary shown with every tunnel list.
+func tunnelPage[T any](tx *sql.Tx, items []T, next string) (*TunnelPage[T], error) {
+	p := &TunnelPage[T]{Items: items, NextCursor: next}
+	var pruned int64
+	err := tx.QueryRow(`SELECT pruned_through_ms,pruned_events FROM tunnel_retention WHERE id=1`).Scan(&p.RetainedFromMS, &pruned)
+	p.EventsPruned = pruned > 0
+	return p, err
 }
 
 const tunnelInstanceColumns = `instance_id,tunnel_id,native_instance_id,source,process_epoch,generation,object_json,last_observed_at_ms`
@@ -106,7 +65,7 @@ func scanTunnelInstance(row tunnelScanner) (TunnelInstance, error) {
 	if err != nil {
 		return out, err
 	}
-	var o tunnelStoredObject
+	var o shared.TunnelObject
 	if json.Unmarshal([]byte(data), &o) != nil {
 		return out, ErrInvalid
 	}
@@ -121,81 +80,36 @@ func scanTunnelInstance(row tunnelScanner) (TunnelInstance, error) {
 	return out, nil
 }
 
-func (s *Store) ListTunnels(ctx context.Context, f TunnelFilter, cursor string, limit int) (*TunnelPage, error) {
-	if limit > 100 || f.Source != "" || f.InstanceID != "" || f.FromMS != 0 || f.ToMS != 0 {
-		return nil, ErrInvalid
-	}
-	c, err := tunnelPageInput(f, cursor, limit, "tunnels")
-	if err != nil {
-		return nil, err
-	}
-	p := &TunnelPage{Items: []Tunnel{}}
+func (s *Store) ListTunnels(ctx context.Context, clientKey, nativeInstanceID, cursor string, limit int) (p *TunnelPage[Tunnel], err error) {
 	err = s.call(ctx, func(tx *sql.Tx) error {
-		if e := tunnelWatermark(tx, "tunnels", "tunnel_id", c); e != nil {
-			return e
-		}
-		where := "tunnel_id<=?"
-		args := []any{c.High}
-		if c.Last != "" {
+		where, args := "1", []any{}
+		if cursor != "" {
 			where += " AND tunnel_id<?"
-			args = append(args, c.Last)
+			args = append(args, cursor)
 		}
-		if f.ClientKey != "" {
+		if clientKey != "" {
 			where += " AND client_key=?"
-			args = append(args, f.ClientKey)
+			args = append(args, clientKey)
 		}
-		if f.NativeInstanceID != "" {
+		if nativeInstanceID != "" {
 			where += " AND tunnel_id IN(SELECT tunnel_id FROM tunnel_instances WHERE native_instance_id=?)"
-			args = append(args, f.NativeInstanceID)
+			args = append(args, nativeInstanceID)
 		}
-		if f.Kind != "" {
-			where += " AND kind=?"
-			args = append(args, f.Kind)
-		}
-		args = append(args, limit+1)
-		rows, e := tx.Query(`SELECT tunnel_id,client_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
+		items, next, e := queryPage(tx, limit, func(row tunnelScanner) (t Tunnel, e error) {
+			e = row.Scan(&t.TunnelID, &t.ClientKey, &t.ServerID, &t.User, &t.RawClientID, &t.Kind, &t.RawName, &t.IdentityQuality)
+			return t, e
+		}, func(t Tunnel) string { return t.TunnelID }, `SELECT tunnel_id,client_key,server_id,user_name,raw_client_id,kind,raw_name,identity_quality FROM tunnels WHERE `+where+` ORDER BY tunnel_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
-		for rows.Next() {
-			var t Tunnel
-			if e = rows.Scan(&t.TunnelID, &t.ClientKey, &t.ServerID, &t.User, &t.RawClientID, &t.Kind, &t.RawName, &t.IdentityQuality); e != nil {
-				rows.Close()
-				return e
-			}
-			t.CurrentInstances = []TunnelInstance{}
-			p.Items = append(p.Items, t)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
-		}
-		if len(p.Items) > limit {
-			p.Items = p.Items[:limit]
-			p.NextCursor = tunnelNext(c, p.Items[limit-1].TunnelID)
-		}
-		p.RetainedFromMS, p.EventsPruned, e = tunnelRetention(tx)
-		if e != nil {
+		if p, e = tunnelPage(tx, items, next); e != nil {
 			return e
 		}
 		for i := range p.Items {
 			t := &p.Items[i]
 			t.RetainedFromMS = p.RetainedFromMS
-			rows, e = tx.Query(`SELECT `+tunnelInstanceColumns+` FROM tunnel_instances i WHERE tunnel_id=? AND generation=(SELECT max(generation) FROM tunnel_instances newest WHERE newest.tunnel_id=i.tunnel_id AND newest.source=i.source) ORDER BY source`, t.TunnelID)
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				v, e := scanTunnelInstance(rows)
-				if e != nil {
-					rows.Close()
-					return e
-				}
-				t.CurrentInstances = append(t.CurrentInstances, v)
-			}
-			e = rows.Err()
-			rows.Close()
+			// Only the newest generation is current; a tunnel has few instances, so no paging.
+			t.CurrentInstances, _, e = queryPage(tx, MaxTunnelInstances, scanTunnelInstance, func(v TunnelInstance) string { return v.InstanceID }, `SELECT `+tunnelInstanceColumns+` FROM tunnel_instances i WHERE tunnel_id=? AND generation=(SELECT max(generation) FROM tunnel_instances newest WHERE newest.tunnel_id=i.tunnel_id AND newest.source=i.source) ORDER BY source LIMIT ?`, t.TunnelID)
 			if e != nil {
 				return e
 			}
@@ -205,55 +119,21 @@ func (s *Store) ListTunnels(ctx context.Context, f TunnelFilter, cursor string, 
 	return p, err
 }
 
-func (s *Store) ListTunnelInstances(ctx context.Context, id string, f TunnelFilter, cursor string, limit int) (*TunnelInstancePage, error) {
-	if !validID(id) || f.Kind != "" || f.InstanceID != "" || f.FromMS != 0 || f.ToMS != 0 {
-		return nil, ErrInvalid
-	}
-	c, err := tunnelPageInput(f, cursor, limit, "instances:"+id)
-	if err != nil {
-		return nil, err
-	}
-	p := &TunnelInstancePage{Items: []TunnelInstance{}}
+func (s *Store) ListTunnelInstances(ctx context.Context, id, cursor string, limit int) (p *TunnelPage[TunnelInstance], err error) {
 	err = s.call(ctx, func(tx *sql.Tx) error {
 		if e := requireTunnel(tx, id); e != nil {
 			return e
 		}
-		if e := tunnelWatermark(tx, "tunnel_instances", "instance_id", c); e != nil {
-			return e
-		}
-		where := "tunnel_id=? AND instance_id<=?"
-		args := []any{id, c.High}
-		if c.Last != "" {
+		where, args := "tunnel_id=?", []any{id}
+		if cursor != "" {
 			where += " AND instance_id<?"
-			args = append(args, c.Last)
+			args = append(args, cursor)
 		}
-		if f.Source != "" {
-			where += " AND source=?"
-			args = append(args, f.Source)
-		}
-		args = append(args, limit+1)
-		rows, e := tx.Query(`SELECT `+tunnelInstanceColumns+` FROM tunnel_instances WHERE `+where+` ORDER BY instance_id DESC LIMIT ?`, args...)
+		items, next, e := queryPage(tx, limit, scanTunnelInstance, func(v TunnelInstance) string { return v.InstanceID }, `SELECT `+tunnelInstanceColumns+` FROM tunnel_instances WHERE `+where+` ORDER BY instance_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
-		for rows.Next() {
-			v, e := scanTunnelInstance(rows)
-			if e != nil {
-				rows.Close()
-				return e
-			}
-			p.Items = append(p.Items, v)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
-		}
-		if len(p.Items) > limit {
-			p.Items = p.Items[:limit]
-			p.NextCursor = tunnelNext(c, p.Items[limit-1].InstanceID)
-		}
-		p.RetainedFromMS, p.EventsPruned, e = tunnelRetention(tx)
+		p, e = tunnelPage(tx, items, next)
 		return e
 	})
 	return p, err
@@ -266,12 +146,8 @@ func requireTunnel(tx *sql.Tx, id string) error {
 	}
 	return err
 }
-func (s *Store) GetTunnelInstance(ctx context.Context, tid, id string) (TunnelInstance, error) {
-	var out TunnelInstance
-	if !validID(tid) || !validID(id) {
-		return out, ErrInvalid
-	}
-	err := s.call(ctx, func(tx *sql.Tx) error {
+func (s *Store) GetTunnelInstance(ctx context.Context, tid, id string) (out TunnelInstance, err error) {
+	err = s.call(ctx, func(tx *sql.Tx) error {
 		var e error
 		out, e = scanTunnelInstance(tx.QueryRow(`SELECT `+tunnelInstanceColumns+` FROM tunnel_instances WHERE tunnel_id=? AND instance_id=?`, tid, id))
 		if errors.Is(e, sql.ErrNoRows) {
@@ -282,76 +158,35 @@ func (s *Store) GetTunnelInstance(ctx context.Context, tid, id string) (TunnelIn
 	return out, err
 }
 
-func (s *Store) ListTunnelEvents(ctx context.Context, id string, f TunnelFilter, cursor string, limit int) (*TunnelEventPage, error) {
-	if !validID(id) || f.Kind != "" || f.Source != "" {
-		return nil, ErrInvalid
-	}
-	c, err := tunnelPageInput(f, cursor, limit, "events:"+id)
-	if err != nil {
-		return nil, err
-	}
-	p := &TunnelEventPage{Items: []TunnelHistoryEvent{}}
+func (s *Store) ListTunnelEvents(ctx context.Context, id, instanceID, cursor string, limit int) (p *TunnelPage[TunnelHistoryEvent], err error) {
 	err = s.call(ctx, func(tx *sql.Tx) error {
 		if e := requireTunnel(tx, id); e != nil {
 			return e
 		}
-		if e := tunnelWatermark(tx, "tunnel_events", "event_id", c); e != nil {
-			return e
-		}
 		// A source-wide gap is shown for any tunnel observed from that same source
 		// and process. It is never expanded into hundreds of duplicate event rows.
-		where := `(e.tunnel_id=? OR(e.tunnel_id IS NULL AND EXISTS(SELECT 1 FROM tunnel_instances x WHERE x.tunnel_id=? AND x.process_epoch=e.process_epoch AND (x.source_key=e.source_key OR x.source_key LIKE e.source_key||'::%')))) AND e.event_id<=?`
-		args := []any{id, id, c.High}
-		if c.Last != "" {
+		where := `(e.tunnel_id=? OR(e.tunnel_id IS NULL AND EXISTS(SELECT 1 FROM tunnel_instances x WHERE x.tunnel_id=? AND x.process_epoch=e.process_epoch AND (x.source_key=e.source_key OR x.source_key LIKE e.source_key||'::%'))))`
+		args := []any{id, id}
+		if cursor != "" {
 			where += " AND e.event_id<?"
-			args = append(args, c.Last)
+			args = append(args, cursor)
 		}
-		if f.InstanceID != "" {
+		if instanceID != "" {
 			where += ` AND (e.instance_id=? OR (e.instance_id IS NULL AND EXISTS(SELECT 1 FROM tunnel_instances x WHERE x.tunnel_id=? AND x.instance_id=? AND x.process_epoch=e.process_epoch AND(x.source_key=e.source_key OR x.source_key LIKE e.source_key||'::%'))))`
-			args = append(args, f.InstanceID, id, f.InstanceID)
+			args = append(args, instanceID, id, instanceID)
 		}
-		if f.FromMS != 0 {
-			where += " AND e.received_at_ms>=?"
-			args = append(args, f.FromMS)
-		}
-		if f.ToMS != 0 {
-			where += " AND e.received_at_ms<?"
-			args = append(args, f.ToMS)
-		}
-		args = append(args, limit+1)
-		rows, e := tx.Query(`SELECT e.event_id,e.instance_id,i.generation,COALESCE(i.source,'server'),e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
-		if e != nil {
-			return e
-		}
-		for rows.Next() {
-			var v TunnelHistoryEvent
+		items, next, e := queryPage(tx, limit, func(row tunnelScanner) (v TunnelHistoryEvent, e error) {
 			var state sql.NullString
-			if e = rows.Scan(&v.EventID, &v.InstanceID, &v.Generation, &v.Source, &v.Code, &state, &v.TimeBasis, &v.OccurredAtMS, &v.ReceivedAtMS); e != nil {
-				rows.Close()
-				return e
+			if e = row.Scan(&v.EventID, &v.InstanceID, &v.Generation, &v.Source, &v.Code, &state, &v.TimeBasis, &v.OccurredAtMS, &v.ReceivedAtMS); e == nil && state.Valid {
+				e = json.Unmarshal([]byte(state.String), &v.State)
 			}
-			if state.Valid {
-				if json.Unmarshal([]byte(state.String), &v.State) != nil {
-					rows.Close()
-					return ErrInvalid
-				}
-			}
-			p.Items = append(p.Items, v)
-		}
-		e = rows.Err()
-		rows.Close()
+			return v, e
+		}, func(v TunnelHistoryEvent) string { return v.EventID }, `SELECT e.event_id,e.instance_id,i.generation,COALESCE(i.source,'server'),e.code,e.state_json,e.time_basis,e.occurred_at_ms,e.received_at_ms FROM tunnel_events e LEFT JOIN tunnel_instances i ON i.instance_id=e.instance_id WHERE `+where+` ORDER BY e.event_id DESC LIMIT ?`, args...)
 		if e != nil {
 			return e
 		}
-		if len(p.Items) > limit {
-			p.Items = p.Items[:limit]
-			p.NextCursor = tunnelNext(c, p.Items[limit-1].EventID)
-		}
-		p.RetainedFromMS, p.EventsPruned, e = tunnelRetention(tx)
+		p, e = tunnelPage(tx, items, next)
 		return e
 	})
 	return p, err
 }
-
-// Keep the persisted projection identical to the independently validated wire.
-type tunnelStoredObject = shared.TunnelObject

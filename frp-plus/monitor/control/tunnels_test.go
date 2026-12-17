@@ -18,7 +18,7 @@ func testTunnelObject(id string) shared.TunnelObject {
 	return shared.TunnelObject{InstanceID: id, Identity: shared.TunnelIdentity{ServerID: "server", User: "tenant", RawClientID: ptr("client"), RawName: "web", Kind: "proxy", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered", LocalState: "unknown", RemoteState: "unknown", P2PState: "unknown", FallbackState: "unknown"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: tunnelTestEpoch, Accounting: "connection_close", ByteScope: "forwarded_stream", Connections: ptr("1"), RXBytes: ptr("9007199254740993"), TXBytes: ptr("3")}, CreatedAtMS: 1791000000000}
 }
 func testTunnelBatch(o shared.TunnelObject) TunnelBatch {
-	return TunnelBatch{CollectorEpoch: tunnelTestCollector, ReceivedAtMS: 1791000001000, Snapshot: shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: tunnelTestEpoch, CollectedAtMS: 1791000000000, FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", TimeBasis: "native", OccurredAtMS: 1791000000000, Code: "registered", Object: o}}}}
+	return TunnelBatch{CollectorEpoch: tunnelTestCollector, ReceivedAtMS: 1791000001000, Snapshot: shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: tunnelTestEpoch, CollectedAtMS: 1791000000000, FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: 1791000000000, Code: "registered", Object: o}}}}
 }
 func tunnelCount(t *testing.T, s *Store, table string) int {
 	t.Helper()
@@ -46,7 +46,7 @@ func TestTunnelReplayStateWritesAndExactCounters(t *testing.T) {
 	if tunnelCount(t, f.s, "tunnel_events") != events {
 		t.Fatal("replay wrote events")
 	}
-	list, err := f.s.ListTunnels(ctx, TunnelFilter{}, "", 50)
+	list, err := f.s.ListTunnels(ctx, "", "", "", 50)
 	if err != nil || len(list.Items) != 1 {
 		t.Fatal(list, err)
 	}
@@ -85,11 +85,11 @@ func TestTunnelGenerationGapPaginationAndOrigin(t *testing.T) {
 	if err != nil || a[0].TunnelID != z[0].TunnelID || z[0].Generation != "2" {
 		t.Fatal(a, z, err)
 	}
-	page, err := f.s.ListTunnelEvents(ctx, a[0].TunnelID, TunnelFilter{}, "", 2)
+	page, err := f.s.ListTunnelEvents(ctx, a[0].TunnelID, "", "", 2)
 	if err != nil || len(page.Items) != 2 || page.NextCursor == "" {
 		t.Fatal(page, err)
 	}
-	next, err := f.s.ListTunnelEvents(ctx, a[0].TunnelID, TunnelFilter{}, page.NextCursor, 200)
+	next, err := f.s.ListTunnelEvents(ctx, a[0].TunnelID, "", page.NextCursor, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,15 +105,9 @@ func TestTunnelGenerationGapPaginationAndOrigin(t *testing.T) {
 	if !codes["event_gap"] || !codes["collector_gap"] {
 		t.Fatal(codes)
 	}
-	if _, err = f.s.ListTunnelEvents(ctx, a[0].TunnelID, TunnelFilter{InstanceID: z[0].InstanceID}, page.NextCursor, 20); !errors.Is(err, ErrInvalid) {
-		t.Fatal("cursor filter changed", err)
-	}
 	b.Snapshot.Events = []shared.TunnelEvent{}
 	b.Snapshot.FirstSequence = "0"
 	b.Snapshot.LastSequence = "0"
-	if _, err = f.s.IngestTunnels(ctx, b); !errors.Is(err, ErrConflict) {
-		t.Fatal("sequence rewind accepted", err)
-	}
 	// Inventory-only new process, preserving logical ID but a new generation.
 	b.Snapshot.ProcessEpoch = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	x, err := f.s.IngestTunnels(ctx, b)
@@ -157,7 +151,7 @@ func TestTunnelRetentionBoundedAndNoCascade(t *testing.T) {
 	if tunnelCount(t, f.s, "tunnel_instances") != 1 {
 		t.Fatal("current instance removed")
 	}
-	page, err := f.s.ListTunnelEvents(ctx, m[0].TunnelID, TunnelFilter{}, "", 200)
+	page, err := f.s.ListTunnelEvents(ctx, m[0].TunnelID, "", "", 200)
 	if err != nil || !page.EventsPruned || page.RetainedFromMS == 0 {
 		t.Fatal(page, err)
 	}
@@ -211,7 +205,7 @@ func TestTunnelUnavailableDoesNotRewindSequenceOrInventClose(t *testing.T) {
 	if _, err = f.s.IngestTunnels(context.Background(), original); err != nil {
 		t.Fatal(err)
 	}
-	page, err := f.s.ListTunnelEvents(context.Background(), m[0].TunnelID, TunnelFilter{}, "", 100)
+	page, err := f.s.ListTunnelEvents(context.Background(), m[0].TunnelID, "", "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}

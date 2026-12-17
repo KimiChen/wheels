@@ -677,39 +677,38 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try later", http.StatusServiceUnavailable)
 		return
 	}
+	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
+	// bandwidth independently of the one-second in-memory publication cadence.
+	s.streamSnapshots(w, r, 2*time.Second, func() []byte {
+		if data := s.publicJSON.Load(); data != nil {
+			return *data
+		}
+		return nil
+	})
+}
+
+// streamSnapshots sends one snapshot event at once and another on every tick,
+// until the client leaves, the service stops or next has nothing to send.
+func (s *Service) streamSnapshots(w http.ResponseWriter, r *http.Request, every time.Duration, next func() []byte) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
-	send := func() bool {
-		data := s.publicJSON.Load()
-		if data == nil {
-			return false
-		}
-		if controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", *data); err != nil {
-			return false
-		}
-		return controller.Flush() == nil
-	}
-	if !send() {
-		return
-	}
-	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
-	// bandwidth independently of the one-second in-memory publication cadence.
-	tick := time.NewTicker(2 * time.Second)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
+		data := next()
+		if data == nil || controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", data); err != nil || controller.Flush() != nil {
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
-			if !send() {
-				return
-			}
 		}
 	}
 }

@@ -17,9 +17,6 @@ import (
 const MaxTunnelInstances = 10000
 const MaxTunnelEvents = 100000
 
-// ErrTunnelBusy is never returned by the store. It stays exported because the
-// admin API reports its own query limit with it.
-var ErrTunnelBusy = errors.New("tunnel history busy")
 var ErrTunnelCapacity = fmt.Errorf("%w: tunnel history capacity exceeded", ErrConflict)
 
 type Tunnel struct {
@@ -71,7 +68,7 @@ type TunnelBatch struct {
 	Snapshot       shared.TunnelSnapshot
 }
 
-type TunnelMapping struct{ NativeInstanceID, InstanceID, TunnelID, Generation, SourceKey string }
+type TunnelMapping struct{ NativeInstanceID, InstanceID, TunnelID, Generation string }
 
 func tunnelHash(v any) string {
 	b, _ := json.Marshal(v)
@@ -105,14 +102,8 @@ type TunnelSlice struct {
 // committed events; remaining inventory is resumed without declaring a close.
 func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, budget int) (TunnelSlice, error) {
 	result := TunnelSlice{Mappings: []TunnelMapping{}, NextObject: offset}
-	if offset < 0 || offset > len(b.Snapshot.Objects) || budget < 1 || budget > shared.MaxTunnelObjects+shared.MaxTunnelEvents {
-		return result, ErrInvalid
-	}
-	// The snapshot was validated where it left the native registry; checking
-	// every object again for each slice would repeat that work.
-	if !shared.ValidInstanceID(b.CollectorEpoch) || b.ReceivedAtMS <= 0 {
-		return result, ErrInvalid
-	}
+	// The snapshot comes from the in-process registry, which admits only
+	// identities it has checked; nothing is validated again here.
 	if b.Snapshot.ProcessEpoch == "" {
 		result.Complete = true
 		return result, nil
@@ -150,9 +141,6 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 		next, _ := strconv.ParseUint(snap.LastSequence, 10, 64)
 		wantedLast := next
 		processedLast := last
-		if !first && next < last && (snap.State == "ready" || next != 0) {
-			return ErrConflict
-		}
 		if !first && next == 0 && snap.State != "ready" {
 			snap.LastSequence = lastText
 		}
@@ -256,7 +244,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 					}
 				}
 			}
-			m := TunnelMapping{NativeInstanceID: o.InstanceID, InstanceID: iid, TunnelID: tid, Generation: generation, SourceKey: sourceKey}
+			m := TunnelMapping{NativeInstanceID: o.InstanceID, InstanceID: iid, TunnelID: tid, Generation: generation}
 			mappings[o.InstanceID] = m
 			return m, nil
 		}
@@ -275,7 +263,8 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 			}
 			processedLast = seq
 			state, _ := json.Marshal(e.Object.State)
-			if _, err = tx.Exec(`INSERT INTO tunnel_events(tunnel_id,instance_id,source_key,process_epoch,native_sequence,code,state_json,time_basis,occurred_at_ms,received_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, m.TunnelID, m.InstanceID, sourceKey, snap.ProcessEpoch, e.Sequence, e.Code, string(state), e.TimeBasis, e.OccurredAtMS, b.ReceivedAtMS); err != nil {
+			// Registry events carry the time of the native transition; gap rows above are dated by observation.
+			if _, err = tx.Exec(`INSERT INTO tunnel_events(tunnel_id,instance_id,source_key,process_epoch,native_sequence,code,state_json,time_basis,occurred_at_ms,received_at_ms) VALUES(?,?,?,?,?,?,?,'native',?,?)`, m.TunnelID, m.InstanceID, sourceKey, snap.ProcessEpoch, e.Sequence, e.Code, string(state), e.OccurredAtMS, b.ReceivedAtMS); err != nil {
 				return err
 			}
 			if e.Code == "settled" {

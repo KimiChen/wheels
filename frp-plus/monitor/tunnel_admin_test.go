@@ -20,16 +20,16 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 	s, _, secret := testAdmin(t)
 	cookie, session := login(t, s, secret)
 	o := monitorTunnelObject()
-	snapshot := shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", TimeBasis: "native", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
+	snapshot := shared.TunnelSnapshot{State: "ready", Source: "server", ProcessEpoch: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CollectedAtMS: time.Now().UnixMilli(), FirstSequence: "1", LastSequence: "1", DroppedEvents: "0", Objects: []shared.TunnelObject{o}, Events: []shared.TunnelEvent{{Sequence: "1", OccurredAtMS: o.CreatedAtMS, Code: "created", Object: o}}}
 	s.serverTunnelSnapshot.Store(&snapshot)
-	var page control.TunnelPage
+	var page control.TunnelPage[control.Tunnel]
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		time.Sleep(75 * time.Millisecond)
 		ready := func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			p, e := s.control.ListTunnels(ctx, control.TunnelFilter{}, "", 50)
+			p, e := s.control.ListTunnels(ctx, "", "", "", 50)
 			if e != nil || len(p.Items) != 1 {
 				return false
 			}
@@ -45,7 +45,7 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 				t.Fatal("no accepted input")
 			}
 			_, e := s.control.IngestTunnels(context.Background(), control.TunnelBatch{CollectorEpoch: s.tunnelHistory.collector, ReceivedAtMS: in.CollectedAtMS, Snapshot: *in})
-			t.Fatal("observer did not persist", e, in.Validate())
+			t.Fatal("observer did not persist", e)
 		}
 	}
 	for _, tt := range []struct {
@@ -61,7 +61,7 @@ func TestTunnelAdminServerPrivateHistoryAuthenticationAndFreshness(t *testing.T)
 		}
 		if tt.status == 200 {
 			var data struct {
-				control.TunnelPage
+				control.TunnelPage[control.Tunnel]
 				Code string `json:"code"`
 			}
 			if json.Unmarshal(body, &data) != nil || data.Code != "ok" || len(data.Items) != 1 || data.Items[0].CurrentInstances[0].Freshness != "fresh" {
@@ -127,7 +127,7 @@ func TestTunnelUnavailableServerProviderRecordsGapWithoutNativeTimestamp(t *test
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		time.Sleep(75 * time.Millisecond)
-		p, e := s.control.ListTunnels(context.Background(), control.TunnelFilter{}, "", 50)
+		p, e := s.control.ListTunnels(context.Background(), "", "", "", 50)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -144,7 +144,7 @@ func TestTunnelUnavailableServerProviderRecordsGapWithoutNativeTimestamp(t *test
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		time.Sleep(75 * time.Millisecond)
-		p, e := s.control.ListTunnelEvents(context.Background(), id, control.TunnelFilter{}, "", 100)
+		p, e := s.control.ListTunnelEvents(context.Background(), id, "", "", 100)
 		if e != nil {
 			t.Fatal(e)
 		}

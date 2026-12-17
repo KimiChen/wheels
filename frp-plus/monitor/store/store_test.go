@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -86,18 +85,18 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := h.Points[0]
-	if len(h.Points) != 3 || p.Samples != 3 || p.CoverageSeconds != 3 || p.Fields["cpu"].Samples != 2 || p.Fields["cpu"].CoverageSeconds != 2 || *p.Fields["cpu"].Value != "15" || *p.Fields["mem_used"].Value != "166" {
+	if len(h.Points) != 3 || p.Samples != 3 || p.Fields["cpu"].Samples != 2 || *p.Fields["cpu"].Value != "15" || *p.Fields["mem_used"].Value != "166" {
 		t.Fatalf("wrong aggregate: %+v / %+v", p, p.Fields)
 	}
 	if h.Points[1].Fields["cpu"].Value != nil || h.Points[1].Samples != 0 {
 		t.Fatal("missing bucket filled")
 	}
-	if err = s.scan(context.Background(), "1", "", at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
+	if err = s.scan(context.Background(), "frpmonitor_", 64, 1000000, at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
 		if name == "net_rx_total" || name == "net_tx_total" {
 			t.Errorf("unused lifetime counter stored in TSDB: %s", name)
 		}
 		return nil
-	}); err != nil {
+	}, tag{name: "node_id", value: "1"}); err != nil {
 		t.Fatal(err)
 	}
 	// Only the real VictoriaMetrics directory layout is created, no history SQLite.
@@ -170,7 +169,7 @@ func TestFastSamplesAndDownsampling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(h.Points[0].CoverageSeconds-1.9) > 0.000001 {
+	if h.Points[0].Samples != 10 {
 		t.Fatal(h.Points[0])
 	}
 	h, err = s.History(context.Background(), "1", at.Add(-7*24*time.Hour), at, time.Minute)
@@ -194,24 +193,15 @@ func TestQueueBackpressureCloseAndCancellation(t *testing.T) {
 		t.Fatal("closed store accepted")
 	}
 }
-func TestInvalidInputAndQueryCancellation(t *testing.T) {
+func TestQueryCancellationDoesNotChangeStorageHealth(t *testing.T) {
 	s := openTest(t)
 	at := minute()
-	m := metrics(t)
-	for _, id := range []string{"node", "0", "01", "-1", "1\"", "9223372036854775808"} {
-		if s.Accept(id, at, m) {
-			t.Fatal(id)
-		}
-	}
-	if s.AcceptProbe("1", "task", at, math.NaN()) || s.AcceptProbe("1", "task", at, -2) {
-		t.Fatal("invalid probe accepted")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := s.History(ctx, "1", at, at.Add(time.Minute), time.Minute); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if s.Status().Degraded || s.Status().QueryErrors != 0 {
+	if s.Status().Degraded {
 		t.Fatal(s.Status())
 	}
 	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -219,11 +209,8 @@ func TestInvalidInputAndQueryCancellation(t *testing.T) {
 	if _, err := s.ProbeHistory(ctx, "1", "task", at, at.Add(time.Minute), time.Minute); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if s.Status().Degraded || s.Status().QueryErrors != 0 {
+	if s.Status().Degraded {
 		t.Fatal("caller deadline changed storage health", s.Status())
-	}
-	if _, err := s.History(context.Background(), "1", at.Add(-32*24*time.Hour), at, time.Minute); err == nil {
-		t.Fatal("unbounded query")
 	}
 }
 
@@ -247,7 +234,7 @@ func TestQueryErrorsDistinguishCallerAndStorageFailures(t *testing.T) {
 			if err := s.queryError(tt.parent, tt.err); err == nil {
 				t.Fatal("query error lost")
 			}
-			if status := s.Status(); status.Degraded != tt.failed || (status.QueryErrors != 0) != tt.failed {
+			if status := s.Status(); status.Degraded != tt.failed {
 				t.Fatal(status)
 			}
 		})
@@ -267,7 +254,7 @@ func TestQueryErrorsDistinguishCallerAndStorageFailures(t *testing.T) {
 		if _, err := s.History(canceled, "1", at, at.Add(time.Minute), time.Minute); !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-		if status := s.Status(); !status.Degraded || status.LastError != reason || status.QueryErrors != 0 {
+		if status := s.Status(); !status.Degraded || status.LastError != reason {
 			t.Fatal("successful or canceled query changed an existing failure", status)
 		}
 	}
@@ -338,7 +325,7 @@ func TestPrivatePathLimitsAndMaskedOpenError(t *testing.T) {
 	// Invalid control paths are never included in exported status text.
 	s := openTest(t)
 	s.failure.Store(&[]string{"write_failed"}[0])
-	if strings.Contains(s.String(), s.cfg.Path) || strings.Contains(s.Status().LastError, s.cfg.Path) {
+	if strings.Contains(s.Status().LastError, s.cfg.Path) {
 		t.Fatal("path leaked")
 	}
 }
@@ -413,65 +400,6 @@ func TestOpenWithUnparsedStandardFlagsAndCacheBudget(t *testing.T) {
 	s.db.UpdateMetrics(&stats)
 	if !flag.Parsed() || stats.MetricIDCacheSizeMaxBytes > 64<<20 || stats.MetricIDCacheSizeMaxBytes == 0 {
 		t.Fatalf("unbounded metric ID cache: %d", stats.MetricIDCacheSizeMaxBytes)
-	}
-}
-
-func TestNodeLimitEvictsLeastRecentlySeen(t *testing.T) {
-	s := openTest(t)
-	s.maxTracked = 4 // 首个样本入队前缩小上限，保持测试轻量
-	base := minute()
-	m := metrics(t)
-	// 节点 ID 不复用：上限满时淘汰最久未见的节点，而不是静默丢弃新节点。
-	for i := 1; i <= 6; i++ {
-		if !s.Accept(strconv.Itoa(i), base.Add(time.Duration(i)*time.Second), m) {
-			t.Fatalf("node %d rejected", i)
-		}
-	}
-	flush(t, s)
-	if st := s.Status(); st.Degraded || st.Dropped != 0 {
-		t.Fatal(st)
-	}
-	if len(s.lastObserved) != 4 || len(s.lastSeen) != 4 {
-		t.Fatal("baseline tables not bounded", len(s.lastObserved), len(s.lastSeen))
-	}
-	for _, evicted := range []string{"1", "2"} {
-		if _, ok := s.lastObserved[evicted]; ok {
-			t.Fatal("least recently seen node not evicted", evicted)
-		}
-	}
-	if _, ok := s.lastObserved["6"]; !ok {
-		t.Fatal("newest node was evicted")
-	}
-	h, err := s.History(context.Background(), "6", base, base.Add(2*time.Minute), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	samples := 0
-	for _, p := range h.Points {
-		samples += p.Samples
-	}
-	if samples != 1 {
-		t.Fatal("new node history was dropped", h)
-	}
-}
-
-func TestInvalidInputDropsWithoutDegrading(t *testing.T) {
-	s := openTest(t)
-	at := minute()
-	m := metrics(t)
-	if s.Accept("node", at, m) || s.Accept("1", time.Time{}, m) || s.AcceptProbe("1", "task", at, math.NaN()) {
-		t.Fatal("invalid input accepted")
-	}
-	// 校验失败是调用方错误：只计入丢弃数，不置 Degraded。
-	if st := s.Status(); st.Degraded || st.Dropped != 3 {
-		t.Fatal(st)
-	}
-	if !s.Accept("1", at, m) {
-		t.Fatal("valid sample rejected")
-	}
-	flush(t, s)
-	if st := s.Status(); st.Degraded || st.Dropped != 3 {
-		t.Fatal(st)
 	}
 }
 

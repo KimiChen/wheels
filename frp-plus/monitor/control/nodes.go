@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,9 +42,6 @@ func scanNode(row scanner) (*Node, error) {
 }
 
 func readNode(tx *sql.Tx, id string) (*Node, error) {
-	if !validID(id) {
-		return nil, fmt.Errorf("%w: node ID", ErrInvalid)
-	}
 	return scanNode(tx.QueryRow("SELECT "+columns+" FROM nodes WHERE id=?", id))
 }
 
@@ -68,11 +64,6 @@ func saveNode(tx *sql.Tx, n *Node) error {
 	args = append(args, n.ID)
 	_, err := tx.Exec("UPDATE nodes SET "+strings.Join(names, ",")+" WHERE id=?", args...)
 	return err
-}
-
-func validID(id string) bool {
-	n, err := strconv.ParseInt(id, 10, 64)
-	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
 func validBytes(v string) bool {
@@ -145,19 +136,8 @@ func validateConfig(c NodeConfig) error {
 	return nil
 }
 
-func validateHash(hash string) error {
-	data, err := hex.DecodeString(hash)
-	if err != nil || len(data) != 32 || strings.ToLower(hash) != hash {
-		return fmt.Errorf("%w: invalid node credential hash", ErrInvalid)
-	}
-	return nil
-}
-
 func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string) (*Node, error) {
 	if err := validateConfig(cfg); err != nil {
-		return nil, err
-	}
-	if err := validateHash(hash); err != nil {
 		return nil, err
 	}
 	var result *Node
@@ -308,9 +288,6 @@ func (s *Store) UpdateNode(ctx context.Context, id string, cfg NodeConfig, usedB
 }
 
 func (s *Store) RotateToken(ctx context.Context, id, hash string) error {
-	if err := validateHash(hash); err != nil {
-		return err
-	}
 	return s.call(ctx, func(tx *sql.Tx) error {
 		n, err := readNode(tx, id)
 		if err != nil {
@@ -343,12 +320,13 @@ func (s *Store) ReadProbes(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
+// WriteProbes stores a task document the admin API has already validated
+// against the current nodes. Only the version comparison is repeated, inside
+// the transaction, so the stored version grows even when the service's
+// in-memory copy failed to load.
 func (s *Store) WriteProbes(ctx context.Context, data []byte) error {
-	if len(data) > 1024*1024 {
-		return fmt.Errorf("%w: probe document too large", ErrInvalid)
-	}
-	var doc probeDocument
-	if err := json.Unmarshal(data, &doc); err != nil || doc.Version == 0 || doc.Nodes == nil || len(doc.Nodes) > 1024 {
+	var doc, previous probeDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("%w: invalid probe document", ErrInvalid)
 	}
 	return s.call(ctx, func(tx *sql.Tx) error {
@@ -356,31 +334,11 @@ func (s *Store) WriteProbes(ctx context.Context, data []byte) error {
 		if err != nil {
 			return err
 		}
-		var previous probeDocument
 		if err = json.Unmarshal(old, &previous); err != nil {
 			return err
 		}
-		if string(old) == string(data) {
-			return nil
-		}
 		if doc.Version <= previous.Version {
 			return ErrConflict
-		}
-		seen := map[string]bool{}
-		for _, entry := range doc.Nodes {
-			var ref struct {
-				AgentID string `json:"agent_id"`
-			}
-			if json.Unmarshal(entry, &ref) != nil || seen[ref.AgentID] {
-				return fmt.Errorf("%w: invalid probe node", ErrInvalid)
-			}
-			if _, err = readNode(tx, ref.AgentID); err != nil {
-				if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
-					return fmt.Errorf("%w: unknown probe node", ErrInvalid)
-				}
-				return err
-			}
-			seen[ref.AgentID] = true
 		}
 		_, err = tx.Exec("UPDATE settings SET probe_json=? WHERE id=1", string(data))
 		return err

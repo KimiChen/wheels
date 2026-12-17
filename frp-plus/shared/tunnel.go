@@ -15,11 +15,10 @@ const (
 	MaxTunnelEvents  = 128
 )
 
-var ErrTunnelTooLarge = errors.New("tunnel observation exceeds limit")
-
 // TunnelProvider supplies private observations, never configuration or secrets.
-// It must return immediately when a native lock is busy. Callers isolate a
-// faulty provider and must not infer removals from an incomplete inventory.
+// It runs in the same process and returns detached, bounded snapshots without
+// waiting for a busy native lock. Callers must not infer removals from an
+// incomplete inventory.
 type TunnelProvider func() TunnelSnapshot
 
 // Sequence bounds describe the included replay window, not an acknowledgement.
@@ -83,7 +82,6 @@ type TunnelObject struct {
 
 type TunnelEvent struct {
 	Sequence     string       `json:"sequence"`
-	TimeBasis    string       `json:"time_basis"`
 	OccurredAtMS int64        `json:"occurred_at_ms"`
 	Code         string       `json:"code"`
 	Object       TunnelObject `json:"object"`
@@ -100,71 +98,7 @@ func tunnelUint(value string) (uint64, bool) {
 
 func tunnelTime(value int64) bool { return value >= 946684800000 && value <= 9214646400000 }
 
-func (s TunnelSnapshot) Validate() error {
-	if !detailEnum(s.State, "ready", "unavailable", "truncated") || s.Source != "server" || s.Objects == nil || s.Events == nil {
-		return errors.New("invalid tunnel snapshot")
-	}
-	if len(s.Objects) > MaxTunnelObjects || len(s.Events) > MaxTunnelEvents {
-		return ErrTunnelTooLarge
-	}
-	first, f := tunnelUint(s.FirstSequence)
-	last, l := tunnelUint(s.LastSequence)
-	_, d := tunnelUint(s.DroppedEvents)
-	if !f || !l || !d || first > last {
-		return errors.New("invalid tunnel sequence bounds")
-	}
-	if s.ProcessEpoch == "" {
-		if s.State != "unavailable" || s.CollectedAtMS != 0 || first != 0 || last != 0 || s.DroppedEvents != "0" || len(s.Objects) != 0 || len(s.Events) != 0 {
-			return errors.New("invalid unavailable tunnel snapshot")
-		}
-		return nil
-	}
-	if !ValidInstanceID(s.ProcessEpoch) || !tunnelTime(s.CollectedAtMS) || (s.State != "ready" && len(s.Objects) != 0) {
-		return errors.New("invalid tunnel epoch or inventory")
-	}
-	seen := map[string]TunnelObject{}
-	for _, o := range s.Objects {
-		if _, exists := seen[o.InstanceID]; o.Validate(s.Source) != nil || exists {
-			return errors.New("invalid or duplicate tunnel object")
-		}
-		seen[o.InstanceID] = o
-	}
-	previous := uint64(0)
-	for i, e := range s.Events {
-		seq, ok := tunnelUint(e.Sequence)
-		if !ok || seq == 0 || (i > 0 && (previous == ^uint64(0) || seq != previous+1)) || e.Object.Validate(s.Source) != nil || !detailEnum(e.TimeBasis, "native", "observed") || !tunnelTime(e.OccurredAtMS) || !detailEnum(e.Code, "created", "registered", "state_changed", "closed", "settled", "counter_invalid") {
-			return errors.New("invalid tunnel event")
-		}
-		if i == 0 && seq != first {
-			return errors.New("invalid first tunnel sequence")
-		}
-		if prior, exists := seen[e.Object.InstanceID]; exists && !SameTunnelOrigin(prior, e.Object) {
-			return errors.New("tunnel instance changed immutable identity")
-		}
-		seen[e.Object.InstanceID] = e.Object
-		previous = seq
-	}
-	if len(s.Events) == 0 && (first != 0 || last != 0) || len(s.Events) > 0 && previous != last {
-		return errors.New("invalid tunnel replay window")
-	}
-	return nil
-}
-
-// Clone detaches counters and identities before handing them to another goroutine.
-func (s TunnelSnapshot) Clone() TunnelSnapshot {
-	objects := make([]TunnelObject, len(s.Objects))
-	for i, o := range s.Objects {
-		objects[i] = o.Clone()
-	}
-	events := make([]TunnelEvent, len(s.Events))
-	for i, event := range s.Events {
-		event.Object = event.Object.Clone()
-		events[i] = event
-	}
-	s.Objects, s.Events = objects, events
-	return s
-}
-
+// Clone detaches the pointers of an object before it is handed to another goroutine.
 func (o TunnelObject) Clone() TunnelObject {
 	clone := func(p *string) *string {
 		if p == nil {
@@ -184,8 +118,8 @@ func (o TunnelObject) Clone() TunnelObject {
 	return o
 }
 
-// SameTunnelOrigin compares immutable native instance metadata. A collector
-// must repeat this check across frames before accepting a reused instance ID.
+// SameTunnelOrigin compares immutable native instance metadata. The control
+// store uses it to refuse a stored instance whose identity would change.
 func SameTunnelOrigin(a, b TunnelObject) bool {
 	x, y := a.Identity, b.Identity
 	clientEqual := x.RawClientID == nil && y.RawClientID == nil || x.RawClientID != nil && y.RawClientID != nil && *x.RawClientID == *y.RawClientID
@@ -253,13 +187,12 @@ func (o TunnelObject) Validate(source string) error {
 
 var nativeInstanceID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-func NewInstanceID() (string, error) {
+// NewInstanceID returns a random UUIDv4. crypto/rand never returns an error.
+func NewInstanceID() string {
 	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", errors.New("instance identity unavailable")
-	}
+	rand.Read(value[:])
 	value[6], value[8] = value[6]&0x0f|0x40, value[8]&0x3f|0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16]), nil
+	return fmt.Sprintf("%x-%x-%x-%x-%x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16])
 }
 
 func ValidInstanceID(id string) bool { return nativeInstanceID.MatchString(id) }
