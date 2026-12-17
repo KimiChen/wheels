@@ -159,7 +159,7 @@ func TestActualDNSAndDialDeadlinesRemainDistinct(t *testing.T) {
 }
 
 func tasks(version uint64, count int) shared.PingTasks {
-	list := shared.PingTasks{Meta: shared.Meta{Schema: 1, SessionID: "session-1", Sequence: version, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Version: version, Tasks: []shared.PingTask{}}
+	list := shared.PingTasks{Version: version, Tasks: []shared.PingTask{}}
 	for i := 0; i < count; i++ {
 		list.Tasks = append(list.Tasks, shared.PingTask{ID: fmt.Sprintf("task-%d", i), Target: "probe.example:443", Interval: 5})
 	}
@@ -183,9 +183,7 @@ func TestReplacementCancelsRunningTasksAndBoundsConcurrency(t *testing.T) {
 		return nil, nil
 	}})
 	defer e.Close()
-	if err := e.Replace(tasks(1, 64)); err != nil {
-		t.Fatal(err)
-	}
+	e.Replace(tasks(1, 64))
 	for i := 0; i < Workers; i++ {
 		select {
 		case <-started:
@@ -193,9 +191,7 @@ func TestReplacementCancelsRunningTasksAndBoundsConcurrency(t *testing.T) {
 			t.Fatal("workers did not start")
 		}
 	}
-	if err := e.Replace(tasks(2, 0)); err != nil {
-		t.Fatal(err)
-	}
+	e.Replace(tasks(2, 0))
 	deadline := time.Now().Add(time.Second)
 	for active.Load() != 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -203,11 +199,11 @@ func TestReplacementCancelsRunningTasksAndBoundsConcurrency(t *testing.T) {
 	if active.Load() != 0 || maximum.Load() != Workers || cancelled.Load() != Workers {
 		t.Fatalf("unbounded/uncancelled workers: %d %d %d", active.Load(), maximum.Load(), cancelled.Load())
 	}
-	if len(e.results) != 0 || e.Current(1, "task-0") || e.Replace(tasks(1, 1)) == nil {
+	e.mu.Lock()
+	survived := e.current(1, "task-0")
+	e.mu.Unlock()
+	if len(e.results) != 0 || survived {
 		t.Fatal("old task version survived replacement")
-	}
-	if err := e.Replace(tasks(3, 65)); err == nil {
-		t.Fatal("accepted too many tasks")
 	}
 }
 
@@ -218,9 +214,7 @@ func TestQueueFullDoesNotBlockWorkersAndClose(t *testing.T) {
 		return nil, errors.New("no such host")
 	}, dial: func(context.Context, string, string) (net.Conn, error) { return nil, nil }})
 	defer e.Close()
-	if err := e.Replace(tasks(1, 64)); err != nil {
-		t.Fatal(err)
-	}
+	e.Replace(tasks(1, 64))
 	deadline := time.Now().Add(3 * time.Second)
 	for len(e.results) < 64 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -255,9 +249,7 @@ func TestQueueFullDoesNotBlockWorkersAndClose(t *testing.T) {
 func TestProbePanicRemainsLocal(t *testing.T) {
 	e := newEngine(context.Background(), Config{}, dependencies{now: time.Now, lookup: func(context.Context, string) ([]netip.Addr, error) { panic("resolver") }})
 	defer e.Close()
-	if err := e.Replace(tasks(1, 1)); err != nil {
-		t.Fatal(err)
-	}
+	e.Replace(tasks(1, 1))
 	select {
 	case <-e.done:
 	case <-time.After(time.Second):

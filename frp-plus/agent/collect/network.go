@@ -191,27 +191,24 @@ func (c *Collector) networkMetrics(m *shared.Metrics) {
 	// Never replace a valid clock baseline with a non-monotonic injected
 	// reading; only the rates of this sample stay unknown.
 	if previous != nil && !current.at.After(previous.at) {
-		m.NetRX, m.NetTX = missing[uint64](shared.QualityUnavailable, ""), missing[uint64](shared.QualityUnavailable, "")
+		m.NetRX, m.NetTX = unavailable[uint64](), unavailable[uint64]()
 		return
 	}
 	c.network = &current
-	reason := ""
-	if previous == nil {
-		reason = "no_baseline"
-	} else if previous.epoch != current.epoch {
-		reason = "counter_reset"
-	}
-	if reason == "" {
+	// Without an earlier sample, or once a counter went backwards, this sample
+	// only becomes the new baseline.
+	rebased := previous == nil || previous.epoch != current.epoch
+	if !rebased {
 		for name, value := range values {
 			before := previous.values[name]
 			if value.rx < before.rx || value.tx < before.tx {
-				reason = "counter_reset"
+				rebased = true
 				break
 			}
 		}
 	}
-	if reason != "" {
-		m.NetRX, m.NetTX = warming[uint64](reason), warming[uint64](reason)
+	if rebased {
+		m.NetRX, m.NetTX = warming[uint64](), warming[uint64]()
 		return
 	}
 	rx, tx = 0, 0

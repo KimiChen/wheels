@@ -1,33 +1,12 @@
 package monitor
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"time"
-	"unicode/utf8"
 )
-
-// strictJSON decodes exactly one JSON value into target. Unknown fields,
-// trailing data and invalid UTF-8 are rejected; everything else follows
-// encoding/json, which is enough for a body sent by a signed-in administrator.
-func strictJSON(data []byte, target any) error {
-	if !utf8.Valid(data) {
-		return errors.New("invalid JSON")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(target); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("trailing JSON")
-	}
-	return nil
-}
 
 // readPrivate reads a secret file once at startup. The mode check is a
 // deployment self-check: a secret that group or others can read is a mistake.

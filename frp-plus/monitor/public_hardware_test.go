@@ -81,10 +81,10 @@ func TestPublicHardwareMissingFactsIsNull(t *testing.T) {
 
 func TestPublicHardwarePreservesQualityAndRealMetricZero(t *testing.T) {
 	facts := fixture(t, "hello").Hello.Facts
-	facts.OS = shared.Field[string]{Quality: shared.QualityUnavailable, Reason: "read_error"}
+	facts.OS = shared.Field[string]{Quality: shared.QualityUnavailable}
 	facts.Arch = shared.Field[string]{Quality: shared.QualityUnsupported}
-	facts.Virt = shared.Field[string]{Quality: shared.QualityWarmingUp, Reason: "no_baseline"}
-	facts.CPUCores = shared.Field[uint32]{Quality: shared.QualityUnavailable, Reason: "read_error"}
+	facts.Virt = shared.Field[string]{Quality: shared.QualityWarmingUp}
+	facts.CPUCores = shared.Field[uint32]{Quality: shared.QualityUnavailable}
 	if err := facts.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -102,10 +102,10 @@ func TestPublicHardwarePreservesQualityAndRealMetricZero(t *testing.T) {
 	if n.Metrics.DiskUsed.Value == nil || *n.Metrics.DiskUsed.Value != "0" || n.Metrics.DiskUsed.Quality != shared.QualityOK {
 		t.Fatal("valid zero byte count was treated as missing")
 	}
-	if n.Metrics.NetRX.Value != nil || n.Metrics.NetRX.Quality != shared.QualityWarmingUp || n.Metrics.NetRX.Reason != "no_baseline" {
+	if n.Metrics.NetRX.Value != nil || n.Metrics.NetRX.Quality != shared.QualityWarmingUp {
 		t.Fatal("warming-up metric became a fabricated zero")
 	}
-	for _, required := range []string{`"os":{"value":null,"quality":"unavailable","reason":"read_error"}`, `"arch":{"value":null,"quality":"unsupported"}`, `"cpu":{"value":0,"quality":"ok"}`, `"disk_used":{"value":"0","quality":"ok"}`} {
+	for _, required := range []string{`"os":{"value":null,"quality":"unavailable"}`, `"arch":{"value":null,"quality":"unsupported"}`, `"cpu":{"value":0,"quality":"ok"}`, `"disk_used":{"value":"0","quality":"ok"}`} {
 		if !strings.Contains(string(encoded), required) {
 			t.Errorf("missing serialized field %s", required)
 		}

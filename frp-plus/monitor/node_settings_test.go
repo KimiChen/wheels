@@ -164,7 +164,7 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			s, agent, _ := testAdmin(t)
-			c := dial(t, s, agent, "canceled-request")
+			c := dial(t, s, agent)
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			r := httptest.NewRequest(tc.method, "/api/admin/v1/"+tc.path, strings.NewReader(tc.body)).WithContext(ctx)
@@ -243,7 +243,7 @@ func TestTodayDTOUsesControlLocation(t *testing.T) {
 
 func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 	s, agent, _ := testAdmin(t)
-	c := dial(t, s, agent, "revoke-refresh")
+	c := dial(t, s, agent)
 	s.configMu.Lock()
 	if err := s.control.DeleteNode(context.Background(), "1"); err != nil {
 		t.Fatal(err)

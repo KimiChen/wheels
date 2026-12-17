@@ -3,8 +3,6 @@
 package overview
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 const (
@@ -76,13 +76,8 @@ func LoadConfig(path string) (Config, error) {
 // ParseConfig decodes one JSON document, applies defaults and validates it.
 func ParseConfig(data []byte) (Config, error) {
 	var cfg Config
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := shared.StrictJSON(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse configuration: %w", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return Config{}, errors.New("parse configuration: trailing data after the document")
 	}
 	if err := cfg.normalize(); err != nil {
 		return Config{}, err

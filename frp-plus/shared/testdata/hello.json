@@ -4,14 +4,7 @@
   "method": "hello",
   "params": {
     "schema": 1,
-    "session_id": "example-session-1",
-    "sequence": 1,
-    "collected_at": "2026-09-27T00:00:00Z",
-    "capabilities": [
-      "metrics.v1",
-      "frp.v1",
-      "ping.v1"
-    ],
+    "probe": true,
     "facts": {
       "hostname": {
         "value": "example-node",
@@ -49,30 +42,15 @@
         "value": "192.0.2.10",
         "quality": "ok"
       },
-      "mem_total": {
-        "value": 8589934592,
-        "quality": "ok"
-      },
-      "swap_total": {
-        "value": 0,
-        "quality": "ok"
-      },
-      "disk_total": {
-        "value": 107374182400,
-        "quality": "ok"
-      },
       "ipv6": {
         "value": null,
-        "quality": "unavailable",
-        "reason": "read_error"
+        "quality": "unavailable"
       }
     },
-    "extensions": {
-      "frp": {
-        "version": "0.71.0",
-        "control_state": "disconnected",
-        "proxies": []
-      }
+    "frp": {
+      "control_state": "disconnected",
+      "proxy_total": 2,
+      "proxy_running": 0
     }
   }
 }

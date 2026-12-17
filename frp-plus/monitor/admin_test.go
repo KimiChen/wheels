@@ -72,7 +72,7 @@ func expectStatus(t *testing.T, response *http.Response, want int) {
 
 func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 	s, agent, admin := testAdmin(t)
-	dial(t, s, agent, "private-facts")
+	dial(t, s, agent)
 	for _, path := range []string{"/api/admin/v1/session", "/api/admin/v1/nodes", "/api/admin/v1/probes", "/events/admin"} {
 		expectStatus(t, adminRequest(t, s, "GET", path, "", nil, "", nil), 401)
 	}
@@ -110,7 +110,7 @@ func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 	s, agent, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
-	established := dial(t, s, agent, "rotation-session")
+	established := dial(t, s, agent)
 	headers := http.Header{"Authorization": []string{"Bearer " + agent}}
 	pending, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", headers)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 		t.Fatal("old credential admitted")
 	}
 	r.Body.Close()
-	dial(t, s, rotated["token"], "after-rotation")
+	dial(t, s, rotated["token"])
 	expectStatus(t, adminRequest(t, s, "DELETE", "/api/admin/v1/nodes/1", "", cookie, session.CSRF, nil), 204)
 	creds, err := s.control.Nodes(context.Background())
 	if err != nil || len(creds) != 0 {
@@ -221,20 +221,20 @@ func TestRevokedNodeLateProbeAndAdminSSE(t *testing.T) {
 }
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	s, _, _ := testAdmin(t)
-	report := fixture(t, "hello").Hello.Extensions.FRP
+	report := fixture(t, "hello").Hello.FRP
 	raw, serverID := "example-client", "example-server"
 	online := true
 	count := "123"
 	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Online: true, Counters: shared.TunnelCounters{RXBytes: &count}}}})
 	s.mu.Lock()
 	n := s.nodes["1"]
-	n.frp = summarizeFRP(report)
+	n.frp = report
 	n.conn = &websocket.Conn{}
 	n.metrics = fixture(t, "report-first").Report.Metrics
 	n.metricsAt = time.Now()
 	s.mu.Unlock()
 	out := s.snapshot(time.Now())
-	if out.Nodes[0].FRP != *summarizeFRP(report) || len(s.adminSnapshot().FRP.Proxies) != 1 {
+	if out.Nodes[0].FRP != *report || len(s.adminSnapshot().FRP.Proxies) != 1 {
 		t.Fatalf("unexpected summary %+v", out.Nodes[0].FRP)
 	}
 	data, _ := json.Marshal(out)

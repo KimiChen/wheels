@@ -1,6 +1,9 @@
 package shared
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // Both the regional monitor and the read-only overview use this public schema.
 // A disclosure decision is made on the monitor before serialization. Unknown
@@ -34,8 +37,8 @@ type PublicPlan struct {
 }
 
 // PublicHardware exposes only the hardware and software summary used by public
-// cards and node details. Do not embed Facts or BrowserFacts: they also contain
-// private host identifiers, addresses and the exact kernel version.
+// cards and node details. Do not embed Facts: it also contains private host
+// identifiers, addresses and the exact kernel version.
 type PublicHardware struct {
 	OS           Field[string] `json:"os"`
 	Arch         Field[string] `json:"arch"`
@@ -64,11 +67,27 @@ type PublicMetrics struct {
 	UDP        Field[string]    `json:"udp"`
 	Procs      Field[string]    `json:"procs"`
 }
-type PublicFRP struct {
-	ControlState string `json:"control_state"`
-	ProxyTotal   int    `json:"proxy_total"`
-	ProxyRunning int    `json:"proxy_running"`
+
+// Public converts every uint64 observation to decimal text, which a browser
+// reads without losing precision above 2^53.
+func (m Metrics) Public() PublicMetrics {
+	return PublicMetrics{
+		CPU: m.CPU, Load: m.Load, MemTotal: decimal(m.MemTotal), MemUsed: decimal(m.MemUsed),
+		SwapTotal: decimal(m.SwapTotal), SwapUsed: decimal(m.SwapUsed), DiskTotal: decimal(m.DiskTotal), DiskUsed: decimal(m.DiskUsed),
+		NetRX: decimal(m.NetRX), NetTX: decimal(m.NetTX), NetRXTotal: decimal(m.NetRXTotal), NetTXTotal: decimal(m.NetTXTotal),
+		Uptime: decimal(m.Uptime), TCP: decimal(m.TCP), UDP: decimal(m.UDP), Procs: decimal(m.Procs),
+	}
 }
+
+func decimal(f Field[uint64]) Field[string] {
+	out := Field[string]{Quality: f.Quality}
+	if f.Value != nil {
+		v := strconv.FormatUint(*f.Value, 10)
+		out.Value = &v
+	}
+	return out
+}
+
 type PublicNode struct {
 	ID              string          `json:"id"`
 	Name            string          `json:"name"`
@@ -77,7 +96,7 @@ type PublicNode struct {
 	LastSeen        *time.Time      `json:"last_seen"`
 	MetricsAt       *time.Time      `json:"metrics_at"`
 	IntervalSeconds int             `json:"interval_seconds"`
-	FRP             PublicFRP       `json:"frp"`
+	FRP             FRP             `json:"frp"`
 	Hardware        *PublicHardware `json:"hardware"`
 	Metrics         *PublicMetrics  `json:"metrics"`
 	PublicNote      string          `json:"public_note"`

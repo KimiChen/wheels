@@ -238,20 +238,20 @@ func TestPinnedReferenceFixtures(t *testing.T) {
 			var fields map[string]json.RawMessage
 			mustJSON(t, wire, &fields)
 			for name, expected := range test.Expected {
-				if name == "reason" {
+				if name == "quality" {
 					continue
 				}
 				var field struct {
-					Value           json.RawMessage
-					Quality, Reason string
+					Value   json.RawMessage
+					Quality string
 				}
 				mustJSON(t, fields[name], &field)
 				if string(expected) == "null" {
 					if string(field.Value) != "null" || field.Quality == "ok" {
 						t.Errorf("%s: got %s (%s), expected null", name, field.Value, field.Quality)
 					}
-					if reason := test.Expected["reason"]; reason != nil {
-						compareJSON(t, field.Reason, reason)
+					if quality := test.Expected["quality"]; quality != nil {
+						compareJSON(t, field.Quality, quality)
 					}
 				} else {
 					if field.Quality != "ok" {

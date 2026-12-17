@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -68,13 +67,18 @@ func testConfig(t *testing.T) shared.AgentConfig {
 	if err := os.WriteFile(path, []byte(token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return shared.AgentConfig{Enabled: true, TokenFile: path, IntervalSeconds: 1, AllowInsecureLoopback: true}
+	return shared.AgentConfig{Enabled: true, TokenFile: path, AllowInsecureLoopback: true}
+}
+
+// answerHello accepts a session the way a monitor does: the request id comes
+// back with the sampling interval.
+func answerHello(c *websocket.Conn, f *shared.Frame, interval uint32) error {
+	return c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{ReportInterval: interval}})
 }
 func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 	cfg := testConfig(t)
 	samples := fixtures(t)
 	reports := make(chan *shared.Report, 4)
-	sessions := make(chan string, 4)
 	var connections atomic.Int32
 	var bad atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,12 +102,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 			bad.Store(true)
 			return
 		}
-		sessions <- f.Hello.SessionID
-		if err = c.WriteJSON(struct {
-			JSONRPC string             `json:"jsonrpc"`
-			ID      string             `json:"id"`
-			Result  shared.HelloResult `json:"result"`
-		}{"2.0", f.ID, shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1", "frp.v1"}, ReportInterval: 1}}); err != nil {
+		if err = answerHello(c, f, 1); err != nil {
 			return
 		}
 		_, data, err = c.ReadMessage()
@@ -131,7 +130,8 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 	if err := os.WriteFile(cfg.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := start(context.Background(), cfg, func() shared.FRP { panic("adapter failure") }, samples)
+	summary := shared.FRP{ControlState: "connected", ProxyTotal: 2, ProxyRunning: 1}
+	s, err := start(context.Background(), cfg, func() shared.FRP { return summary }, samples)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 		t.Fatal("latest notification queue grew")
 	}
 	second := take()
-	if first.SessionID == second.SessionID || first.Sequence != 2 || second.Sequence != 2 || second.Extensions != nil || *second.Metrics.Uptime.Value < 101 {
+	if connections.Load() != 2 || *first.FRP != summary || *second.FRP != summary || *second.Metrics.Uptime.Value < 101 {
 		t.Fatalf("reconnect did not send newest sample: %+v", second)
 	}
 	if bad.Load() {
@@ -254,7 +254,6 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 }
 func TestSlowSamplingStillHeartbeats(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.IntervalSeconds = 3600
 	pong := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -271,7 +270,7 @@ func TestSlowSamplingStillHeartbeats(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1"}, ReportInterval: 3600}})
+		_ = answerHello(c, f, 3600)
 		c.SetPingHandler(func(string) error {
 			select {
 			case pong <- struct{}{}:
@@ -317,17 +316,17 @@ func TestTokenPermissionsAndCloseDuringOutage(t *testing.T) {
 	}
 }
 
-func TestStartCompletesDefaults(t *testing.T) {
+func TestStartUsesPlatformCollector(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	cfg.IntervalSeconds = 0
 	s, err := Start(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if s.cfg.IntervalSeconds != 1 {
-		t.Fatalf("missing defaults: %+v", s.cfg)
+	s.Close()
+	cfg.Enabled = false
+	if s, err := Start(context.Background(), cfg, nil); s != nil || err != nil {
+		t.Fatalf("disabled telemetry started: %v", err)
 	}
 }
 
@@ -490,7 +489,7 @@ func TestShortSessionsKeepBackingOff(t *testing.T) {
 		}
 		attempts.Add(1)
 		// Accept hello, then close immediately: a healthy monitor holds sessions.
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1"}, ReportInterval: 1}})
+		_ = answerHello(c, f, 1)
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
@@ -525,7 +524,7 @@ func TestStableSessionsResetBackoff(t *testing.T) {
 			return
 		}
 		attempts.Add(1)
-		if err = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1"}, ReportInterval: 1}}); err != nil {
+		if err = answerHello(c, f, 1); err != nil {
 			return
 		}
 		// Hold the session past minStableSession before closing.
@@ -543,17 +542,20 @@ func TestStableSessionsResetBackoff(t *testing.T) {
 		t.Fatalf("stable sessions did not reset the reconnect backoff: %d attempts in 7s", got)
 	}
 }
-func TestOversizeReportDropsExtensionsOnce(t *testing.T) {
+
+// A monitor restarted with a shorter interval must not wait out the long
+// timer its previous answer left pending.
+func TestNegotiatedIntervalReplacesPendingLongTimer(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.IntervalSeconds = 3600
-	reports := make(chan *shared.Report, 4)
+	reports := make(chan struct{}, 4)
+	var connections atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
 		defer c.Close()
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		c.SetReadDeadline(time.Now().Add(8 * time.Second))
 		_, data, err := c.ReadMessage()
 		if err != nil {
 			return
@@ -562,97 +564,26 @@ func TestOversizeReportDropsExtensionsOnce(t *testing.T) {
 		if err != nil || f.Hello == nil {
 			return
 		}
-		if err = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1", "frp.v1"}, ReportInterval: 3600}}); err != nil {
+		if connections.Add(1) == 1 {
+			// Long enough for the sampler to arm the hour-long timer.
+			_ = answerHello(c, f, 3600)
+			time.Sleep(1500 * time.Millisecond)
 			return
 		}
+		_ = answerHello(c, f, 1)
 		for {
 			_, data, err = c.ReadMessage()
 			if err != nil {
 				return
 			}
-			f, err = shared.DecodeFrame(data)
-			if err != nil || f.Report == nil {
+			if f, err = shared.DecodeFrame(data); err != nil {
 				return
 			}
-			reports <- f.Report
-		}
-	}))
-	defer server.Close()
-	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	small := shared.FRP{Version: "test", ControlState: "connected",
-		Proxies: []shared.Proxy{{Name: "ssh", Type: "tcp", Enabled: true, Status: "running"}}}
-	big := small
-	big.Proxies = make([]shared.Proxy, 0, shared.MaxProxies)
-	for i := 0; i < shared.MaxProxies; i++ {
-		target := strings.Repeat("t", 900)
-		big.Proxies = append(big.Proxies, shared.Proxy{Name: fmt.Sprintf("proxy-%03d-%s", i, strings.Repeat("n", 200)), Type: "tcp", LocalTarget: &target, Enabled: true, Status: "running"})
-	}
-	var useBig atomic.Bool
-	s, err := start(context.Background(), cfg, func() shared.FRP {
-		if useBig.Load() {
-			return big
-		}
-		return small
-	}, fixtures(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	take := func() *shared.Report {
-		select {
-		case r := <-reports:
-			return r
-		case <-time.After(5 * time.Second):
-			t.Fatal("did not receive report")
-			return nil
-		}
-	}
-	first := take()
-	if first.Extensions == nil || first.Extensions.FRP == nil {
-		t.Fatal("small report lost its extensions")
-	}
-	useBig.Store(true)
-	s.sample()
-	second := take()
-	if second.Extensions != nil || second.Facts == nil || second.Metrics == nil {
-		t.Fatalf("oversize report was not degraded to facts+metrics: %+v", second)
-	}
-	if second.SessionID != first.SessionID || second.Sequence != first.Sequence+1 {
-		t.Fatal("degraded retry broke the session")
-	}
-}
-func TestNegotiatedIntervalReplacesPendingLongTimer(t *testing.T) {
-	cfg := testConfig(t)
-	cfg.IntervalSeconds = 3600
-	reports := make(chan struct{}, 4)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		c.SetReadDeadline(time.Now().Add(4 * time.Second))
-		_, data, err := c.ReadMessage()
-		if err != nil {
-			return
-		}
-		f, err := shared.DecodeFrame(data)
-		if err != nil {
-			return
-		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": shared.HelloResult{Schema: 1, SessionID: f.Hello.SessionID, Capabilities: []string{"metrics.v1"}, ReportInterval: 1}})
-		for {
-			_, data, err = c.ReadMessage()
-			if err != nil {
-				return
-			}
-			f, err = shared.DecodeFrame(data)
-			if err != nil || f.Report == nil {
-				return
-			}
-			select {
-			case reports <- struct{}{}:
-			default:
+			if f.Report != nil {
+				select {
+				case reports <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}))
@@ -663,7 +594,7 @@ func TestNegotiatedIntervalReplacesPendingLongTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	deadline := time.After(2500 * time.Millisecond)
+	deadline := time.After(8 * time.Second)
 	for i := 0; i < 2; i++ {
 		select {
 		case <-reports:

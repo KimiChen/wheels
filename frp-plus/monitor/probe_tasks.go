@@ -73,7 +73,7 @@ func (s *Service) readTasks() (*probeBook, error) {
 func (s *Service) parseTasks(data []byte) (*probeBook, error) {
 	invalid := errors.New("invalid local probe task configuration")
 	var cfg probeFile
-	if strictJSON(data, &cfg) != nil {
+	if shared.StrictJSON(data, &cfg) != nil {
 		return nil, invalid
 	}
 	return s.validateTasks(cfg)
@@ -93,7 +93,7 @@ func (s *Service) validateTasks(cfg probeFile) (*probeBook, error) {
 		if _, duplicate := book.Nodes[n.AgentID]; duplicate || n.Tasks == nil {
 			return nil, invalid
 		}
-		params := shared.PingTasks{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: "local-validation", Sequence: 1, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Version: cfg.Version, Tasks: make([]shared.PingTask, 0, len(n.Tasks))}
+		params := shared.PingTasks{Version: cfg.Version, Tasks: make([]shared.PingTask, 0, len(n.Tasks))}
 		for _, task := range n.Tasks {
 			if strings.TrimSpace(task.Name) == "" || len(task.Name) > 128 || strings.ContainsAny(task.Name, "\x00\r\n") {
 				return nil, invalid
@@ -136,16 +136,8 @@ func (s *Service) refreshConfiguration() {
 	s.reloadCredentials()
 	s.reloadTasks()
 }
-func hasCapability(values []string, name string) bool {
-	for _, value := range values {
-		if value == name {
-			return true
-		}
-	}
-	return false
-}
-func sendTasks(c *websocket.Conn, book *probeBook, id, session string, sequence uint64) error {
-	params := shared.PingTasks{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Version: book.Version, Tasks: []shared.PingTask{}}
+func sendTasks(c *websocket.Conn, book *probeBook, id string) error {
+	params := shared.PingTasks{Version: book.Version, Tasks: []shared.PingTask{}}
 	for _, t := range book.Nodes[id] {
 		params.Tasks = append(params.Tasks, shared.PingTask{ID: t.ID, Target: t.Target, Interval: t.Interval})
 	}
@@ -166,14 +158,13 @@ func (s *Service) acceptProbe(id string, c *websocket.Conn, now time.Time, resul
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.nodes[id]
-	if n == nil || n.conn != c || result.SessionID != n.sessionID || result.Sequence <= n.sequence {
+	if n == nil || n.conn != c {
 		return false
 	}
 	book := s.tasks.Load()
 	if result.TaskVersion > book.Version {
 		return false
 	}
-	n.sequence = result.Sequence
 	n.lastSeen = now
 	// Results already in flight during a full-list replacement are discarded.
 	if result.TaskVersion < book.Version {

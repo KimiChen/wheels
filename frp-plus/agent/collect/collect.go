@@ -88,14 +88,10 @@ func newCollector(config Config, deps dependencies) (*Collector, error) {
 func good[T any](value T) shared.Field[T] {
 	return shared.Field[T]{Value: &value, Quality: shared.QualityOK}
 }
-func missing[T any](quality shared.Quality, reason string) shared.Field[T] {
-	return shared.Field[T]{Quality: quality, Reason: reason}
-}
-func unavailable[T any]() shared.Field[T] { return missing[T](shared.QualityUnavailable, "read_error") }
-func unsupported[T any]() shared.Field[T] { return missing[T](shared.QualityUnsupported, "") }
-func warming[T any](reason string) shared.Field[T] {
-	return missing[T](shared.QualityWarmingUp, reason)
-}
+func missing[T any](quality shared.Quality) shared.Field[T] { return shared.Field[T]{Quality: quality} }
+func unavailable[T any]() shared.Field[T]                   { return missing[T](shared.QualityUnavailable) }
+func unsupported[T any]() shared.Field[T]                   { return missing[T](shared.QualityUnsupported) }
+func warming[T any]() shared.Field[T]                       { return missing[T](shared.QualityWarmingUp) }
 func validText(value string) bool {
 	return utf8.ValidString(value) && strings.TrimSpace(value) != "" && len(value) <= shared.MaxStringBytes && !strings.ContainsAny(value, "\x00\r\n")
 }
@@ -235,10 +231,10 @@ func (c *Collector) cpuMetric() shared.Field[float64] {
 	previous := c.cpu
 	c.cpu = &current
 	if previous == nil {
-		return warming[float64]("no_baseline")
+		return warming[float64]()
 	}
 	if current.total <= previous.total || current.idle < previous.idle {
-		return warming[float64]("counter_reset")
+		return warming[float64]()
 	}
 	total := current.total - previous.total
 	idle := satSub(current.idle, previous.idle)

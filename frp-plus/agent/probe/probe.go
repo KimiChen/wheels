@@ -20,12 +20,6 @@ const (
 )
 
 type Config struct{ AllowPrivate bool }
-type Result struct {
-	TaskVersion uint64
-	TaskID      string
-	LatencyMS   float64
-	CollectedAt time.Time
-}
 type dependencies struct {
 	lookup func(context.Context, string) ([]netip.Addr, error)
 	dial   func(context.Context, string, string) (net.Conn, error)
@@ -55,7 +49,7 @@ type Engine struct {
 	batch     context.Context
 	stopBatch context.CancelFunc
 	jobs      chan job
-	results   chan Result
+	results   chan shared.PingResult
 	changed   chan struct{}
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -73,7 +67,7 @@ func New(ctx context.Context, cfg Config) *Engine {
 }
 func newEngine(ctx context.Context, cfg Config, dep dependencies) *Engine {
 	child, cancel := context.WithCancel(ctx)
-	e := &Engine{ctx: child, cancel: cancel, cfg: cfg, dep: dep, jobs: make(chan job), results: make(chan Result, shared.MaxProbeTasks), changed: make(chan struct{}, 1), done: make(chan struct{})}
+	e := &Engine{ctx: child, cancel: cancel, cfg: cfg, dep: dep, jobs: make(chan job), results: make(chan shared.PingResult, shared.MaxProbeTasks), changed: make(chan struct{}, 1), done: make(chan struct{})}
 	e.wg.Add(Workers + 1)
 	go e.guarded(e.schedule)
 	for i := 0; i < Workers; i++ {
@@ -91,22 +85,17 @@ func (e *Engine) guarded(run func()) {
 	}()
 	run()
 }
-func (e *Engine) Close()                 { e.cancel(); <-e.done }
-func (e *Engine) Results() <-chan Result { return e.results }
+func (e *Engine) Close()                            { e.cancel(); <-e.done }
+func (e *Engine) Results() <-chan shared.PingResult { return e.results }
 
-// Replace accepts only a newer complete list. Every old operation is cancelled,
-// including an unchanged target, so no result can cross a task-version boundary.
-func (e *Engine) Replace(list shared.PingTasks) error {
-	if err := list.Validate(); err != nil {
-		return err
-	}
+// Replace installs a complete list the caller has already validated. Every old
+// operation is cancelled, including an unchanged target, so no result can cross
+// a task-version boundary.
+func (e *Engine) Replace(list shared.PingTasks) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.ctx.Err() != nil {
-		return e.ctx.Err()
-	}
-	if list.Version <= e.version {
-		return errors.New("probe task version must increase")
+		return
 	}
 	if e.stopBatch != nil {
 		e.stopBatch()
@@ -129,12 +118,6 @@ drain:
 	case e.changed <- struct{}{}:
 	default:
 	}
-	return nil
-}
-func (e *Engine) Current(version uint64, id string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.current(version, id)
 }
 func (e *Engine) current(version uint64, id string) bool {
 	if e.ctx.Err() != nil || version != e.version {
@@ -196,7 +179,7 @@ func (e *Engine) worker() {
 				}
 				if present {
 					select {
-					case e.results <- Result{j.version, j.spec.ID, latency, at.UTC()}:
+					case e.results <- shared.PingResult{TaskVersion: j.version, TaskID: j.spec.ID, LatencyMS: latency}:
 					default:
 					}
 				}

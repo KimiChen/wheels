@@ -43,8 +43,8 @@ func New(cfg *shared.PublicIPConfig) *Engine {
 		c = *cfg
 		c.Endpoints = append([]string(nil), cfg.Endpoints...)
 	}
-	// Complete is also performed by AgentConfig; local defaults preserve the
-	// disabled snapshot contract for legacy configurations with a nil section.
+	// AgentConfig only completes a section that is present. A missing one still
+	// reports a disabled snapshot, which needs a refresh interval.
 	if c.IntervalSeconds == 0 {
 		c.IntervalSeconds = 1800
 	}
@@ -258,7 +258,7 @@ func (e *Engine) query(ctx context.Context, family int) (string, string) {
 
 func request(ctx context.Context, client *http.Client, endpoint string, family int) (string, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil || req.URL.Fragment != "" || req.URL.RawQuery != "" || req.URL.Opaque != "" {
+	if err != nil {
 		return "", "request_failed"
 	}
 	req.Header.Set("Accept", "text/plain")

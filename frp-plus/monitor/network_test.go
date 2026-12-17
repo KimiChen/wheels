@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -17,35 +16,13 @@ func freshNetwork(now time.Time) shared.NetworkSnapshot {
 	return shared.NetworkSnapshot{IPv4: shared.AddressObservation{State: "fresh", Address: &ip, LastSuccessAt: &at, LastAttemptAt: &at, Source: "https"}, IPv6: shared.AddressObservation{State: "unavailable", Error: "request_failed", LastAttemptAt: &at}, RefreshSeconds: 1800}
 }
 
-func dialNetwork(t *testing.T, s *Service, token, session string) *websocket.Conn {
-	t.Helper()
-	c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", http.Header{"Authorization": []string{"Bearer " + token}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.Close() })
-	h := fixture(t, "hello").Hello
-	h.SessionID = session
-	h.Capabilities = []string{"metrics.v1", "frp.v1", shared.NetworkCapability}
-	send(t, c, "hello", "network-hello", h)
-	var answer struct {
-		Result shared.HelloResult `json:"result"`
-	}
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if err = c.ReadJSON(&answer); err != nil || !hasCapability(answer.Result.Capabilities, shared.NetworkCapability) {
-		t.Fatal("network negotiation failed", err)
-	}
-	return c
-}
-
 func TestNetworkReportPrivateAndIndependentFreshness(t *testing.T) {
 	s, token := testMonitor(t)
-	c := dialNetwork(t, s, token, "network-session")
+	c := dial(t, s, token)
 	s.mu.Lock()
 	seen := s.nodes["1"].lastSeen
 	s.mu.Unlock()
-	r := shared.NetworkReport{Meta: shared.Meta{Schema: 1, SessionID: "network-session", Sequence: 2, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Snapshot: freshNetwork(time.Now())}
-	send(t, c, "network.addresses", "", r)
+	send(t, c, "network.addresses", "", freshNetwork(time.Now()))
 	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].network != nil })
 	s.mu.Lock()
 	n := s.nodes["1"]
@@ -57,46 +34,27 @@ func TestNetworkReportPrivateAndIndependentFreshness(t *testing.T) {
 	if row.Network == nil || row.Network.State != "ready" || *row.Network.IPv4.Address != "8.8.8.8" {
 		t.Fatal("private network missing")
 	}
-	*row.Network.IPv4.Address = "1.1.1.1"
-	s.mu.Lock()
-	if *n.network.IPv4.Address != "8.8.8.8" {
-		t.Error("admin projection aliases live snapshot")
-	}
-	s.mu.Unlock()
 	public, _ := json.Marshal(s.snapshot(time.Now()))
 	if strings.Contains(string(public), "8.8.8.8") || strings.Contains(string(public), `"network"`) || strings.Contains(string(public), `"connection"`) {
 		t.Error("public projection leaked addresses")
 	}
-	metrics := fixture(t, "report-first").Report
-	metrics.SessionID, metrics.Sequence = "network-session", 3
-	send(t, c, "report", "", metrics)
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return n.sequence == 3 })
-	r.Sequence = 3
-	send(t, c, "network.addresses", "", r)
+	invalid := freshNetwork(time.Now())
+	invalid.RefreshSeconds = 1
+	send(t, c, "network.addresses", "", invalid)
+	c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err := c.ReadMessage(); err == nil {
-		t.Fatal("duplicate shared sequence accepted")
+		t.Fatal("invalid address report accepted")
 	}
 }
 
 func TestNetworkAdmissionAndExpiry(t *testing.T) {
 	now := time.Now()
 	c, other := &websocket.Conn{}, &websocket.Conn{}
-	s := &Service{nodes: map[string]*node{"1": {conn: c, networkEnabled: true, sessionID: "owned", sequence: 1}}}
-	r := shared.NetworkReport{Meta: shared.Meta{Schema: 1, SessionID: "owned", Sequence: 2, CollectedAt: now.UTC().Format(time.RFC3339Nano)}, Snapshot: freshNetwork(now)}
-	if s.acceptNetwork("1", other, now, r) {
+	s := &Service{nodes: map[string]*node{"1": {conn: c}}}
+	if s.acceptNetwork("1", other, now, freshNetwork(now)) {
 		t.Fatal("replaced connection accepted")
 	}
-	r.SessionID = "old"
-	if s.acceptNetwork("1", c, now, r) {
-		t.Fatal("old session accepted")
-	}
-	r.SessionID = "owned"
-	s.nodes["1"].networkEnabled = false
-	if s.acceptNetwork("1", c, now, r) {
-		t.Fatal("unnegotiated address accepted")
-	}
-	s.nodes["1"].networkEnabled = true
-	if !s.acceptNetwork("1", c, now, r) {
+	if !s.acceptNetwork("1", c, now, freshNetwork(now)) {
 		t.Fatal("owned report rejected")
 	}
 	if privateNetwork(s.nodes["1"], now.Add(time.Hour+time.Second)).IPv4.State != "stale" {
@@ -106,9 +64,8 @@ func TestNetworkAdmissionAndExpiry(t *testing.T) {
 	if privateNetwork(s.nodes["1"], now).State != "stale" {
 		t.Fatal("offline address stayed ready")
 	}
-	old := &node{}
-	if privateNetwork(old, now).State != "unsupported" {
-		t.Fatal("a node that did not negotiate addresses reported as supported")
+	if privateNetwork(&node{}, now).State != "unavailable" {
+		t.Fatal("a node without a report must wait for one")
 	}
 }
 

@@ -2,7 +2,7 @@ diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
 new file mode 100644
 --- /dev/null
 +++ b/client/monitor_snapshot_test.go
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,88 @@
 +package client
 +
 +import (
@@ -10,12 +10,11 @@ new file mode 100644
 +	"testing"
 +	"time"
 +
-+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 +	"github.com/fatedier/frp/pkg/config/source"
 +	v1 "github.com/fatedier/frp/pkg/config/v1"
 +)
 +
-+func TestMonitorSnapshotIncludesDisabledAndReloadedProxies(t *testing.T) {
++func TestMonitorSnapshotCountsDisabledAndReloadedProxies(t *testing.T) {
 +	disabled := false
 +	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "disabled", Type: "tcp", Enabled: &disabled, ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 8000}}}
 +	src := source.NewConfigSource()
@@ -28,19 +27,17 @@ new file mode 100644
 +		t.Fatal(err)
 +	}
 +	snap := svc.monitorSnapshot()
-+	if snap.ControlState != "connecting" || len(snap.Proxies) != 1 || snap.Proxies[0].LocalTarget != nil || snap.Proxies[0].Enabled || snap.Proxies[0].Status != "disabled" {
++	if snap.ControlState != "connecting" || snap.ProxyTotal != 1 || snap.ProxyRunning != 0 {
 +		t.Fatalf("unexpected snapshot: %+v", snap)
 +	}
-+	if err := (&shared.Extensions{FRP: &snap}).Validate(); err != nil {
++	if err := snap.Validate(); err != nil {
 +		t.Fatal(err)
 +	}
-+	p.Enabled = nil
-+	if err := svc.UpdateConfigSource(common, []v1.ProxyConfigurer{p}, nil); err != nil {
++	if err := svc.UpdateConfigSource(common, []v1.ProxyConfigurer{p, &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "added", Type: "tcp"}}}, nil); err != nil {
 +		t.Fatal(err)
 +	}
-+	next := svc.monitorSnapshot()
-+	if !next.Proxies[0].Enabled || next.Proxies[0].Status != "unknown" {
-+		t.Fatal("reload did not refresh effective snapshot")
++	if next := svc.monitorSnapshot(); next.ProxyTotal != 2 || next.ProxyRunning != 0 {
++		t.Fatalf("reload did not refresh the snapshot: %+v", next)
 +	}
 +}
 +
@@ -52,8 +49,8 @@ new file mode 100644
 +		t.Fatal(err)
 +	}
 +	got := svc.monitorSnapshot()
-+	if len(got.Proxies) != 1 || got.Proxies[0].Name != "web" || !got.Proxies[0].Enabled {
-+		t.Fatalf("lost proxy after source update: %+v", got.Proxies)
++	if got.ProxyTotal != 1 {
++		t.Fatalf("lost proxy after source update: %+v", got)
 +	}
 +}
 +
@@ -97,15 +94,16 @@ new file mode 100644
 diff --git a/client/service.go b/client/service.go
 --- a/client/service.go
 +++ b/client/service.go
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  	"net"
  	"net/http"
  	"os"
 +	"reflect"
++	"slices"
  	"sync"
  	"sync/atomic"
  	"time"
-@@ -29,6 +30,8 @@
+@@ -29,6 +31,8 @@
  	"github.com/samber/lo"
  
  	"github.com/fatedier/frp/client/proxy"
@@ -114,24 +112,16 @@ diff --git a/client/service.go b/client/service.go
  	"github.com/fatedier/frp/pkg/auth"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
-@@ -40,6 +43,7 @@
- 	httppkg "github.com/fatedier/frp/pkg/util/http"
- 	"github.com/fatedier/frp/pkg/util/log"
- 	netpkg "github.com/fatedier/frp/pkg/util/net"
-+	"github.com/fatedier/frp/pkg/util/version"
- 	"github.com/fatedier/frp/pkg/util/wait"
- 	"github.com/fatedier/frp/pkg/util/xlog"
- 	"github.com/fatedier/frp/pkg/vnet"
-@@ -54,6 +58,9 @@
- 		os.Setenv("QUIC_GO_DISABLE_ECN", "true")
+@@ -55,6 +59,9 @@
  	}
  }
-+
+ 
 +// A native config-directory run can host several Services; monitor only one.
 +var telemetryInUse atomic.Bool
- 
++
  type cancelErr struct {
  	Err error
+ }
 @@ -261,6 +268,38 @@
  		return err
  	}
@@ -181,15 +171,15 @@ diff --git a/client/service.go b/client/service.go
  	cfgSource := svr.configSource
  	if cfgSource == nil {
  		return fmt.Errorf("config source is not available")
-@@ -619,3 +661,77 @@
+@@ -619,3 +661,57 @@
  	}
  	return nil
  }
 +
 +// monitorSnapshot is the only adapter from native client internals to monitoring.
-+// No config secrets, plugin options, remote endpoints or error messages cross it.
++// Only the control state and two proxy counts cross it.
 +func (svr *Service) monitorSnapshot() shared.FRP {
-+	out := shared.FRP{Version: version.Full(), ControlState: "connecting", Proxies: []shared.Proxy{}}
++	out := shared.FRP{ControlState: "connecting"}
 +	// Follow the native reload transaction so a handoff cannot pair the
 +	// previous control with the newly published configuration. Release the
 +	// lock before cloning proxy definitions or consulting proxy status.
@@ -220,42 +210,22 @@ diff --git a/client/service.go b/client/service.go
 +		out.ControlState = "unknown"
 +		return out
 +	}
-+	// One extra item makes the shared validator reject an oversized FRP section.
-+	// The reporter can still send host metrics; never silently claim a partial list is complete.
-+	if len(configs) > shared.MaxProxies+1 {
-+		configs = configs[:shared.MaxProxies+1]
++	// The total includes proxies that are disabled or left out of the start list.
++	out.ProxyTotal = uint32(len(configs))
++	if !connected {
++		return out
 +	}
 +	for _, cfg := range configs {
 +		base := cfg.GetBaseConfig()
-+		enabled := base.Enabled == nil || *base.Enabled
-+		if common != nil && len(common.Start) > 0 {
-+			selected := false
-+			for _, name := range common.Start {
-+				if name == base.Name {
-+					selected = true
-+					break
-+				}
-+			}
-+			enabled = enabled && selected
++		if base.Enabled != nil && !*base.Enabled {
++			continue
 +		}
-+		p := shared.Proxy{Name: base.Name, Type: base.Type, Enabled: enabled, Status: "unknown"}
-+		if !enabled {
-+			p.Status = "disabled"
-+		} else if connected {
-+			if status, ok := ctl.pm.GetProxyStatus(base.Name); ok {
-+				switch status.Phase {
-+				case proxy.ProxyPhaseRunning:
-+					p.Status = "running"
-+				case proxy.ProxyPhaseNew, proxy.ProxyPhaseWaitStart:
-+					p.Status = "starting"
-+				case proxy.ProxyPhaseStartErr, proxy.ProxyPhaseCheckFailed:
-+					p.Status = "error"
-+				case proxy.ProxyPhaseClosed:
-+					p.Status = "closed"
-+				}
-+			}
++		if common != nil && len(common.Start) > 0 && !slices.Contains(common.Start, base.Name) {
++			continue
 +		}
-+		out.Proxies = append(out.Proxies, p)
++		if status, ok := ctl.pm.GetProxyStatus(base.Name); ok && status.Phase == proxy.ProxyPhaseRunning {
++			out.ProxyRunning++
++		}
 +	}
 +	return out
 +}
@@ -288,14 +258,14 @@ new file mode 100644
 +		{name: "disable telemetry", change: func(telemetry, _ map[string]any) { telemetry["enabled"] = false }},
 +		{name: "change endpoint", change: func(telemetry, _ map[string]any) { telemetry["endpoint"] = "ws://127.0.0.1:2/agent/v1/ws" }},
 +		{name: "change credential file", change: func(telemetry, _ map[string]any) { telemetry["tokenFile"] = filepath.Join(t.TempDir(), "other.token") }},
-+		{name: "change interval", change: func(telemetry, _ map[string]any) { telemetry["intervalSeconds"] = 2 }},
++		{name: "change interface", change: func(telemetry, _ map[string]any) { telemetry["iface"] = "eth9" }},
 +	}
 +	for _, tc := range tests {
 +		t.Run(tc.name, func(t *testing.T) {
 +			root := t.TempDir()
 +			path := filepath.Join(root, "frpc.json")
 +			discovery := map[string]any{"enabled": false}
-+			telemetry := map[string]any{"enabled": true, "endpoint": "ws://127.0.0.1:1/agent/v1/ws", "tokenFile": filepath.Join(root, "agent.token"), "intervalSeconds": 1, "allowInsecureLoopback": true, "publicIP": discovery}
++			telemetry := map[string]any{"enabled": true, "endpoint": "ws://127.0.0.1:1/agent/v1/ws", "tokenFile": filepath.Join(root, "agent.token"), "allowInsecureLoopback": true, "publicIP": discovery}
 +			object := map[string]any{"name": "before", "type": "tcp", "localIP": "127.0.0.1", "localPort": 8080}
 +			document := map[string]any{"telemetry": telemetry, "proxies": []any{object}}
 +			write := func() {

@@ -80,7 +80,7 @@ func decodeAdmin(w http.ResponseWriter, r *http.Request, target any) bool {
 		return false
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024*1024))
-	if err != nil || strictJSON(data, target) != nil {
+	if err != nil || shared.StrictJSON(data, target) != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return false
 	}
@@ -173,21 +173,21 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 type adminNode struct {
-	ID              string               `json:"id"`
-	Name            string               `json:"name"`
-	Session         string               `json:"session"`
-	Freshness       string               `json:"freshness"`
-	LastSeen        *time.Time           `json:"last_seen"`
-	MetricsAt       *time.Time           `json:"metrics_at"`
-	IntervalSeconds int                  `json:"interval_seconds"`
-	Metrics         *PublicMetrics       `json:"metrics"`
-	FRPSummary      PublicFRP            `json:"frp_summary"`
-	Facts           *shared.BrowserFacts `json:"facts"`
-	Network         *adminNetwork        `json:"network"`
-	Settings        *nodeSettings        `json:"settings"`
-	Billing         *nodeBilling         `json:"billing"`
-	TrafficToday    *nodeToday           `json:"traffic_today"`
-	TrafficPlan     *nodePlan            `json:"traffic_plan"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Session         string         `json:"session"`
+	Freshness       string         `json:"freshness"`
+	LastSeen        *time.Time     `json:"last_seen"`
+	MetricsAt       *time.Time     `json:"metrics_at"`
+	IntervalSeconds int            `json:"interval_seconds"`
+	Metrics         *PublicMetrics `json:"metrics"`
+	FRPSummary      shared.FRP     `json:"frp_summary"`
+	Facts           *shared.Facts  `json:"facts"`
+	Network         *adminNetwork  `json:"network"`
+	Settings        *nodeSettings  `json:"settings"`
+	Billing         *nodeBilling   `json:"billing"`
+	TrafficToday    *nodeToday     `json:"traffic_today"`
+	TrafficPlan     *nodePlan      `json:"traffic_plan"`
 }
 type adminSnapshot struct {
 	ServerID         string                `json:"server_id"`
@@ -270,14 +270,7 @@ func (s *Service) adminSnapshotLocked() adminSnapshot {
 		if n == nil {
 			continue
 		}
-		var facts *shared.BrowserFacts
-		if n.facts != nil {
-			b, err := n.facts.Browser()
-			if err == nil {
-				facts = &b
-			}
-		}
-		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: facts, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
+		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: n.facts, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		row.Network = privateNetwork(n, now)
 		if configs := s.configs.Load(); configs != nil {
 			if config := (*configs)[p.ID]; config != nil {

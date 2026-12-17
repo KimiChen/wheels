@@ -43,10 +43,7 @@ func dialProbes(t *testing.T, s *Service, token string) *websocket.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	h := fixture(t, "hello").Hello
-	h.SessionID = "p2-session"
-	h.Capabilities = []string{"metrics.v1", "frp.v1", "ping.v1"}
-	send(t, c, "hello", "hello-1", h)
+	send(t, c, "hello", "hello-1", fixture(t, "hello").Hello)
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err := c.ReadMessage(); err != nil {
 		t.Fatal(err)
@@ -94,22 +91,17 @@ func TestP2TasksHistoryAndRestart(t *testing.T) {
 	t.Cleanup(s.Close)
 	putTasks(t, s, 2, "192.0.2.21:443")
 	c := dialProbes(t, s, token)
-	p := shared.PingResult{Meta: shared.Meta{Schema: 1, SessionID: "p2-session", Sequence: 2, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, TaskVersion: 2, TaskID: "probe-one", LatencyMS: 12}
-	send(t, c, "ping.result", "", p)
+	p := shared.PingResult{TaskVersion: 2, TaskID: "probe-one", LatencyMS: 12}
+	deliver(t, s, c, "ping.result", p)
 	r := fixture(t, "report-first").Report
-	r.SessionID = "p2-session"
-	r.Sequence = 3
 	rx, tx := uint64(9007199254741000), uint64(9007199254742000)
 	r.Metrics.NetRXTotal = shared.Field[uint64]{Value: &rx, Quality: shared.QualityOK}
 	r.Metrics.NetTXTotal = shared.Field[uint64]{Value: &tx, Quality: shared.QualityOK}
-	send(t, c, "report", "", r)
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].sequence == 3 })
+	deliver(t, s, c, "report", r)
 	rx2, tx2 := rx+17, tx+23
-	r.Sequence = 4
 	r.Metrics.NetRXTotal.Value = &rx2
 	r.Metrics.NetTXTotal.Value = &tx2
-	send(t, c, "report", "", r)
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].sequence == 4 })
+	deliver(t, s, c, "report", r)
 	flushStore(t, s)
 	h := historyResponse(t, s)
 	if h.Storage.State != "ready" || len(h.Probes) != 1 || h.Probes[0].Samples != 1 || *h.Probes[0].FailureRate != 0 {
@@ -132,18 +124,14 @@ func TestP2TasksHistoryAndRestart(t *testing.T) {
 	}
 	putTasks(t, s, 3, "192.0.2.22:443")
 	s.reloadTasks()
-	p.Sequence = 5
-	send(t, c, "ping.result", "", p) // Old in-flight result must not contaminate the replacement.
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].sequence == 5 })
+	deliver(t, s, c, "ping.result", p) // Old in-flight result must not contaminate the replacement.
 	flushStore(t, s)
 	if historyResponse(t, s).Probes[0].Samples != 0 {
 		t.Fatal("new target inherited old result")
 	}
-	p.Sequence = 6
 	p.TaskVersion = 3
 	p.LatencyMS = -1
-	send(t, c, "ping.result", "", p)
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].sequence == 6 })
+	deliver(t, s, c, "ping.result", p)
 	flushStore(t, s)
 	if got := historyResponse(t, s).Probes[0]; got.Samples != 1 || got.Failures != 1 || *got.FailureRate != 100 {
 		t.Fatalf("failure summary: %+v", got)
@@ -239,8 +227,7 @@ func TestLiveProbeTaskReplacementAndCancellation(t *testing.T) {
 			t.Fatalf("probe revision %d not delivered: %v", version, err)
 		}
 		frame, err := shared.DecodeFrame(data)
-		if err != nil || frame.PingTasks == nil || frame.PingTasks.Version != version ||
-			frame.PingTasks.SessionID != "p2-session" || frame.PingTasks.Sequence != version-1 {
+		if err != nil || frame.PingTasks == nil || frame.PingTasks.Version != version {
 			t.Fatalf("incorrect task revision %d", version)
 		}
 		tasks := frame.PingTasks.Tasks

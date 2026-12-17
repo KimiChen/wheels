@@ -46,101 +46,73 @@ func networkReady(ip string) shared.NetworkSnapshot {
 	return value
 }
 
-func TestNetworkFramesFollowTheAcceptedCapability(t *testing.T) {
-	for _, tt := range []struct {
-		name                string
-		accept, wantNetwork bool
-	}{
-		{name: "not-accepted"},
-		{name: "accepted-disabled", accept: true, wantNetwork: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			completed := make(chan error, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-				if err != nil {
-					completed <- err
-					return
-				}
-				defer c.Close()
-				_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-				_, data, err := c.ReadMessage()
-				if err != nil {
-					completed <- err
-					return
-				}
-				frame, err := shared.DecodeFrame(data)
-				if err != nil || frame.Hello == nil {
-					completed <- fmt.Errorf("invalid hello: %v", err)
-					return
-				}
-				offered := false
-				for _, capability := range frame.Hello.Capabilities {
-					offered = offered || capability == shared.NetworkCapability
-				}
-				if !offered || strings.Contains(string(data), `"snapshot"`) {
-					completed <- fmt.Errorf("unexpected network offer/hello data")
-					return
-				}
-				caps := []string{"metrics.v1", "frp.v1"}
-				if tt.accept {
-					caps = append(caps, shared.NetworkCapability)
-				}
-				_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": shared.HelloResult{Schema: 1, SessionID: frame.Hello.SessionID, Capabilities: caps, ReportInterval: 1}})
-				reports, networks, sequence := 0, 0, uint64(1)
-				for reports < 2 {
-					_, data, err = c.ReadMessage()
-					if err != nil {
-						completed <- err
-						return
-					}
-					frame, err = shared.DecodeFrame(data)
-					if err != nil {
-						completed <- err
-						return
-					}
-					if frame.Report != nil {
-						if frame.Report.Sequence <= sequence {
-							completed <- fmt.Errorf("report sequence did not increase")
-							return
-						}
-						sequence = frame.Report.Sequence
-						reports++
-					} else if frame.Network != nil {
-						if !tt.wantNetwork || frame.Network.Sequence <= sequence || frame.Network.Snapshot.IPv4.State != "disabled" {
-							completed <- fmt.Errorf("unexpected network report")
-							return
-						}
-						sequence = frame.Network.Sequence
-						networks++
-					} else {
-						completed <- fmt.Errorf("unexpected frame")
-						return
-					}
-				}
-				if (networks == 1) != tt.wantNetwork {
-					completed <- fmt.Errorf("disabled snapshot was missing or repeated per metric")
-					return
-				}
-				completed <- nil
-			}))
-			defer server.Close()
-			cfg := testConfig(t)
-			cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-			s, err := start(context.Background(), cfg, nil, fixtures(t))
+func TestDisabledSnapshotIsSentOncePerSession(t *testing.T) {
+	completed := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			completed <- err
+			return
+		}
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			completed <- err
+			return
+		}
+		frame, err := shared.DecodeFrame(data)
+		if err != nil || frame.Hello == nil {
+			completed <- fmt.Errorf("invalid hello: %v", err)
+			return
+		}
+		_ = answerHello(c, frame, 1)
+		reports, networks := 0, 0
+		for reports < 2 {
+			_, data, err = c.ReadMessage()
 			if err != nil {
-				t.Fatal(err)
+				completed <- err
+				return
 			}
-			defer s.Close()
-			select {
-			case err := <-completed:
-				if err != nil {
-					t.Fatal(err)
+			frame, err = shared.DecodeFrame(data)
+			if err != nil {
+				completed <- err
+				return
+			}
+			if frame.Report != nil {
+				reports++
+			} else if frame.Network != nil {
+				if frame.Network.IPv4.State != "disabled" {
+					completed <- fmt.Errorf("unexpected network report")
+					return
 				}
-			case <-time.After(4 * time.Second):
-				t.Fatal("negotiation did not finish")
+				networks++
+			} else {
+				completed <- fmt.Errorf("unexpected frame")
+				return
 			}
-		})
+		}
+		if networks != 1 {
+			completed <- fmt.Errorf("disabled snapshot was missing or repeated per metric")
+			return
+		}
+		completed <- nil
+	}))
+	defer server.Close()
+	cfg := testConfig(t)
+	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
+	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	select {
+	case err := <-completed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("session did not finish")
 	}
 }
 
@@ -177,7 +149,7 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": hello.ID, "result": shared.HelloResult{Schema: 1, SessionID: hello.Hello.SessionID, Capabilities: []string{"metrics.v1", shared.NetworkCapability}, ReportInterval: 1}})
+		_ = answerHello(c, hello, 1)
 		for {
 			_, data, err = c.ReadMessage()
 			if err != nil {
@@ -242,7 +214,7 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": hello.ID, "result": shared.HelloResult{Schema: 1, SessionID: hello.Hello.SessionID, Capabilities: []string{"metrics.v1", shared.NetworkCapability}, ReportInterval: 3600}})
+		_ = answerHello(c, hello, 3600)
 		for {
 			_, data, err = c.ReadMessage()
 			if err != nil {
@@ -262,7 +234,6 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 	worker := &testAddressWorker{value: networkState("warming_up")}
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	cfg.IntervalSeconds = 3600
 	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
@@ -278,14 +249,14 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 		}
 	}
 	report, initial := take(), take()
-	if report.Report == nil || initial.Network == nil || report.Report.Sequence != 2 || initial.Network.Sequence != 3 {
-		t.Fatal("initial report/network order broke shared sequence")
+	if report.Report == nil || initial.Network == nil {
+		t.Fatal("a session must open with the report, then the addresses")
 	}
-	collected := s.current().at
+	sampled := s.current().generation
 	worker.set(networkReady("8.8.8.8"))
 	s.publishNetwork()
 	changed := take()
-	if changed.Network == nil || changed.Network.Sequence != 4 || *changed.Network.Snapshot.IPv4.Address != "8.8.8.8" || s.current().at != collected {
+	if changed.Network == nil || *changed.Network.IPv4.Address != "8.8.8.8" || s.current().generation != sampled {
 		t.Fatal("network update sampled/refreshed metrics or broke writer")
 	}
 	select {
@@ -305,7 +276,7 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	connections := atomic.Int32{}
 	firstDone := make(chan struct{}, 1)
-	latest := make(chan shared.NetworkReport, 1)
+	latest := make(chan shared.NetworkSnapshot, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
@@ -321,7 +292,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": hello.ID, "result": shared.HelloResult{Schema: 1, SessionID: hello.Hello.SessionID, Capabilities: []string{"metrics.v1", shared.NetworkCapability}, ReportInterval: 3600}})
+		_ = answerHello(c, hello, 3600)
 		connection := connections.Add(1)
 		for {
 			_, data, err = c.ReadMessage()
@@ -346,7 +317,6 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	worker := &testAddressWorker{value: networkReady("1.1.1.1")}
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	cfg.IntervalSeconds = 3600
 	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +333,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	}
 	select {
 	case report := <-latest:
-		if report.Sequence != 3 || *report.Snapshot.IPv4.Address != "8.8.8.8" {
+		if *report.IPv4.Address != "8.8.8.8" {
 			t.Fatal("reconnect replayed old address or queued frames")
 		}
 	case <-time.After(5 * time.Second):

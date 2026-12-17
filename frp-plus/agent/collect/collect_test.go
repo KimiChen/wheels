@@ -24,7 +24,7 @@ func TestReadFailuresPreserveRateBaselines(t *testing.T) {
 	fake := newFake()
 	c := fake.collector(t, "")
 	first := c.Metrics()
-	if first.CPU.Reason != "no_baseline" || first.NetRX.Reason != "no_baseline" {
+	if first.CPU.Quality != shared.QualityWarmingUp || first.NetRX.Quality != shared.QualityWarmingUp {
 		t.Fatal("first rates must be unknown")
 	}
 	cpu, network := fake.files["/proc/stat"], fake.files["/proc/net/dev"]
@@ -52,7 +52,7 @@ func TestNetworkResetAndClock(t *testing.T) {
 	fake.now = fake.now.Add(time.Second)
 	fake.files["/proc/net/dev"] = netText(map[string][2]uint64{"eth0": {10, 20}})
 	reset := c.Metrics()
-	if reset.NetRX.Reason != "counter_reset" {
+	if reset.NetRX.Quality != shared.QualityWarmingUp {
 		t.Fatalf("missing rollback: %+v", reset.NetRX)
 	}
 	fake.now = fake.now.Add(time.Second)
@@ -61,12 +61,12 @@ func TestNetworkResetAndClock(t *testing.T) {
 	fake.now = fake.now.Add(time.Second)
 	fake.files["/proc/sys/kernel/random/boot_id"] = "second-boot"
 	reboot := c.Metrics()
-	if reboot.NetRX.Reason != "counter_reset" || *reboot.BootID.Value == *first.BootID.Value {
+	if reboot.NetRX.Quality != shared.QualityWarmingUp || *reboot.BootID.Value == *first.BootID.Value {
 		t.Fatal("boot change reused network baseline")
 	}
 	fake.files["/proc/net/dev"] = netText(map[string][2]uint64{"eth0": {210, 420}})
 	frozen := c.Metrics()
-	if frozen.NetRX.Quality != shared.QualityUnavailable || frozen.NetTX.Quality != shared.QualityUnavailable || frozen.NetRX.Reason != "" {
+	if frozen.NetRX.Quality != shared.QualityUnavailable || frozen.NetTX.Quality != shared.QualityUnavailable {
 		t.Fatal("equal monotonic timestamps produced a rate")
 	}
 	expectValue(t, frozen.NetRXTotal, uint64(210))
@@ -192,7 +192,7 @@ func TestFactsDoNotAdvanceBaselinesAndMissingFacts(t *testing.T) {
 	fake := newFake()
 	c := fake.collector(t, "")
 	c.Facts()
-	if m := c.Metrics(); m.CPU.Reason != "no_baseline" || m.NetRX.Reason != "no_baseline" {
+	if m := c.Metrics(); m.CPU.Quality != shared.QualityWarmingUp || m.NetRX.Quality != shared.QualityWarmingUp {
 		t.Fatal("Facts advanced a rate baseline")
 	}
 	delete(fake.files, "/proc/cpuinfo")
@@ -303,7 +303,7 @@ func TestNativeContract(t *testing.T) {
 		if m.CPU.Quality != shared.QualityUnsupported || f.Hostname.Quality != shared.QualityUnsupported {
 			t.Fatal("non-Linux needs explicit unsupported fields")
 		}
-	} else if m.CPU.Reason != "no_baseline" || m.MemTotal.Value == nil {
+	} else if m.CPU.Quality != shared.QualityWarmingUp || m.MemTotal.Value == nil {
 		t.Fatal("Linux native smoke collection failed")
 	}
 }

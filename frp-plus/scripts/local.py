@@ -215,7 +215,7 @@ def render_telemetry(config, directory, *, endpoint, ca_file="", probes=False,
     q = lambda name: toml_value(str(directory / name))
     return ('\n[telemetry]\nenabled = true\n'
             f'endpoint = {toml_value(endpoint)}\n'
-            f'tokenFile = {q("agent.token")}\nintervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
+            f'tokenFile = {q("agent.token")}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
             f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\nprobeEnabled = {str(probes).lower()}\nprobeAllowPrivate = {str(allow_private_probes).lower()}\n'
             + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
 

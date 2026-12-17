@@ -31,7 +31,6 @@ from smoke import (Child, LOOPBACK, SmokeFailure, child_environment, echo_matche
                    echo_server, interrupted, positive_timeout, reserve_port,
                    wait_for, write_private)
 
-CAPABILITY = "network.addresses.v1"
 ANSWERS = {4: "8.8.8.8", 6: "2606:4700:4700::1111"}
 
 
@@ -159,8 +158,8 @@ class Capture:
         self.listener.listen(4)
         self.listener.settimeout(.2)
         self.port = self.listener.getsockname()[1]
-        self.connection, self.session, self.fault = None, None, None
-        self.stopped, self.reports, self.sequence = False, 0, 0
+        self.connection, self.greeted, self.fault = None, False, None
+        self.stopped, self.reports = False, 0
         self.thread = threading.Thread(target=self._accept, daemon=True)
         self.thread.start()
 
@@ -178,38 +177,28 @@ class Capture:
         if self.token in json.dumps(frame):
             raise SmokeFailure("telemetry leaked its authentication token")
         method, params = frame.get("method"), frame["params"]
-        session, sequence = params.get("session_id"), params.get("sequence")
-        if (params.get("schema") != 1 or not isinstance(session, str) or not session
-                or type(sequence) is not int or not 0 < sequence < 2 ** 64):
-            raise SmokeFailure("address peer received invalid observation metadata")
         with self.lock:
             if method == "hello":
-                offered = params.get("capabilities", [])
-                if self.session is not None or sequence != 1 or not {"metrics.v1", CAPABILITY} <= set(offered):
-                    raise SmokeFailure("native address capability was not negotiated")
-                self.session, self.sequence = session, 1
+                if self.greeted or params.get("schema") != 1:
+                    raise SmokeFailure("address peer received an invalid hello")
+                self.greeted = True
                 self.facts = copy.deepcopy(params.get("facts"))
-                reply = {"jsonrpc": "2.0", "id": frame["id"], "result": {
-                    "schema": 1, "session_id": session,
-                    "capabilities": [c for c in offered if c in ("metrics.v1", "frp.v1", CAPABILITY)],
-                    "report_interval": 1}}
+                reply = {"jsonrpc": "2.0", "id": frame["id"], "result": {"report_interval": 1}}
                 connection.sendall(ws_frame(json.dumps(reply).encode()))
                 return
-            if session != self.session or sequence <= self.sequence:
-                raise SmokeFailure("address and metrics observations lost session or sequence ownership")
-            self.sequence = sequence
+            if not self.greeted:
+                raise SmokeFailure("address peer received an observation before hello")
             if method == "report":
                 if not isinstance(params.get("metrics"), dict) or not isinstance(params.get("facts"), dict):
                     raise SmokeFailure("host observations disappeared during address queries")
                 self.reports += 1
                 self.facts = copy.deepcopy(params["facts"])
             elif method == "network.addresses":
-                value = params.get("snapshot")
-                if not isinstance(value, dict) or not all(isinstance(value.get(k), dict) for k in ("ipv4", "ipv6")):
+                if not all(isinstance(params.get(k), dict) for k in ("ipv4", "ipv6")):
                     raise SmokeFailure("native address snapshot was invalid")
-                self.network = copy.deepcopy(value)
+                self.network = copy.deepcopy(params)
             else:
-                raise SmokeFailure("address peer received an unnegotiated method")
+                raise SmokeFailure("address peer received an unexpected method")
 
     def _accept(self):
         while not self.stopped:
@@ -236,7 +225,7 @@ class Capture:
                 connection.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                     "Connection: Upgrade\r\n" + f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
                 with self.lock:
-                    self.connection, self.session, self.network = connection, None, None
+                    self.connection, self.greeted, self.network = connection, False, None
                 connection.settimeout(.25)
 
                 def control(opcode, payload):
@@ -263,7 +252,7 @@ class Capture:
             finally:
                 with self.lock:
                     if self.connection is connection:
-                        self.connection, self.session = None, None
+                        self.connection, self.greeted = None, False
                 if connection is not None:
                     connection.close()
                 raw.close()
@@ -389,7 +378,7 @@ def run(agent, server, timeout):
         base = (f'serverAddr = "{LOOPBACK}"\nserverPort = {control_port}\nloginFailExit = false\n'
             f'auth.token = {json.dumps(frp_token)}\nlog.level = "error"\nstore.path = {json.dumps(str(store))}\n'
             f'[telemetry]\nenabled = true\nendpoint = "wss://127.0.0.1:{peer.port}/agent/v1/ws"\n'
-            f'tokenFile = {json.dumps(str(token_file))}\ncaFile = {json.dumps(str(certificate))}\nintervalSeconds = 1\n')
+            f'tokenFile = {json.dumps(str(token_file))}\ncaFile = {json.dumps(str(certificate))}\n')
 
         def launch(mode="enabled"):
             public = (f'\n[telemetry.publicIP]\nenabled = {str(mode == "enabled").lower()}\nintervalSeconds = 30\n'

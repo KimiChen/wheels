@@ -78,7 +78,7 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 	m.CPU = field(20.0)
 	m.MemUsed = field(uint64(200))
 	s.Accept("1", at.Add(time.Second), m)
-	m.CPU = shared.Field[float64]{Quality: shared.QualityUnavailable, Reason: "read_error"}
+	m.CPU = shared.Field[float64]{Quality: shared.QualityUnavailable}
 	s.Accept("1", at.Add(2*time.Second), m)
 	flush(t, s)
 	h, err := s.History(context.Background(), "1", at, at.Add(3*time.Minute), time.Minute)

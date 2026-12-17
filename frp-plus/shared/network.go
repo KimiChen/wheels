@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-const NetworkCapability = "network.addresses.v1"
-
 // PublicIPConfig is an explicit local startup option. Nil and disabled configs
 // perform no outbound discovery. Queries do not reuse monitor credentials/CA.
 type PublicIPConfig struct {
@@ -82,21 +80,6 @@ type NetworkSnapshot struct {
 	IPv4           AddressObservation `json:"ipv4"`
 	IPv6           AddressObservation `json:"ipv6"`
 	RefreshSeconds uint32             `json:"refresh_seconds"`
-}
-
-type NetworkReport struct {
-	Meta
-	Snapshot NetworkSnapshot `json:"snapshot"`
-}
-
-func (r NetworkReport) Validate() error {
-	if err := r.Meta.Validate(); err != nil {
-		return err
-	}
-	if r.Sequence < 2 {
-		return errors.New("address report must follow hello")
-	}
-	return r.Snapshot.Validate()
 }
 
 func (s NetworkSnapshot) Validate() error {

@@ -27,19 +27,18 @@ func TestPublicAddressRanges(t *testing.T) {
 
 func TestNetworkFrameStrictContract(t *testing.T) {
 	v4, v6 := testAddress("8.8.8.8"), testAddress("2606:4700:4700::1111")
-	r := NetworkReport{Meta: Meta{Schema: 1, SessionID: "network-session", Sequence: 2, CollectedAt: time.Now().UTC().Format(time.RFC3339Nano)}, Snapshot: NetworkSnapshot{IPv4: v4, IPv6: v6, RefreshSeconds: 1800}}
+	r := NetworkSnapshot{IPv4: v4, IPv6: v6, RefreshSeconds: 1800}
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []func(*NetworkReport){
-		func(r *NetworkReport) { r.Sequence = 1 },
-		func(r *NetworkReport) { r.Snapshot.RefreshSeconds = 1 },
-		func(r *NetworkReport) { ip := "10.0.0.1"; r.Snapshot.IPv4.Address = &ip },
-		func(r *NetworkReport) { r.Snapshot.IPv6 = r.Snapshot.IPv4 },
-		func(r *NetworkReport) { r.Snapshot.IPv4.State = "warming_up" },
-		func(r *NetworkReport) { r.Snapshot.IPv4.LastSuccessAt = nil },
-		func(r *NetworkReport) { r.Snapshot.IPv4.Error = "raw-secret-error" },
-		func(r *NetworkReport) { ip := "::ffff:8.8.8.8"; r.Snapshot.IPv6.Address = &ip },
+	for _, change := range []func(*NetworkSnapshot){
+		func(r *NetworkSnapshot) { r.RefreshSeconds = 1 },
+		func(r *NetworkSnapshot) { ip := "10.0.0.1"; r.IPv4.Address = &ip },
+		func(r *NetworkSnapshot) { r.IPv6 = r.IPv4 },
+		func(r *NetworkSnapshot) { r.IPv4.State = "warming_up" },
+		func(r *NetworkSnapshot) { r.IPv4.LastSuccessAt = nil },
+		func(r *NetworkSnapshot) { r.IPv4.Error = "raw-secret-error" },
+		func(r *NetworkSnapshot) { ip := "::ffff:8.8.8.8"; r.IPv6.Address = &ip },
 	} {
 		bad := r
 		change(&bad)
@@ -53,19 +52,18 @@ func TestNetworkFrameStrictContract(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	for _, bad := range []string{
-		strings.Replace(string(data), `"snapshot":{`, `"snapshot":{"secret":"value",`, 1),
-		strings.Replace(string(data), `"refresh_seconds":1800`, `"refresh_seconds":1800,"refresh_seconds":1800`, 1),
+		strings.Replace(string(data), `"params":{`, `"params":{"secret":"value",`, 1),
 		strings.Replace(string(data), `"source":"https"`, `"source":"https","extra":null`, 1),
 	} {
 		if _, err := DecodeFrame([]byte(bad)); err == nil {
-			t.Fatal("unknown or duplicate nested field accepted")
+			t.Fatal("unknown field accepted")
 		}
 	}
 	stale := v4
 	stale.State = "stale"
 	stale.Error = "timeout"
-	r.Snapshot.IPv4 = stale
-	r.Snapshot.IPv6 = AddressObservation{State: "disabled"}
+	r.IPv4 = stale
+	r.IPv6 = AddressObservation{State: "disabled"}
 	if err := r.Validate(); err != nil {
 		t.Fatal("stale/disabled observation rejected", err)
 	}

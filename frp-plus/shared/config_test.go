@@ -7,7 +7,7 @@ import (
 
 func TestMonitorConfigurationBoundary(t *testing.T) {
 	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", TokenFile: "token"}
-	if err := a.Complete(); err != nil || a.IntervalSeconds != 1 {
+	if err := a.Complete(); err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
 	for _, endpoint := range []string{"ws://monitor.example.invalid/agent/v1/ws", "ws://localhost/agent/v1/ws", "wss://user:secret@monitor.example.invalid/agent/v1/ws", "wss://monitor.example.invalid/agent/v1/ws?token=secret", "wss://monitor.example.invalid/other", "wss://monitor.example.invalid:0/agent/v1/ws"} {

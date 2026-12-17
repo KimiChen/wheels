@@ -8,8 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -57,7 +55,6 @@ type observation struct {
 	facts      shared.Facts
 	metrics    shared.Metrics
 	frp        *shared.FRP
-	at         time.Time
 	generation uint64
 }
 type addressWorker interface {
@@ -66,7 +63,6 @@ type addressWorker interface {
 }
 type networkObservation struct {
 	snapshot   shared.NetworkSnapshot
-	at         time.Time
 	generation uint64
 }
 type Service struct {
@@ -97,9 +93,6 @@ type Service struct {
 func Start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP) (*Service, error) {
 	if !cfg.Enabled {
 		return nil, nil
-	}
-	if err := cfg.Complete(); err != nil {
-		return nil, errors.New("invalid telemetry configuration")
 	}
 	c, err := collect.New(collect.Config{Iface: cfg.Iface, Version: shared.Version})
 	if err != nil {
@@ -133,12 +126,14 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
 	}
-	s.latestNetwork = networkObservation{snapshot: s.addresses.Snapshot(), at: time.Now().UTC(), generation: 1}
+	s.latestNetwork = networkObservation{snapshot: s.addresses.Snapshot(), generation: 1}
 	if cfg.PublicIP != nil && cfg.PublicIP.Enabled {
 		s.wg.Add(1)
 		go s.guarded(s.addressLoop)
 	}
-	s.interval.Store(int64(cfg.IntervalSeconds))
+	// The monitor names the interval in its answer to hello. Until then one
+	// second gives the rate fields a baseline before the first report.
+	s.interval.Store(1)
 	s.wg.Add(2)
 	go s.guarded(s.sampleLoop)
 	go s.guarded(s.connectLoop)
@@ -208,7 +203,7 @@ func (s *Service) Close() {
 	}
 }
 func (s *Service) sample() {
-	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), frp: s.frpSnapshot(), at: time.Now().UTC()}
+	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), frp: s.frpSnapshot()}
 	if value.facts.Validate() != nil || value.metrics.Validate() != nil {
 		if s.sampleWarn.allow(time.Now(), 5*time.Minute) {
 			log.Warnf("frp-plus telemetry keeps dropping invalid local samples")
@@ -225,27 +220,12 @@ func (s *Service) sample() {
 	default:
 	}
 }
-func (s *Service) frpSnapshot() (out *shared.FRP) {
+func (s *Service) frpSnapshot() *shared.FRP {
 	if s.snapshot == nil {
 		return nil
 	}
-	// A faulty adapter must not turn a telemetry sample into a process-wide panic.
-	defer func() {
-		if recover() != nil {
-			out = nil
-		}
-	}()
 	got := s.snapshot()
-	if (&shared.Extensions{FRP: &got}).Validate() == nil {
-		return &got
-	}
-	return nil
-}
-func extension(frp *shared.FRP) *shared.Extensions {
-	if frp == nil {
-		return nil
-	}
-	return &shared.Extensions{FRP: frp}
+	return &got
 }
 
 func (s *Service) sampleLoop() {
@@ -284,11 +264,7 @@ func (s *Service) publishNetwork() {
 	// same lock so an earlier detached snapshot cannot overwrite a newer one
 	// after another callback has already published it.
 	s.mu.Lock()
-	value := networkObservation{snapshot: s.addresses.Snapshot(), at: time.Now().UTC()}
-	if value.snapshot.Validate() != nil {
-		s.mu.Unlock()
-		return
-	}
+	value := networkObservation{snapshot: s.addresses.Snapshot()}
 	value.generation = s.latestNetwork.generation + 1
 	s.latestNetwork = value
 	s.mu.Unlock()
@@ -381,35 +357,18 @@ func (s *Service) connect() (bool, bool) {
 		s.mu.Unlock()
 	}()
 	c.SetReadLimit(shared.MaxFrameBytes)
-	var nonce [24]byte
-	if _, err = rand.Read(nonce[:]); err != nil {
-		return false, false
-	}
-	session := hex.EncodeToString(nonce[:])
 	current := s.current()
-	hello := shared.Hello{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: 1, CollectedAt: current.at.Format(time.RFC3339Nano)}, Capabilities: []string{"metrics.v1", "frp.v1", shared.NetworkCapability}, Facts: current.facts, Extensions: extension(current.frp)}
-	if s.cfg.ProbeEnabled {
-		hello.Capabilities = append(hello.Capabilities, "ping.v1")
-	}
-	if hello.Validate() != nil {
-		return false, false
-	}
+	hello := shared.Hello{Schema: shared.SchemaVersion, Probe: s.cfg.ProbeEnabled, Facts: current.facts, FRP: current.frp}
 	if writeFrame(c, "hello", "hello", hello) != nil {
 		return false, false
 	}
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	kind, data, err := c.ReadMessage()
-	if err != nil || kind != websocket.TextMessage {
-		return false, false
-	}
 	var answer struct {
-		JSONRPC string             `json:"jsonrpc"`
-		ID      string             `json:"id"`
-		Result  shared.HelloResult `json:"result"`
+		Result shared.HelloResult `json:"result"`
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&answer) != nil || decoder.Decode(new(any)) != io.EOF || answer.JSONRPC != "2.0" || answer.ID != "hello" || answer.Result.Validate() != nil || answer.Result.SessionID != session || !capabilities(answer.Result.Capabilities, s.cfg.ProbeEnabled) {
+	// A monitor that refuses the hello closes the connection or answers without
+	// a result; both leave the interval at zero.
+	if c.ReadJSON(&answer) != nil || answer.Result.ReportInterval == 0 {
 		return false, false
 	}
 	negotiated := int64(answer.Result.ReportInterval)
@@ -424,96 +383,44 @@ func (s *Service) connect() (bool, bool) {
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(15 * time.Second)) })
 	var probes *probe.Engine
-	var results <-chan probe.Result
-	networkAccepted := false
-	for _, capability := range answer.Result.Capabilities {
-		if capability == shared.NetworkCapability {
-			networkAccepted = true
-		}
-		if capability == "ping.v1" {
-			probes = probe.New(s.ctx, probe.Config{AllowPrivate: s.cfg.ProbeAllowPrivate})
-			results = probes.Results()
-			defer probes.Close()
-		}
+	var results <-chan shared.PingResult
+	if s.cfg.ProbeEnabled {
+		probes = probe.New(s.ctx, probe.Config{AllowPrivate: s.cfg.ProbeAllowPrivate})
+		results = probes.Results()
+		defer probes.Close()
 	}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
 		defer c.Close()
-		var taskSequence uint64
-		burst, rate := float64(4), float64(1)
-		taskBudget, replenished := burst, time.Now()
 		for {
-			kind, data, err := c.ReadMessage()
+			_, data, err := c.ReadMessage()
 			if err != nil {
 				return
 			}
-			if kind != websocket.TextMessage {
-				return
-			}
-			now := time.Now()
-			taskBudget += now.Sub(replenished).Seconds() * rate
-			if taskBudget > burst {
-				taskBudget = burst
-			}
-			replenished = now
-			if taskBudget < 1 {
-				return
-			}
-			taskBudget--
+			// Probe tasks are the only frames a monitor sends after the handshake.
 			frame, err := shared.DecodeFrame(data)
-			if err != nil {
+			if err != nil || frame.PingTasks == nil || probes == nil {
 				return
 			}
-			switch {
-			case frame.PingTasks != nil && probes != nil:
-				if frame.PingTasks.SessionID != session || frame.PingTasks.Sequence <= taskSequence || probes.Replace(*frame.PingTasks) != nil {
-					return
-				}
-				taskSequence = frame.PingTasks.Sequence
-			default:
-				return
-			}
-			_ = c.SetReadDeadline(now.Add(15 * time.Second))
+			probes.Replace(*frame.PingTasks)
+			_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 		}
 	}()
 	defer func() { c.Close(); <-readDone }()
-	sequence, lastGeneration, lastNetworkGeneration := uint64(1), uint64(0), uint64(0)
+	var lastGeneration, lastNetworkGeneration uint64
 	send := func() bool {
-		latest := s.current()
-		if latest.generation != lastGeneration {
-			if !nextSequence(&sequence) {
+		if latest := s.current(); latest.generation != lastGeneration {
+			if writeFrame(c, "report", "", shared.Report{Facts: &latest.facts, Metrics: &latest.metrics, FRP: latest.frp}) != nil {
 				return false
-			}
-			report := shared.Report{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Facts: &latest.facts, Metrics: &latest.metrics, Extensions: extension(latest.frp)}
-			if report.Validate() != nil {
-				return false
-			}
-			if err := writeFrame(c, "report", "", report); err != nil {
-				// FRP extensions are the only field that can push a report past the
-				// frame limit; drop them and retry once before giving up.
-				if !errors.Is(err, errFrameTooLarge) || report.Extensions == nil {
-					return false
-				}
-				report.Extensions = nil
-				if writeFrame(c, "report", "", report) != nil {
-					return false
-				}
 			}
 			lastGeneration = latest.generation
 		}
-		if networkAccepted {
-			latest := s.currentNetwork()
-			if latest.generation != lastNetworkGeneration {
-				if !nextSequence(&sequence) {
-					return false
-				}
-				report := shared.NetworkReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: latest.at.Format(time.RFC3339Nano)}, Snapshot: latest.snapshot}
-				if report.Validate() != nil || writeFrame(c, "network.addresses", "", report) != nil {
-					return false
-				}
-				lastNetworkGeneration = latest.generation
+		if latest := s.currentNetwork(); latest.generation != lastNetworkGeneration {
+			if writeFrame(c, "network.addresses", "", latest.snapshot) != nil {
+				return false
 			}
+			lastNetworkGeneration = latest.generation
 		}
 		return true
 	}
@@ -537,56 +444,19 @@ func (s *Service) connect() (bool, bool) {
 				return stable(), false
 			}
 		case result := <-results:
-			if !probes.Current(result.TaskVersion, result.TaskID) {
-				continue
-			}
-			if !nextSequence(&sequence) {
-				return stable(), false
-			}
-			payload := shared.PingResult{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: sequence, CollectedAt: result.CollectedAt.Format(time.RFC3339Nano)}, TaskVersion: result.TaskVersion, TaskID: result.TaskID, LatencyMS: result.LatencyMS}
-			if payload.Validate() != nil || writeFrame(c, "ping.result", "", payload) != nil {
+			if writeFrame(c, "ping.result", "", result) != nil {
 				return stable(), false
 			}
 		}
 	}
 }
-func capabilities(c []string, probeEnabled bool) bool {
-	metrics := false
-	for _, v := range c {
-		if v == "metrics.v1" {
-			metrics = true
-		} else if v != "frp.v1" && v != shared.NetworkCapability && (v != "ping.v1" || !probeEnabled) {
-			return false
-		}
-	}
-	return metrics
-}
-
-func nextSequence(sequence *uint64) bool {
-	if *sequence == ^uint64(0) {
-		return false
-	}
-	*sequence++
-	return true
-}
-
-// errFrameTooLarge marks a frame that exceeds shared.MaxFrameBytes before any
-// byte was written, so callers may safely retry with a smaller payload.
-var errFrameTooLarge = errors.New("telemetry frame exceeds the protocol byte limit")
 
 func writeFrame(c *websocket.Conn, method, id string, params any) error {
-	data, err := json.Marshal(struct {
+	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return c.WriteJSON(struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      string `json:"id,omitempty"`
 		Method  string `json:"method"`
 		Params  any    `json:"params"`
 	}{"2.0", id, method, params})
-	if err != nil {
-		return errors.New("invalid telemetry frame")
-	}
-	if len(data) > shared.MaxFrameBytes {
-		return errFrameTooLarge
-	}
-	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return c.WriteMessage(websocket.TextMessage, data)
 }

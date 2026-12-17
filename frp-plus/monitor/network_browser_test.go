@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,27 +42,24 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 	if _, err = s.control.UpdateNode(ctx, "1", cfg, nil, false, n.ConfigRevision); err != nil || s.refreshNodes(ctx) != nil {
 		t.Fatal("cannot configure private network browser node")
 	}
-	const session = "network-browser-session"
-	c := dialNetwork(t, s, token, session)
+	c := dial(t, s, token)
 	metrics := *fixture(t, "report-first").Report
-	metrics.SessionID, metrics.Sequence = session, 2
-	metrics.CollectedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	facts := fixture(t, "hello").Hello.Facts
 	localIP := "10.0.2.2"
 	facts.IPv4 = shared.Field[string]{Value: &localIP, Quality: shared.QualityOK}
-	facts.IPv6 = shared.Field[string]{Quality: shared.QualityUnavailable, Reason: "read_error"}
+	facts.IPv6 = shared.Field[string]{Quality: shared.QualityUnavailable}
 	metrics.Facts = &facts
 	send(t, c, "report", "", metrics)
 	now := time.Now()
-	addresses := shared.NetworkReport{Meta: shared.Meta{Schema: shared.SchemaVersion, SessionID: session, Sequence: 3, CollectedAt: now.UTC().Format(time.RFC3339Nano)}, Snapshot: freshNetwork(now)}
-	send(t, c, "network.addresses", "", addresses)
+	send(t, c, "network.addresses", "", freshNetwork(now))
 	eventually(t, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.nodes["1"].sequence == 3 && s.nodes["1"].network != nil
+		return s.nodes["1"].metrics != nil && s.nodes["1"].network != nil
 	})
 	// Consume server control frames so Gorilla's ping handler answers the real
-	// heartbeat. A single data writer owns the shared observation sequence.
+	// heartbeat. A single goroutine writes the reports.
+	var written atomic.Int64
 	if err = c.SetReadDeadline(time.Time{}); err != nil {
 		t.Fatal("cannot start network browser heartbeat reader")
 	}
@@ -83,14 +81,11 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 		defer close(writerDone)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-		sequence := uint64(3)
 		for {
 			select {
 			case <-writerCtx.Done():
 				return
-			case now := <-ticker.C:
-				sequence++
-				metrics.Sequence, metrics.CollectedAt = sequence, now.UTC().Format(time.RFC3339Nano)
+			case <-ticker.C:
 				if err := c.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
 					writerFailed <- struct{}{}
 					return
@@ -105,6 +100,7 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 					}
 					return
 				}
+				written.Add(1)
 			}
 		}
 	}()
@@ -164,7 +160,7 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 	}
 	s.mu.Lock()
 	live := s.nodes["1"]
-	stillFresh := live.conn != nil && live.sessionID == session && live.sequence >= 20 && time.Since(live.metricsAt) < 3*time.Second
+	stillFresh := live.conn != nil && written.Load() >= 17 && time.Since(live.metricsAt) < 3*time.Second
 	s.mu.Unlock()
 	if !stillFresh {
 		t.Fatal("network browser did not retain a live fresh reporting session through both refreshes")

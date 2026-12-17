@@ -43,7 +43,7 @@ func fixture(t *testing.T, name string) *shared.Frame {
 	}
 	return f
 }
-func dial(t *testing.T, s *Service, token, session string) *websocket.Conn {
+func dial(t *testing.T, s *Service, token string) *websocket.Conn {
 	t.Helper()
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+token)
@@ -53,17 +53,31 @@ func dial(t *testing.T, s *Service, token, session string) *websocket.Conn {
 	}
 	t.Cleanup(func() { c.Close() })
 	h := fixture(t, "hello").Hello
-	h.SessionID = session
-	h.Capabilities = []string{"metrics.v1", "frp.v1"}
+	h.Probe = false
 	send(t, c, "hello", "hello-1", h)
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	var result struct {
+		ID     string             `json:"id"`
 		Result shared.HelloResult `json:"result"`
 	}
-	if err = c.ReadJSON(&result); err != nil || result.Result.SessionID != session {
+	if err = c.ReadJSON(&result); err != nil || result.ID != "hello-1" || result.Result.ReportInterval != 1 {
 		t.Fatalf("hello: %v %+v", err, result)
 	}
 	return c
+}
+
+// deliver sends one frame and waits until the monitor has handled it.
+func deliver(t *testing.T, s *Service, c *websocket.Conn, method string, p any) {
+	t.Helper()
+	mark := time.Now()
+	send(t, c, method, "", p)
+	eventually(t, seenAfter(s, mark))
+}
+
+// seenAfter reports whether the monitor has handled a report or probe result
+// of node 1 since the given instant.
+func seenAfter(s *Service, at time.Time) func() bool {
+	return func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].lastSeen.After(at) }
 }
 func send(t *testing.T, c *websocket.Conn, method, id string, p any) {
 	t.Helper()
@@ -87,7 +101,7 @@ func eventually(t *testing.T, fn func() bool) {
 	}
 	t.Fatal("condition did not become true")
 }
-func TestAuthenticationAndCapabilityNegotiation(t *testing.T) {
+func TestAuthenticationAndHandshake(t *testing.T) {
 	s, token := testMonitor(t)
 	for _, auth := range []string{"", "Bearer invalid", "Bearer " + token + "x"} {
 		h := http.Header{}
@@ -108,37 +122,33 @@ func TestAuthenticationAndCapabilityNegotiation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	// A first frame from another protocol revision ends the session.
 	hello := fixture(t, "hello").Hello
-	hello.Capabilities = append(hello.Capabilities, "future-unsupported.v1")
+	hello.Schema = 2
 	send(t, c, "hello", "probe", hello)
 	c.SetReadDeadline(time.Now().Add(time.Second))
-	var answer struct {
-		Result shared.HelloResult `json:"result"`
+	if _, _, err = c.ReadMessage(); err == nil {
+		t.Fatal("unsupported schema accepted")
 	}
-	if err = c.ReadJSON(&answer); err != nil {
-		t.Fatal(err)
-	}
-	if hasCapability(answer.Result.Capabilities, "future-unsupported.v1") || !hasCapability(answer.Result.Capabilities, "metrics.v1") {
-		t.Fatalf("capabilities must be a supported subset: %v", answer.Result.Capabilities)
-	}
+	dial(t, s, token)
 }
-func TestSessionOwnershipSequenceAndRedaction(t *testing.T) {
+func TestConnectionOwnershipAndRedaction(t *testing.T) {
 	s, token := testMonitor(t)
-	first := dial(t, s, token, "session-first")
+	first := dial(t, s, token)
 	r := fixture(t, "report-first").Report
-	r.SessionID = "session-first"
 	send(t, first, "report", "", r)
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].Metrics != nil })
-	second := dial(t, s, token, "session-second")
-	first.Close()
-	time.Sleep(20 * time.Millisecond)
+	second := dial(t, s, token)
+	// The replaced connection is closed and can no longer report.
+	first.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := first.ReadMessage(); err == nil {
+		t.Fatal("replaced connection stayed open")
+	}
 	n := s.snapshot(time.Now()).Nodes[0]
 	if n.Session != "online" {
 		t.Fatal("old session close removed new owner")
 	}
-	r.SessionID = "session-second"
-	send(t, second, "report", "", r)
-	eventually(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].sequence == 2 })
+	deliver(t, s, second, "report", r)
 	data, _ := json.Marshal(s.snapshot(time.Now()))
 	for _, secret := range []string{"hostname", "ipv4", "ipv6", "kernel", "boot_id", "iface", "raw_client_id", "local_target", "example-client", "example-node", "example-boot-id", "token"} {
 		if strings.Contains(string(data), secret) {
@@ -148,36 +158,21 @@ func TestSessionOwnershipSequenceAndRedaction(t *testing.T) {
 	if !strings.Contains(string(data), `"18446744073709551615"`) {
 		t.Fatal("public uint64 lost decimal precision")
 	}
-	send(t, second, "report", "", r)
+	send(t, second, "hello", "again", fixture(t, "hello").Hello)
 	second.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err := second.ReadMessage(); err == nil {
-		t.Fatal("duplicate sequence accepted")
+		t.Fatal("second hello accepted on an open session")
 	}
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].Session == "offline" })
-}
-func TestWrongSessionAndLateReportsRejected(t *testing.T) {
-	s, token := testMonitor(t)
-	c := dial(t, s, token, "current-session")
-	r := fixture(t, "report-first").Report
-	r.SessionID = "previous-session"
-	send(t, c, "report", "", r)
-	c.SetReadDeadline(time.Now().Add(time.Second))
-	if _, _, err := c.ReadMessage(); err == nil {
-		t.Fatal("wrong session accepted")
-	}
-	if s.snapshot(time.Now()).Nodes[0].Metrics != nil {
-		t.Fatal("wrong session changed metrics")
-	}
 }
 func TestFreshnessIndependentFromSessionAndFRP(t *testing.T) {
 	s, token := testMonitor(t)
 	if got := s.snapshot(time.Now()).Nodes[0]; got.Session != "waiting" || got.Freshness != "waiting" {
 		t.Fatal(got)
 	}
-	c := dial(t, s, token, "freshness-session")
+	c := dial(t, s, token)
 	r := fixture(t, "report-first").Report
-	r.SessionID = "freshness-session"
-	r.Extensions = fixture(t, "hello").Hello.Extensions
+	r.FRP = fixture(t, "hello").Hello.FRP
 	send(t, c, "report", "", r)
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].Metrics != nil })
 	now := time.Now()
@@ -268,7 +263,7 @@ func TestControlDatabaseRequiredAndPrivate(t *testing.T) {
 }
 func TestCloseTerminatesOpenSession(t *testing.T) {
 	s, token := testMonitor(t)
-	c := dial(t, s, token, "close-session")
+	c := dial(t, s, token)
 	done := make(chan struct{})
 	go func() { s.Close(); close(done) }()
 	select {
@@ -283,23 +278,20 @@ func TestCloseTerminatesOpenSession(t *testing.T) {
 	}
 }
 
-func TestMissingFRPExtensionDoesNotKeepOldConnectedState(t *testing.T) {
+func TestMissingFRPSummaryDoesNotKeepOldConnectedState(t *testing.T) {
 	s, token := testMonitor(t)
-	c := dial(t, s, token, "frp-state-session")
+	c := dial(t, s, token)
 	r := fixture(t, "report-first").Report
-	r.SessionID = "frp-state-session"
-	r.Extensions = fixture(t, "hello").Hello.Extensions
-	r.Extensions.FRP.ControlState = "connected"
+	r.FRP = &shared.FRP{ControlState: "connected", ProxyTotal: 3, ProxyRunning: 2}
 	send(t, c, "report", "", r)
-	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].FRP.ControlState == "connected" })
-	r.Sequence = 3
-	r.Extensions = nil
+	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].FRP == *r.FRP })
+	r.FRP = nil
 	send(t, c, "report", "", r)
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].FRP.ControlState == "unknown" })
 }
 func TestOversizedFrameAndSSELimit(t *testing.T) {
 	s, token := testMonitor(t)
-	c := dial(t, s, token, "limits-session")
+	c := dial(t, s, token)
 	_ = c.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("x", shared.MaxFrameBytes+1)))
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err := c.ReadMessage(); err == nil {

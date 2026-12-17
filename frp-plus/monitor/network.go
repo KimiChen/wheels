@@ -90,58 +90,24 @@ func observedConnection(r *http.Request, trusted []string, now time.Time) connec
 	return out
 }
 
-func (s *Service) acceptNetwork(id string, c *websocket.Conn, now time.Time, report shared.NetworkReport) bool {
-	if report.Validate() != nil {
-		return false
-	}
+func (s *Service) acceptNetwork(id string, c *websocket.Conn, now time.Time, snapshot shared.NetworkSnapshot) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.nodes[id]
-	if n == nil || n.conn != c || !n.networkEnabled || report.SessionID != n.sessionID || report.Sequence <= n.sequence {
+	if n == nil || n.conn != c {
 		return false
 	}
-	n.sequence = report.Sequence
-	snapshot := cloneNetwork(report.Snapshot)
 	n.network, n.networkAt = &snapshot, now
 	// In particular, metricsAt and lastSeen do not advance on address reports.
 	return true
 }
 
-func cloneObservation(a shared.AddressObservation) shared.AddressObservation {
-	copyText := func(value *string) *string {
-		if value == nil {
-			return nil
-		}
-		out := *value
-		return &out
-	}
-	a.Address, a.LastSuccessAt, a.LastAttemptAt = copyText(a.Address), copyText(a.LastSuccessAt), copyText(a.LastAttemptAt)
-	return a
-}
-
-func cloneNetwork(s shared.NetworkSnapshot) shared.NetworkSnapshot {
-	s.IPv4, s.IPv6 = cloneObservation(s.IPv4), cloneObservation(s.IPv6)
-	return s
-}
-
 func privateNetwork(n *node, now time.Time) *adminNetwork {
-	out := &adminNetwork{State: "unsupported", IPv4: shared.AddressObservation{State: "unavailable"}, IPv6: shared.AddressObservation{State: "unavailable"}, RefreshSeconds: 1800, Connection: n.connection}
-	if out.Connection.Address != nil {
-		value := *out.Connection.Address
-		out.Connection.Address = &value
-	}
-	if out.Connection.ObservedAt != nil {
-		value := *out.Connection.ObservedAt
-		out.Connection.ObservedAt = &value
-	}
-	if !n.networkEnabled {
-		return out
-	}
-	out.State = "unavailable"
+	out := &adminNetwork{State: "unavailable", IPv4: shared.AddressObservation{State: "unavailable"}, IPv6: shared.AddressObservation{State: "unavailable"}, RefreshSeconds: 1800, Connection: n.connection}
 	if n.network == nil {
 		return out
 	}
-	value := cloneNetwork(*n.network)
+	value := *n.network
 	out.IPv4, out.IPv6, out.RefreshSeconds, out.State = value.IPv4, value.IPv6, value.RefreshSeconds, "ready"
 	maxAge := 2 * time.Duration(value.RefreshSeconds) * time.Second
 	if n.conn == nil || now.Sub(n.networkAt) > maxAge {

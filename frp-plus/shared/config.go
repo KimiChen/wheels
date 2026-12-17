@@ -18,7 +18,6 @@ type AgentConfig struct {
 	TokenFile             string          `json:"tokenFile,omitempty"`
 	CAFile                string          `json:"caFile,omitempty"`
 	Iface                 string          `json:"iface,omitempty"`
-	IntervalSeconds       int             `json:"intervalSeconds,omitempty"`
 	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
 	ProbeEnabled          bool            `json:"probeEnabled,omitempty"`
 	ProbeAllowPrivate     bool            `json:"probeAllowPrivate,omitempty"`
@@ -29,12 +28,6 @@ func (c *AgentConfig) Complete() error {
 	if err := c.PublicIP.Complete(); err != nil {
 		return err
 	}
-	if !c.Enabled {
-		return nil
-	}
-	if c.IntervalSeconds == 0 {
-		c.IntervalSeconds = 1
-	}
 	return c.Validate()
 }
 
@@ -44,9 +37,6 @@ func (c AgentConfig) Validate() error {
 	}
 	if !c.Enabled {
 		return nil
-	}
-	if c.IntervalSeconds < 1 || c.IntervalSeconds > 3600 {
-		return errors.New("telemetry intervalSeconds must be 1..3600")
 	}
 	if !configPath(c.TokenFile, true) || !configPath(c.CAFile, false) {
 		return errors.New("invalid telemetry credential or CA file path")

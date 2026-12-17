@@ -14,8 +14,7 @@ func (c *Collector) Facts() shared.Facts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := unsupported[string]()
-	u := unsupported[uint64]()
-	f := shared.Facts{Hostname: s, OS: s, Kernel: s, Arch: s, Virt: s, CPUName: s, CPUCores: unsupported[uint32](), AgentVersion: good(c.config.Version), IPv4: s, IPv6: s, MemTotal: u, SwapTotal: u, DiskTotal: u}
+	f := shared.Facts{Hostname: s, OS: s, Kernel: s, Arch: s, Virt: s, CPUName: s, CPUCores: unsupported[uint32](), AgentVersion: good(c.config.Version), IPv4: s, IPv6: s}
 	if !c.deps.supported {
 		return f
 	}
@@ -41,9 +40,6 @@ func (c *Collector) Facts() shared.Facts {
 	cpu, err := c.deps.read("/proc/cpuinfo")
 	f.CPUName, f.CPUCores = cpuFacts(cpu, err)
 	f.Virt = c.virtualization(cpu, err)
-	mem, err := c.deps.read("/proc/meminfo")
-	f.MemTotal, _, f.SwapTotal, _ = memoryMetrics(mem, err)
-	f.DiskTotal, _ = c.diskMetrics()
 	f.IPv4, f.IPv6 = c.addresses()
 	return f
 }

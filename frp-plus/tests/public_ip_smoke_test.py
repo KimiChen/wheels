@@ -26,7 +26,7 @@ def client_frame(payload, opcode=1, final=True):
 
 
 class AddressPeerTests(unittest.TestCase):
-    def test_authentication_precedes_upgrade_and_capabilities(self):
+    def test_authentication_precedes_upgrade(self):
         status, accept = authenticate_upgrade(upgrade(), TOKEN)
         self.assertEqual(status, 101)
         self.assertEqual(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")

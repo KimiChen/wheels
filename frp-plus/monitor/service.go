@@ -39,17 +39,14 @@ type credential struct {
 type node struct {
 	credential          credential
 	conn                *websocket.Conn
-	sessionID           string
-	sequence            uint64
 	seen                bool
 	lastSeen, metricsAt time.Time
 	facts               *shared.Facts
 	network             *shared.NetworkSnapshot
 	networkAt           time.Time
-	networkEnabled      bool
 	connection          connectionAddress
 	metrics             *shared.Metrics
-	frp                 *PublicFRP
+	frp                 *shared.FRP
 	probeEnabled        bool
 }
 
@@ -385,7 +382,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	frame, err := shared.DecodeFrame(data)
-	if err != nil || frame.Hello == nil || !allowedCapabilities(frame.Hello.Capabilities) {
+	if err != nil || frame.Hello == nil {
 		closeProtocol(c)
 		return
 	}
@@ -400,25 +397,19 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	old := n.conn
 	n.conn = c
-	n.sessionID = hello.SessionID
-	n.sequence = 1
 	n.seen = true
 	n.lastSeen = time.Now()
 	n.facts = &hello.Facts
-	n.networkEnabled = hasCapability(hello.Capabilities, shared.NetworkCapability)
 	n.network, n.networkAt = nil, time.Time{}
 	n.connection = observedConnection(r, s.cfg.TrustedProxyCIDRs, time.Now())
-	n.probeEnabled = hasCapability(hello.Capabilities, "ping.v1")
-	n.frp = nil
-	if hello.Extensions != nil {
-		n.frp = summarizeFRP(hello.Extensions.FRP)
-	}
+	n.probeEnabled = hello.Probe
+	n.frp = hello.FRP
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
 	if old != nil {
 		old.Close()
 	}
-	result := shared.HelloResult{Schema: shared.SchemaVersion, SessionID: hello.SessionID, Capabilities: supportedCapabilities(hello.Capabilities), ReportInterval: uint32(interval)}
+	result := shared.HelloResult{ReportInterval: uint32(interval)}
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if c.WriteJSON(struct {
 		JSONRPC string             `json:"jsonrpc"`
@@ -449,20 +440,16 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		defer ticker.Stop()
 		updates := time.NewTicker(time.Second)
 		defer updates.Stop()
-		var version, sequence uint64
+		var version uint64
 		pushTasks := func() bool {
-			if !hasCapability(hello.Capabilities, "ping.v1") {
+			if !hello.Probe {
 				return true
 			}
 			book := s.tasks.Load()
 			if book.Version == 0 || book.Version == version {
 				return true
 			}
-			if sequence == ^uint64(0) {
-				return false
-			}
-			sequence++
-			if sendTasks(c, book, id, hello.SessionID, sequence) != nil {
+			if sendTasks(c, book, id) != nil {
 				return false
 			}
 			version = book.Version
@@ -491,14 +478,13 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	tokens, last := float64(8), time.Now()
-	rate, burst := float64(2), float64(8)
-	if hasCapability(hello.Capabilities, shared.NetworkCapability) {
-		rate, burst, tokens = 6, 16, 16
+	// An agent that runs probes sends one result per task and interval on top
+	// of its reports, so its budget is larger.
+	rate, burst, last := float64(6), float64(16), time.Now()
+	if hello.Probe {
+		rate, burst = 40, 80
 	}
-	if hasCapability(hello.Capabilities, "ping.v1") {
-		rate, burst, tokens = 40, 80, 80
-	}
+	tokens := burst
 	for {
 		kind, data, err = c.ReadMessage()
 		if err != nil {
@@ -532,7 +518,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if frame.PingResult != nil {
-			if !hasCapability(hello.Capabilities, "ping.v1") || !s.acceptProbe(id, c, now, *frame.PingResult) {
+			if !hello.Probe || !s.acceptProbe(id, c, now, *frame.PingResult) {
 				closeProtocol(c)
 				return
 			}
@@ -540,12 +526,11 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		report := frame.Report
 		s.mu.Lock()
-		if s.nodes[id] != n || n.conn != c || report.SessionID != n.sessionID || report.Sequence <= n.sequence {
+		if s.nodes[id] != n || n.conn != c {
 			s.mu.Unlock()
 			closeProtocol(c)
 			return
 		}
-		n.sequence = report.Sequence
 		n.lastSeen = now
 		if report.Metrics != nil {
 			n.metrics = report.Metrics
@@ -564,26 +549,9 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		if report.Facts != nil {
 			n.facts = report.Facts
 		}
-		n.frp = nil
-		if report.Extensions != nil {
-			n.frp = summarizeFRP(report.Extensions.FRP)
-		}
+		n.frp = report.FRP
 		s.mu.Unlock()
 	}
-}
-func allowedCapabilities(c []string) bool {
-	return hasCapability(c, "metrics.v1")
-}
-
-func supportedCapabilities(offered []string) []string {
-	accepted := make([]string, 0, len(offered))
-	for _, capability := range offered {
-		switch capability {
-		case "metrics.v1", "frp.v1", "ping.v1", shared.NetworkCapability:
-			accepted = append(accepted, capability)
-		}
-	}
-	return accepted
 }
 func closeProtocol(c *websocket.Conn) {
 	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid monitor frame"), time.Now().Add(time.Second))
@@ -591,7 +559,6 @@ func closeProtocol(c *websocket.Conn) {
 
 type PublicHardware = shared.PublicHardware
 type PublicMetrics = shared.PublicMetrics
-type PublicFRP = shared.PublicFRP
 type PublicNode = shared.PublicNode
 
 type PublicSnapshot struct {
@@ -613,7 +580,7 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 		if config == nil {
 			continue
 		}
-		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds, FRP: PublicFRP{ControlState: "unknown"}}
+		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds, FRP: shared.FRP{ControlState: "unknown"}}
 		p.AccountingState = "ready"
 		if s.control != nil && !s.control.Healthy() {
 			p.AccountingState = "degraded"
@@ -648,13 +615,8 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 			p.LastSeen = &v
 		}
 		if n.metrics != nil {
-			m, _ := n.metrics.Browser()
-			p.Metrics = &PublicMetrics{
-				CPU: m.CPU, Load: m.Load, MemTotal: m.MemTotal, MemUsed: m.MemUsed,
-				SwapTotal: m.SwapTotal, SwapUsed: m.SwapUsed, DiskTotal: m.DiskTotal, DiskUsed: m.DiskUsed,
-				NetRX: m.NetRX, NetTX: m.NetTX, NetRXTotal: m.NetRXTotal, NetTXTotal: m.NetTXTotal,
-				Uptime: m.Uptime, TCP: m.TCP, UDP: m.UDP, Procs: m.Procs,
-			}
+			m := n.metrics.Public()
+			p.Metrics = &m
 			v := n.metricsAt.UTC()
 			p.MetricsAt = &v
 			p.Freshness = "fresh"
@@ -779,15 +741,3 @@ func serverTLS(certFile, keyFile string) (*tls.Config, error) {
 
 // Discard legacy agent identities and targets after decoding. Agent health
 // never selects a server client, traffic counter or history series.
-func summarizeFRP(f *shared.FRP) *PublicFRP {
-	if f == nil {
-		return nil
-	}
-	summary := &PublicFRP{ControlState: f.ControlState, ProxyTotal: len(f.Proxies)}
-	for _, p := range f.Proxies {
-		if p.Enabled && p.Status == "running" {
-			summary.ProxyRunning++
-		}
-	}
-	return summary
-}

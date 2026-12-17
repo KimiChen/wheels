@@ -2,10 +2,6 @@
   "jsonrpc": "2.0",
   "method": "report",
   "params": {
-    "schema": 1,
-    "session_id": "example-session-1",
-    "sequence": 2,
-    "collected_at": "2026-09-27T00:00:00Z",
     "metrics": {
       "load": {
         "value": [
@@ -73,18 +69,15 @@
       },
       "cpu": {
         "value": null,
-        "quality": "warming_up",
-        "reason": "no_baseline"
+        "quality": "warming_up"
       },
       "net_rx": {
         "value": null,
-        "quality": "warming_up",
-        "reason": "no_baseline"
+        "quality": "warming_up"
       },
       "net_tx": {
         "value": null,
-        "quality": "warming_up",
-        "reason": "no_baseline"
+        "quality": "warming_up"
       }
     }
   }
