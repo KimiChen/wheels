@@ -223,11 +223,8 @@ func TestPublicAPIAndImmediateSSE(t *testing.T) {
 }
 func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(dir, 0700); err != nil {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "control.sqlite")

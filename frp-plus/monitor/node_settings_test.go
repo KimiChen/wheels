@@ -198,11 +198,8 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 func jsonNumber(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestTodayDTOUsesControlLocation(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(dir, 0700); err != nil {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	loc := time.FixedZone("UTC+14", 14*60*60)

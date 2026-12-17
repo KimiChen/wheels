@@ -190,12 +190,8 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 	tokenData, _ := os.ReadFile(cfg.TokenFile)
 	token := strings.TrimSpace(string(tokenData))
 	digest := sha256.Sum256([]byte(token))
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Chmod(realDir, 0700)
-	database := filepath.Join(realDir, "control.sqlite")
+	os.Chmod(dir, 0700)
+	database := filepath.Join(dir, "control.sqlite")
 	db, err := control.Open(control.Config{Path: database})
 	if err != nil {
 		t.Fatal(err)
