@@ -28,7 +28,7 @@ roundTimeoutSeconds = 10
 远程连接必须 WSS 并校验服务器证书；默认使用系统 CA，配置 `caFile` 后仅信任该 CA，
 系统根池不再参与校验，避免任一公共 CA 冒充主控。
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
-Token 是至少 32 随机字节的无填充 base64url 编码，文件为常规文件、权限恰为 0600，
+Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰为 0600，
 与 FRP token 分离；服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
 探测默认关闭，显式启用才协商 `ping.v1`；私网额外授权与 DNS/拨号/队列限额见
 [probe/README.md](probe/README.md)。只有配置的目标会被测量，不执行远程命令。

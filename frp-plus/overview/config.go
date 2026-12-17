@@ -63,13 +63,6 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("open configuration: %w", err)
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return Config{}, fmt.Errorf("open configuration: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return Config{}, errors.New("configuration must be a regular file")
-	}
 	data, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration: %w", err)

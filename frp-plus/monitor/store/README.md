@@ -8,7 +8,7 @@ SQLite 由 `monitor/control` 保存配置和当前流量；本包不负责今日
 ## 配置和接口
 
 `Open(Config{Path, RetentionDays, ReportInterval})` 使用独立的私有目录，目录默认
-0700，拒绝符号链接和公开权限的既有目录。`Path` 是 TSDB 目录，不是 SQLite 文件。
+0700，拒绝对组或其他用户开放权限的既有目录。`Path` 是 TSDB 目录，不是 SQLite 文件。
 保留期默认 7 天，允许 1～365 天，由 VictoriaMetrics 存储层执行后台清理；过期
 磁盘块不会在到期毫秒立即删除。节点 ID 使用正整数的十进制字符串。
 

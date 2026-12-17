@@ -4,80 +4,53 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
-func openNoFollow(path string, dir bool) (*os.File, error) {
-	if !absolute(path) {
-		return nil, failure("path_invalid")
-	}
-	fd, e := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if e != nil {
-		return nil, failure("read_failed")
-	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	for i, name := range parts {
-		flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-		if i < len(parts)-1 || dir {
-			flags |= unix.O_DIRECTORY
-		}
-		next, e := unix.Openat(fd, name, flags, 0)
-		unix.Close(fd)
-		if e != nil {
-			return nil, failure("read_failed")
-		}
-		fd = next
-	}
-	return os.NewFile(uintptr(fd), path), nil
-}
-func readPrivate(path string, strict bool) (material, error) {
+// readFile reads one bounded local file. The operator and the local filesystem
+// are trusted, so the path is opened as given and read once. private is the
+// tool's one-time input check: the policy and environment files must have mode
+// 0600, because template secrets readable by others are a deployment mistake.
+func readFile(path string, private bool) (material, error) {
 	var out material
-	f, e := openNoFollow(path, false)
-	if e != nil {
-		return out, e
-	}
-	defer f.Close()
-	before, e := f.Stat()
+	f, e := os.Open(path)
 	if e != nil {
 		return out, failure("read_failed")
 	}
-	sys, ok := before.Sys().(*syscall.Stat_t)
-	if !ok || !before.Mode().IsRegular() || sys.Uid != uint32(os.Geteuid()) || sys.Nlink != 1 || before.Mode().Perm()&0022 != 0 || strict && before.Mode().Perm() != 0600 || before.Size() < 0 || before.Size() > MaxFileBytes {
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		return out, failure("read_failed")
+	}
+	if private && info.Mode().Perm() != 0600 {
 		return out, failure("file_unsafe")
 	}
 	data, e := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
-	after, ae := f.Stat()
-	named, ne := openNoFollow(path, false)
-	if ne == nil {
-		defer named.Close()
+	if e != nil {
+		return out, failure("read_failed")
 	}
-	if e != nil || ae != nil || ne != nil {
-		return out, failure("source_changed")
+	if len(data) > MaxFileBytes {
+		return out, failure("limit_exceeded")
 	}
-	current, ce := named.Stat()
-	if ce != nil || !os.SameFile(before, after) || !os.SameFile(before, current) || before.Size() != int64(len(data)) || before.Size() != after.Size() || before.ModTime() != after.ModTime() || before.ModTime() != current.ModTime() || before.Mode() != current.Mode() {
-		return out, failure("source_changed")
-	}
-	return material{data, before.ModTime().UnixNano()}, nil
+	return material{data, info.ModTime().UnixNano()}, nil
 }
 func Capture(ctx context.Context, p Policy, env map[string]string, forbidden []string) (Snapshot, error) {
 	p, e := normalize(p)
 	if e != nil {
 		return Snapshot{}, e
 	}
+	// The configuration is parsed and also listed as a dependency. Reading each
+	// path once keeps its manifest entry identical to the bytes that were parsed.
 	source := map[string]material{}
 	read := func(path string) (material, error) {
 		if v, ok := source[path]; ok {
 			return v, nil
 		}
-		v, e := readPrivate(path, false)
+		v, e := readFile(path, false)
 		if e == nil {
 			source[path] = v
 		}
@@ -89,15 +62,6 @@ func Capture(ctx context.Context, p Policy, env map[string]string, forbidden []s
 	}
 	if e = snapshot.protect(forbidden); e != nil {
 		return Snapshot{}, e
-	}
-	for path, before := range source {
-		if e = ctx.Err(); e != nil {
-			return Snapshot{}, failure("cancelled")
-		}
-		after, e := readPrivate(path, false)
-		if e != nil || before.mtime != after.mtime || !bytes.Equal(before.data, after.data) {
-			return Snapshot{}, failure("source_changed")
-		}
 	}
 	return snapshot, nil
 }
@@ -167,39 +131,34 @@ func (s Snapshot) Summary() Summary {
 	}
 	return Summary{"ok", 1, hash(data), s.Manifest.ContextRevision, len(s.Manifest.Files), n}
 }
+func syncDir(path string) error {
+	d, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
 func WriteSnapshot(path string, s Snapshot) (Summary, error) {
 	empty := Summary{}
 	if !absolute(path) {
 		return empty, failure("output_invalid")
 	}
-	parent, e := openNoFollow(filepath.Dir(path), true)
-	if e != nil {
-		return empty, e
-	}
-	defer parent.Close()
-	if e = unix.Mkdirat(int(parent.Fd()), filepath.Base(path), 0700); e != nil {
+	// Mkdir refuses an existing path, so a snapshot never overwrites anything.
+	if e := os.Mkdir(path, 0700); errors.Is(e, os.ErrExist) {
 		return empty, failure("output_exists")
-	}
-	fd, e := unix.Openat(int(parent.Fd()), filepath.Base(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if e != nil {
-		return empty, failure("output_invalid")
-	}
-	root := os.NewFile(uintptr(fd), path)
-	defer root.Close()
-	if e = unix.Mkdirat(fd, "context", 0700); e != nil {
+	} else if e != nil {
 		return empty, failure("write_failed")
 	}
-	cfd, e := unix.Openat(fd, "context", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if e != nil {
+	contextDir := filepath.Join(path, "context")
+	if os.Mkdir(contextDir, 0700) != nil {
 		return empty, failure("write_failed")
 	}
-	defer unix.Close(cfd)
-	write := func(dir int, name string, data []byte) error {
-		dest, e := unix.Openat(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	write := func(name string, data []byte) error {
+		f, e := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if e != nil {
 			return failure("write_failed")
 		}
-		f := os.NewFile(uintptr(dest), name)
 		_, e = f.Write(data)
 		if e == nil {
 			e = f.Sync()
@@ -211,29 +170,20 @@ func WriteSnapshot(path string, s Snapshot) (Summary, error) {
 		return nil
 	}
 	for _, file := range s.Manifest.Files {
-		if e = write(cfd, filepath.Base(file.Payload), s.payload[file.Path].data); e != nil {
+		if e := write(filepath.Join(contextDir, filepath.Base(file.Payload)), s.payload[file.Path].data); e != nil {
 			return empty, e
 		}
 	}
 	data, _ := json.Marshal(s.Manifest)
-	if e = write(fd, "POLICY.json", policyBytes(s.Policy)); e == nil {
-		e = write(fd, "CONTEXT.json", data)
+	e := write(filepath.Join(path, "POLICY.json"), policyBytes(s.Policy))
+	if e == nil {
+		e = write(filepath.Join(path, "CONTEXT.json"), data)
 	}
 	if e != nil {
 		return empty, e
 	}
-	if unix.Fsync(cfd) != nil || root.Sync() != nil || parent.Sync() != nil {
+	if syncDir(contextDir) != nil || syncDir(path) != nil || syncDir(filepath.Dir(path)) != nil {
 		return empty, failure("write_failed")
-	}
-	named, e := openNoFollow(path, true)
-	if e != nil {
-		return empty, failure("source_changed")
-	}
-	defer named.Close()
-	a, _ := root.Stat()
-	b, _ := named.Stat()
-	if a == nil || b == nil || !os.SameFile(a, b) {
-		return empty, failure("source_changed")
 	}
 	return s.Summary(), nil
 }
@@ -246,22 +196,7 @@ func ReadSnapshot(ctx context.Context, path, digestValue string, p Policy, env m
 	if !digest(digestValue) {
 		return empty, failure("manifest_invalid")
 	}
-	for _, directory := range []string{path, filepath.Join(path, "context")} {
-		f, err := openNoFollow(directory, true)
-		if err != nil {
-			return empty, failure("payload_invalid")
-		}
-		info, err := f.Stat()
-		f.Close()
-		if err != nil {
-			return empty, failure("payload_invalid")
-		}
-		native, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || native.Uid != uint32(os.Geteuid()) || info.Mode().Perm() != 0700 {
-			return empty, failure("payload_invalid")
-		}
-	}
-	manifest, e := readPrivate(filepath.Join(path, "CONTEXT.json"), true)
+	manifest, e := readFile(filepath.Join(path, "CONTEXT.json"), false)
 	if e != nil || hash(manifest.data) != digestValue {
 		return empty, failure("manifest_invalid")
 	}
@@ -269,7 +204,7 @@ func ReadSnapshot(ctx context.Context, path, digestValue string, p Policy, env m
 	if canonical(manifest.data, &m) != nil || m.Version != 1 || m.Kind != "frp-server-context" || len(m.Files) > MaxFiles || len(m.Files) < 1 || m.TemplateRequirements == nil || !digest(m.ContextRevision) {
 		return empty, failure("manifest_invalid")
 	}
-	pol, e := readPrivate(filepath.Join(path, "POLICY.json"), true)
+	pol, e := readFile(filepath.Join(path, "POLICY.json"), false)
 	if e != nil || !bytes.Equal(pol.data, policyBytes(p)) {
 		return empty, failure("policy_mismatch")
 	}
@@ -280,7 +215,7 @@ func ReadSnapshot(ctx context.Context, path, digestValue string, p Policy, env m
 		if f.Payload != fmt.Sprintf("context/f%06d", i+1) || !p.authorized(f.Path, false) || materialized[f.Path].data != nil || f.Size < 0 || f.Size > MaxFileBytes || !digest(f.SHA256) {
 			return empty, failure("manifest_invalid")
 		}
-		value, e := readPrivate(filepath.Join(path, f.Payload), true)
+		value, e := readFile(filepath.Join(path, f.Payload), false)
 		if e != nil || int64(len(value.data)) != f.Size || hash(value.data) != f.SHA256 {
 			return empty, failure("payload_invalid")
 		}
@@ -295,9 +230,9 @@ func ReadSnapshot(ctx context.Context, path, digestValue string, p Policy, env m
 	// A sealed directory contains exactly the declared ordinary context, never
 	// database snapshots or arbitrary archive-provided paths.
 	for _, directory := range []string{"", "context"} {
-		d, e := openNoFollow(filepath.Join(path, directory), true)
+		d, e := os.Open(filepath.Join(path, directory))
 		if e != nil {
-			return empty, e
+			return empty, failure("payload_invalid")
 		}
 		names, e := d.Readdirnames(MaxFiles + 4)
 		d.Close()

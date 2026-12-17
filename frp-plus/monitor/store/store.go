@@ -144,48 +144,22 @@ func Open(cfg Config) (out *Store, err error) {
 	return s, nil
 }
 
+// secureDirectory creates the history directory when missing and runs the
+// one-time deployment check: time series must not be open to group or others.
+// The local filesystem belongs to the service account, so the path itself is
+// used as configured, symlinks included.
 func secureDirectory(path string) error {
-	// Validate the existing ancestor chain before creating anything: MkdirAll
-	// would otherwise traverse a symlink ancestor and create directories at its
-	// target. The full chain is re-checked after creation.
-	if err := realDirChain(path); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return errors.New("cannot create history directory")
 	}
-	for p := path; ; p = filepath.Dir(p) {
-		st, err := os.Lstat(p)
-		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return errors.New("history path must be a real directory")
-		}
-		if p == path && st.Mode().Perm()&0077 != 0 {
-			return errors.New("history directory must have private permissions")
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
+	st, err := os.Stat(path)
+	if err != nil {
+		return errors.New("cannot inspect history directory")
+	}
+	if st.Mode().Perm()&0077 != 0 {
+		return errors.New("history directory must have private permissions")
 	}
 	return nil
-}
-
-// realDirChain requires every existing component of path to be a real
-// directory, never a symlink. Missing components are left for the caller to
-// create and re-check.
-func realDirChain(path string) error {
-	for p := path; ; p = filepath.Dir(p) {
-		st, err := os.Lstat(p)
-		if err == nil {
-			if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-				return errors.New("history path must be a real directory")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return errors.New("cannot inspect history directory")
-		}
-		if p == filepath.Dir(p) {
-			return nil
-		}
-	}
 }
 
 func validNode(s string) bool {

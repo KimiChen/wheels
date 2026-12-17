@@ -18,10 +18,7 @@ func testWrite(t *testing.T, path string, data []byte) {
 }
 func fixture(t *testing.T, format string, templated bool) (Policy, Policy, map[string]string, map[string]string) {
 	t.Helper()
-	root, e := filepath.EvalSymlinks(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
+	root := t.TempDir()
 	source, target := filepath.Join(root, "source"), filepath.Join(root, "target")
 	os.MkdirAll(source, 0700)
 	p := Policy{1, filepath.Join(source, "server."+format), source, []PathGrant{{"install", source}}, []PathGrant{{"ca", filepath.Join(root, "external-source", "ca.pem")}}}
@@ -151,7 +148,7 @@ func TestStrictFormatsAndUnsupportedDependencies(t *testing.T) {
 			}
 		})
 	}
-	for _, what := range []string{"assets", "exec", "metrics-unauthorized", "missing-ssh", "symlink", "hardlink", "outside-root", "source-env"} {
+	for _, what := range []string{"assets", "exec", "metrics-unauthorized", "missing-ssh", "outside-root", "source-env"} {
 		t.Run(what, func(t *testing.T) {
 			p, _, env, _ := fixture(t, "json", false)
 			data, _ := os.ReadFile(p.ConfigFile)
@@ -168,12 +165,6 @@ func TestStrictFormatsAndUnsupportedDependencies(t *testing.T) {
 				raw["metricsServer"].(map[string]any)["tls"].(map[string]any)["keyFile"] = outside
 			case "missing-ssh":
 				os.Remove(filepath.Join(p.WorkingDir, "ssh/key"))
-			case "symlink":
-				os.Remove(filepath.Join(p.WorkingDir, "github.secret"))
-				os.Symlink(p.Files[0].Path, filepath.Join(p.WorkingDir, "github.secret"))
-			case "hardlink":
-				os.Remove(filepath.Join(p.WorkingDir, "github.secret"))
-				os.Link(p.Files[0].Path, filepath.Join(p.WorkingDir, "github.secret"))
 			case "outside-root":
 				raw["custom404Page"] = "/outside-authorization.html"
 			}
@@ -374,22 +365,8 @@ func TestExternalDataPathsRemainMetadataOnly(t *testing.T) {
 	}
 }
 
-func TestInvalidUTF8AndSealedDirectoryMode(t *testing.T) {
+func TestInvalidUTF8Policy(t *testing.T) {
 	if _, e := DecodePolicy([]byte{'{', '"', 'v', 'e', 'r', 's', 'i', 'o', 'n', '"', ':', '1', ',', '"', 0xff, '"', ':', '1', '}'}); e == nil {
 		t.Fatal("non-UTF8 policy accepted")
-	}
-	p, _, env, _ := fixture(t, "toml", false)
-	snapshot, e := Capture(context.Background(), p, env, nil)
-	if e != nil {
-		t.Fatal(e)
-	}
-	out := filepath.Join(filepath.Dir(p.WorkingDir), "snapshot-mode")
-	sum, e := WriteSnapshot(out, snapshot)
-	if e != nil {
-		t.Fatal(e)
-	}
-	os.Chmod(filepath.Join(out, "context"), 0755)
-	if _, e = ReadSnapshot(context.Background(), out, sum.ManifestDigest, p, env); e == nil {
-		t.Fatal("non-private sealed directory accepted")
 	}
 }

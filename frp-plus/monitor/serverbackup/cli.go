@@ -12,7 +12,7 @@ type CLIRequest struct {
 }
 
 func loadInputs(policy, envPath string) (Policy, map[string]string, error) {
-	data, e := readPrivate(policy, true)
+	data, e := readFile(policy, true)
 	if e != nil {
 		return Policy{}, nil, failure("policy_invalid")
 	}
@@ -22,7 +22,7 @@ func loadInputs(policy, envPath string) (Policy, map[string]string, error) {
 	}
 	env := map[string]string{}
 	if envPath != "" {
-		raw, e := readPrivate(envPath, true)
+		raw, e := readFile(envPath, true)
 		if e != nil || canonical(raw.data, &env) != nil || len(env) > 128 {
 			return p, nil, failure("environment_invalid")
 		}

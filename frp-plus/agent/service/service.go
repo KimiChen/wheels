@@ -115,8 +115,8 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.CAFile != "" {
-		pem, err := readRegular(cfg.CAFile, 1024*1024, false)
-		if err != nil || len(pem) > 1024*1024 {
+		pem, err := readLocalFile(cfg.CAFile, 1024*1024, false)
+		if err != nil {
 			return nil, errors.New("telemetry CA unavailable")
 		}
 		// An explicit caFile pins trust to that CA alone: merging the system
@@ -146,49 +146,33 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	go func() { <-child.Done(); s.Close() }()
 	return s, nil
 }
-func readRegular(path string, limit int64, private bool) ([]byte, error) {
-	st, err := os.Lstat(path)
+
+// readLocalFile reads one startup file of at most limit bytes. The local
+// filesystem belongs to the service account, so the path is opened as given.
+// A private file must have mode 0600: a credential readable by group or others
+// is a deployment mistake worth refusing to start on. Windows has no such bits.
+func readLocalFile(path string, limit int64, private bool) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, errors.New("invalid local telemetry file")
-	}
-	f, err := openRegular(path, st, limit, private)
-	if err != nil {
-		return nil, err
+		return nil, errors.New("local telemetry file unavailable")
 	}
 	defer f.Close()
+	if private && runtime.GOOS != "windows" {
+		st, err := f.Stat()
+		if err != nil || st.Mode().Perm() != 0600 {
+			return nil, errors.New("invalid local telemetry file")
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(data)) > limit {
 		return nil, errors.New("invalid local telemetry file")
 	}
 	return data, nil
 }
-
-// Reject a replaced path before reading, including replacements between Lstat
-// and open. The platform opener also prevents a substituted Unix FIFO blocking.
-func openRegular(path string, expected os.FileInfo, limit int64, private bool) (*os.File, error) {
-	valid := func(st os.FileInfo) bool {
-		return st.Mode().IsRegular() && st.Size() <= limit && (!private || runtime.GOOS == "windows" || st.Mode().Perm() == 0600)
-	}
-	// Windows fills FileInfo's file ID lazily; capture it before opening the
-	// path again so the later SameFile check compares against this observation.
-	if !valid(expected) || !os.SameFile(expected, expected) {
-		return nil, errors.New("invalid local telemetry file")
-	}
-	f, err := openLocalFile(path)
-	if err != nil {
-		return nil, errors.New("local telemetry file unavailable")
-	}
-	actual, err := f.Stat()
-	if err != nil || !valid(actual) || !os.SameFile(expected, actual) {
-		f.Close()
-		return nil, errors.New("invalid local telemetry file")
-	}
-	return f, nil
-}
 func readToken(path string) (string, error) {
-	data, err := readRegular(path, 512, true)
+	data, err := readLocalFile(path, 512, true)
 	if err != nil {
-		return "", errors.New("telemetry credential requires a regular 0600 file")
+		return "", errors.New("telemetry credential requires a readable 0600 file")
 	}
 	token := strings.TrimSpace(string(data))
 	raw, err := base64.RawURLEncoding.DecodeString(token)

@@ -33,11 +33,8 @@ func metrics(t *testing.T) shared.Metrics {
 }
 func privateDir(t *testing.T) string {
 	t.Helper()
-	p, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(p, 0700); err != nil {
+	p := t.TempDir()
+	if err := os.Chmod(p, 0700); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -333,22 +330,6 @@ func TestPrivatePathLimitsAndMaskedOpenError(t *testing.T) {
 	}
 	if _, err := Open(Config{Path: p}); err == nil {
 		t.Fatal("public directory accepted")
-	}
-	target := privateDir(t)
-	link := filepath.Join(privateDir(t), "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(Config{Path: link}); err == nil {
-		t.Fatal("symlink accepted")
-	}
-	// A symlink ancestor must be rejected before MkdirAll can create anything
-	// through it at the link target.
-	if _, err := Open(Config{Path: filepath.Join(link, "sub", "dir")}); err == nil {
-		t.Fatal("symlink ancestor accepted")
-	}
-	if _, err := os.Lstat(filepath.Join(target, "sub")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("created a directory through a symlink ancestor", err)
 	}
 	path := privateDir(t)
 	if err := os.WriteFile(filepath.Join(path, "flock.lock"), []byte{}, 0600); err != nil {
