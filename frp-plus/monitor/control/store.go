@@ -368,12 +368,26 @@ func (s *Store) drain() {
 	for len(pending) > 0 {
 		batch := pending[:min(len(pending), 256)]
 		pending = pending[len(batch):]
-		err := s.transact(func(tx *sql.Tx) error { return s.applyBatch(tx, batch) })
+		err := s.writeBatch(batch)
 		if err != nil {
 			s.ingestErr = err
 		}
 		s.unhealthy.Store(err != nil)
 	}
+}
+
+var errIngestPanic = errors.New("control ingest panicked")
+
+// writeBatch commits one batch. It mostly runs in the background writer, where
+// a panic would end the whole process, native forwarding included. A panic
+// therefore costs this batch and is reported like any other failed write.
+func (s *Store) writeBatch(batch []sample) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errIngestPanic
+		}
+	}()
+	return s.transact(func(tx *sql.Tx) error { return s.applyBatch(tx, batch) })
 }
 
 // applyBatch passes samples through observe one by one in arrival order: the

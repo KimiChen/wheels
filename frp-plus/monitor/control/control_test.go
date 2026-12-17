@@ -859,6 +859,56 @@ func TestFullBufferDropsSamplesWithoutBlocking(t *testing.T) {
 	}
 }
 
+// A panic while accounting must cost one batch, not the process that also
+// carries native forwarding, and the background writer must keep running.
+func TestIngestPanicCostsOneBatchAndKeepsTheWriter(t *testing.T) {
+	at := utc("2026-09-28T12:00:00Z")
+	var broken atomic.Bool
+	cfg := Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), Location: time.UTC, Now: func() time.Time {
+		if broken.Load() {
+			panic("test accounting panic")
+		}
+		return at
+	}}
+	s, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Flush is not called while waiting, so only the background writer can
+	// have produced each health change.
+	waitHealth := func(want bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for s.Healthy() != want && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if s.Healthy() != want {
+			t.Fatal("accounting health did not become", want)
+		}
+	}
+	broken.Store(true)
+	if !s.Accept(n.ID, at.Add(time.Second), metrics(100, 100)) {
+		t.Fatal("sample rejected")
+	}
+	waitHealth(false)
+	broken.Store(false)
+	if !s.Accept(n.ID, at.Add(2*time.Second), metrics(200, 200)) {
+		t.Fatal("sample rejected after the panic")
+	}
+	waitHealth(true)
+	if err = s.Flush(context.Background()); !errors.Is(err, errIngestPanic) {
+		t.Fatal("panicked batch was not reported", err)
+	}
+	if err = s.Flush(context.Background()); err != nil {
+		t.Fatal("panicked batch was reported twice", err)
+	}
+}
+
 func TestCloseWritesAcceptedSamples(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
 	cfg := Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite"), Location: time.UTC, Now: func() time.Time { return at }}
