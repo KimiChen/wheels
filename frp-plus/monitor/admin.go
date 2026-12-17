@@ -33,7 +33,9 @@ type adminState struct {
 	sessions map[string]adminSession
 	tokens   float64
 	at       time.Time
-	github   *githubAuth
+	// peers holds the login-start budget of each direct connection source.
+	peers  map[string]startBudget
+	github *githubAuth
 }
 
 func (s *Service) reloadAdmin() {

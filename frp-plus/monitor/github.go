@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -132,6 +133,76 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+// A source that connects directly may start two logins at once and one more
+// every ten seconds, the same allowance the packaged reverse-proxy template
+// gives each address. Without it a single address could drain the site-wide
+// start capacity and keep administrators from logging in.
+const (
+	oauthPeerBurst  = 2
+	oauthPeerRefill = 10 * time.Second
+	maxOAuthPeers   = 1024
+)
+
+type startBudget struct {
+	tokens float64
+	at     time.Time
+}
+
+// sharedPeer reports whether the connection peer stands for many visitors: a
+// loopback or explicitly configured reverse proxy. Its visitors cannot be told
+// apart here because forwarded headers are not trusted for quotas, so limiting
+// each of them is left to that proxy and only the site-wide capacity applies.
+// An unparsable peer is treated the same way.
+func (s *Service) sharedPeer(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return true
+	}
+	for _, cidr := range s.cfg.TrustedProxyCIDRs {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil && prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowPeer spends one start from ip's budget. Caller holds a.mu.
+func (a *adminState) allowPeer(ip string, now time.Time) bool {
+	if a.peers == nil {
+		a.peers = map[string]startBudget{}
+	}
+	budget, known := a.peers[ip]
+	if !known {
+		if len(a.peers) >= maxOAuthPeers {
+			// A source whose budget has refilled is indistinguishable from a
+			// new one, so forgetting it loses nothing.
+			for key, old := range a.peers {
+				if now.Sub(old.at) >= oauthPeerBurst*oauthPeerRefill {
+					delete(a.peers, key)
+				}
+			}
+		}
+		if len(a.peers) >= maxOAuthPeers {
+			// More active sources than the table tracks: memory stays
+			// bounded and the site-wide capacity is the remaining limit.
+			return true
+		}
+		budget = startBudget{tokens: oauthPeerBurst, at: now}
+	}
+	budget.tokens = min(oauthPeerBurst, budget.tokens+now.Sub(budget.at).Seconds()/oauthPeerRefill.Seconds())
+	budget.at = now
+	allowed := budget.tokens >= 1
+	if allowed {
+		budget.tokens--
+	}
+	a.peers[ip] = budget
+	return allowed
+}
+
 func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -154,7 +225,16 @@ func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 	a := s.admin
 	now := time.Now()
 	ip := clientIP(r)
+	direct := !s.sharedPeer(ip)
 	a.mu.Lock()
+	// Checked before the site-wide capacity so that a throttled source does
+	// not consume it.
+	if direct && !a.allowPeer(ip, now) {
+		a.mu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(int(oauthPeerRefill.Seconds())))
+		http.Error(w, "try later", 429)
+		return
+	}
 	a.tokens += now.Sub(a.at).Seconds() / 3
 	if a.tokens > 5 {
 		a.tokens = 5

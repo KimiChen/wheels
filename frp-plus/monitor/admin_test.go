@@ -630,6 +630,49 @@ func TestGitHubPendingThrottlePreservesExistingAttempt(t *testing.T) {
 	}
 }
 
+func TestGitHubStartBudgetPerDirectSource(t *testing.T) {
+	s, _, _ := testAdmin(t)
+	s.cfg.TrustedProxyCIDRs = []string{"203.0.113.0/24"}
+	start := func(peer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "http://"+s.Address()+"/api/admin/v1/auth/github", nil)
+		req.RemoteAddr = peer + ":1234"
+		record := httptest.NewRecorder()
+		s.githubStart(record, req)
+		return record
+	}
+	refill := func() {
+		s.admin.mu.Lock()
+		s.admin.tokens, s.admin.at = 5, time.Now()
+		s.admin.mu.Unlock()
+	}
+	for i := 0; i < oauthPeerBurst; i++ {
+		if code := start("198.51.100.7").Code; code != 302 {
+			t.Fatalf("direct start %d: %d", i+1, code)
+		}
+	}
+	record := start("198.51.100.7")
+	if record.Code != 429 || record.Header().Get("Retry-After") != "10" {
+		t.Fatalf("direct source not throttled: status=%d retry=%q", record.Code, record.Header().Get("Retry-After"))
+	}
+	// The throttled request left the site-wide capacity for other sources.
+	s.admin.mu.Lock()
+	remaining := s.admin.tokens
+	s.admin.mu.Unlock()
+	if remaining < 5-oauthPeerBurst || start("198.51.100.8").Code != 302 {
+		t.Fatalf("one source consumed the shared capacity: %.2f tokens left", remaining)
+	}
+	// Reverse proxies carry every visitor on one peer address; limiting each
+	// visitor is their job, so only the site-wide capacity applies.
+	for _, proxy := range []string{"127.0.0.1", "203.0.113.9"} {
+		refill()
+		for i := 0; i <= oauthPeerBurst; i++ {
+			if code := start(proxy).Code; code != 302 {
+				t.Fatalf("shared peer %s start %d: %d", proxy, i+1, code)
+			}
+		}
+	}
+}
+
 func TestAdminSameOriginRejectsMissingCallback(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	s.cfg.GitHubCallbackURL = ""
