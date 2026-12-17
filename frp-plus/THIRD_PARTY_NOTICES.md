@@ -28,8 +28,8 @@
 管理入口及独立的只读地域汇总服务。
 
 上游使用 [github.com/fatedier/yamux v0.3.1](https://github.com/fatedier/yamux/tree/v0.3.1)
-进行多路复用。本项目使用该模块的未修改源码。备份工具使用与上游相同的
-`go.yaml.in/yaml/v3 v3.0.5`。模块来源和许可见 [SOURCES.md](monitor/store/licenses/SOURCES.md)。
+进行多路复用。本项目使用该模块的未修改源码。上游配置解析依赖的
+`go.yaml.in/yaml/v3 v3.0.5` 的许可一并收录。模块来源和许可见 [SOURCES.md](monitor/store/licenses/SOURCES.md)。
 
 ## monitor-probe 设计参考
 

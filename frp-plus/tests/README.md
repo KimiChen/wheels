@@ -8,15 +8,12 @@
 python3 scripts/frp.py build --native
 B="$PWD/dist/darwin-arm64"
 export FRP_TUNNEL_E2E_AGENT="$B/frp-plus-agent"
-export FRP_PLUS_TEST_SERVER="$B/frp-plus-server"
-export FRP_SERVER_BACKUP_E2E_AGENT="$B/frp-plus-agent"
-export FRP_SERVER_BACKUP_E2E_SERVER="$B/frp-plus-server"
 python3 scripts/frp.py test
 python3 -m unittest discover -s tests -p '*test*.py'
 node --test web/tests/*.test.mjs
 ```
 
-`scripts/frp.py test` 从锁定源码和 [五个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展。设置 `FRP_TUNNEL_E2E_AGENT` 后额外运行实际客户端转发、计数及原生重载。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。未提供真实二进制路径的脚本用例会跳过，请检查测试报告。
+`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展。设置 `FRP_TUNNEL_E2E_AGENT` 后额外运行实际客户端转发、计数及原生重载。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。未提供真实二进制路径的用例会跳过，请检查测试报告。
 
 并发或生命周期有改动时，在准备目录运行以下检查。race 需要本机 C 工具链。
 
@@ -30,7 +27,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
 
 - 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、令牌轮换、探测更新、GitHub ID 允许列表和已退役 API。
 - FRP 覆盖稳定和临时客户端、原生注册与关闭、计数重置、范围隔离、部分覆盖和事件缺口。历史按主控、客户端和代理实例分别查询。
-- 运维测试覆盖配置、备份、恢复、跨目录转换和归档校验。`ops_server_native_test.py` 使用真实二进制、外部依赖、持久时序和回环连接做恢复演练。独立 `metricsServer` 启用 TLS 和基本认证，删除源目录后再验证目标证书、指标和管理接口隔离。
+- 运维测试覆盖配置、备份、恢复到新目录和归档校验，完整检查点另测历史目录的采集与原路径恢复。
 
 ## 真实二进制
 

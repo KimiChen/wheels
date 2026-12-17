@@ -183,9 +183,8 @@ WantedBy=multi-user.target
 |---|---|
 | 普通 format2 | 工具生成的安装文件与一致的 SQLite 快照，支持在线数据库备份。无 TSDB |
 | `--complete --offline` | 工具生成的主控按 format4 保存 SQLite 与 TSDB，按原绝对路径离线恢复。简单 Agent 沿用 format2 |
-| `--server-binary` 与 `--policy` | 显式指定主控外部依赖和跨目录映射，使用 format4 的 server manifest v2 |
 
-普通包的 Agent 文件清单有限。原生 Store、includes、插件及其他外部依赖要另做一致备份。不要用普通包替代完整运行目录备份。原托管版本的归档和未完成恢复应使用对应旧版工具处理。
+普通包可以恢复到任意新目录，配置里的路径随目录改写；完整检查点只能恢复到原绝对路径。两种方式都只收录工具生成的文件，只接受 v13 控制库。手工加入的外部依赖不在范围内：原生 Store、includes、插件、独立指标监听器的证书、YAML/JSON 或带模板的配置要另做一致备份。不要用普通包替代完整运行目录备份。原托管版本的归档和未完成恢复应使用对应旧版工具处理。
 
 ### 原目录换机
 
@@ -199,30 +198,3 @@ python3 scripts/ops.py restore --directory /var/lib/frp-plus \
 ```
 
 主控切换后依次检查配置、历史目录、节点首报、账本、原生业务回显和管理登录。确保只有一个活动写入主控。回退时先停目标，记录并对账新增写入，再切回旧机器的成套程序和数据。
-
-### 主控跨目录恢复
-
-源和目标分别提供 0600 的 JSON 策略。配置文件和工作目录使用绝对路径。根之间互不重叠，精确文件不能重复授权。同一依赖在源和目标保留相同的 ID 及类型。示例中全部依赖均在安装根内。
-
-使用独立指标监听器时，将 `metricsServer.tls.certFile`、`keyFile` 和 `trustedCaFile` 中实际引用的文件也纳入授权范围。迁移会按目标策略重写这些路径。恢复后验证 TLS、`/healthz` 和带凭据的 `/metrics`。
-
-```json
-{
-  "version": 1,
-  "config_file": "/srv/region/server.toml",
-  "working_dir": "/srv/region",
-  "roots": [{"id":"install","path":"/srv/region"}],
-  "files": []
-}
-```
-
-```sh
-python3 scripts/ops.py backup --offline --directory /srv/region \
-  --output /secure/backup/explicit.tar.gz --server-binary /opt/frp-plus/frp-plus-server \
-  --policy /secure/source.json
-python3 scripts/ops.py restore --offline --directory /srv/target \
-  --archive /secure/backup/explicit.tar.gz --server-binary /opt/frp-plus/frp-plus-server \
-  --source-policy /secure/source.json --policy /secure/target.json
-```
-
-模板值只通过本机 0600 JSON 的 `--env-file` 和恢复时的 `--source-env-file` 提供。只允许静态 `.Envs.NAME` 或字面量索引。策略覆盖原生配置、令牌文件、TLS、GitHub 私钥、数据库及历史目录。转换只重写已知路径并核对其他配置语义。遇到未授权的依赖、执行型令牌源、动态模板或外部网页目录时停止。备份和恢复只接受 v13 控制库。`installed` 表示材料已就位，仍需验证并启动服务。
