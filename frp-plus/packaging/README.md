@@ -31,7 +31,9 @@ python3 scripts/ops.py server-init \
 目标目录必须不存在，父目录必须存在。路径不接受符号链接。工具生成0700目录和0600文件，
 独立随机生成 FRP token，初始化空节点列表和探测配置到 `control.sqlite`。它默认绑定
 `0.0.0.0`，可用 `--bind` 改为其他IP。FRP端口和监控TLS端口各自配置防火墙。
-原生 Dashboard 默认关闭，监控不依赖其密码。
+原生 Dashboard 和独立的 `metricsServer` 默认关闭。Plus 主机采集和 FRP 连接页均可独立工作。
+如果需要原生 Prometheus 采集，建议将 `metricsServer.addr` 保持为回环地址，设置独立的端口和凭据。
+`/healthz` 不要求 HTTP 基本认证。避免将该监听器暴露到公网。
 
 管理员只通过 github.com 的 OAuth 登录。初始化前在 `.env` 设置以下四项：
 
@@ -200,6 +202,8 @@ python3 scripts/ops.py restore --directory /var/lib/frp-plus \
 ### 主控跨目录恢复
 
 源和目标分别提供 0600 的 JSON 策略。配置文件和工作目录使用绝对路径。根之间互不重叠，精确文件不能重复授权。同一依赖在源和目标保留相同的 ID 及类型。示例中全部依赖均在安装根内。
+
+使用独立指标监听器时，将 `metricsServer.tls.certFile`、`keyFile` 和 `trustedCaFile` 中实际引用的文件也纳入授权范围。迁移会按目标策略重写这些路径。恢复后验证 TLS、`/healthz` 和带凭据的 `/metrics`。
 
 ```json
 {

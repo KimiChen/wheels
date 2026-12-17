@@ -1,6 +1,6 @@
 # frp-plus
 
-frp-plus 在固定的 [FRP v0.71.0](upstream.lock) 上提供独立主机监控和只读的 FRP 连接视图。每个地域单独运行一个主控。转发规则保存在设备的原生 frpc 配置中，监控通过独立的 HTTPS / WSS 连接传输。
+frp-plus 在固定的 [FRP v0.72.1](upstream.lock) 上提供独立主机监控和只读的 FRP 连接视图。每个地域单独运行一个主控。转发规则保存在设备的原生 frpc 配置中，监控通过独立的 HTTPS / WSS 连接传输。
 
 | 程序 | 运行位置 | 职责 |
 |---|---|---|
@@ -12,7 +12,13 @@ frp-plus 在固定的 [FRP v0.71.0](upstream.lock) 上提供独立主机监控�
 
 ## 线上部署状态
 
-本文描述本地源码。仓库最近一次上线记录为 2026-10-04，主控地址显示调整对应 `b00ab2f`，Agent 延续 `e635035`，控制库为 v12。原始记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。下面的 v13、后台精简和多地域部署尚未切换生产。
+本文描述本地源码。仓库最近一次上线记录为 2026-10-04，主控地址显示调整对应 `b00ab2f`，Agent 延续 `e635035`，控制库为 v12。原始记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。上游 v0.72.1、v13、后台精简和多地域部署尚未切换生产。
+
+### 从 v0.71.0 升级
+
+- 上游 [v0.72.1](https://github.com/fatedier/frp/releases/tag/v0.72.1) 修复了 frps 在登录前处理多路复用连接的[资源耗尽问题](https://github.com/fatedier/frp/security/advisories/GHSA-m5jp-qc7p-f2f6)。安排切换时优先更新 frps。旧主控仍需按下文的控制库版本和托管配置要求单独迁移。
+- 本次更新不改 Plus 监控协议或 v13 表结构。已在 v13 上使用原生转发的客户端可以分批切换。[兼容性测试](tests/README.md#旧版-plus-滚动升级兼容)分别覆盖 v13 同库版本互通和更早的升级路径。
+- [v0.72.0 引入的选项](https://github.com/fatedier/frp/releases/tag/v0.72.0)按需配置。两端的 `metricsServer.port` 默认为 0，Plus 主控采集无需打开该端口。frpc 的 `transport.tls.useSystemCa = true` 会启用系统证书校验，指定 `trustedCaFile` 时将私有 CA 加入系统信任池。该选项只作用于原生连接，监控 WSS 仍使用自己的证书配置。
 
 ## 快速开始
 

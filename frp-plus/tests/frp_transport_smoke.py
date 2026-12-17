@@ -142,7 +142,7 @@ def certificate(directory: Path, name: str):
 
 def config_texts(transport, wire, control_port, datagram_port, remote_port,
                  target_port, token, cert, key, *, negative=None, other_cert=None,
-                 mux=True, mutual_tls=False, wss_port=None):
+                 mux=True, mutual_tls=False, wss_port=None, system_ca=False):
     if transport not in TRANSPORTS or wire not in ("v1", "v2"):
         raise ValueError("invalid transport fixture selection")
     common = 'log.to = "console"\nlog.level = "info"\nlog.disablePrintColor = true\n'
@@ -171,9 +171,14 @@ def config_texts(transport, wire, control_port, datagram_port, remote_port,
     client = (f'serverAddr = "{LOOPBACK}"\nserverPort = {port}\nloginFailExit = true\n'
               f'transport.protocol = "{transport}"\ntransport.wireProtocol = "{wire}"\n'
               f'transport.tcpMux = {str(mux).lower()}\ntransport.tls.enable = true\n'
-              f'transport.tls.trustedCaFile = {json.dumps(str(other_cert if negative == "untrusted_ca" else cert))}\n'
               f'transport.tls.serverName = "{"wrong.invalid" if negative == "wrong_name" else "transport.invalid"}"\n'
               + common + (auth.replace(json.dumps(token), json.dumps(token + "-mismatch")) if negative == "token_mismatch" else auth))
+    if system_ca:
+        client += 'transport.tls.useSystemCa = true\n'
+    # In the system-only rejection case the ephemeral CA must be absent.
+    if not (system_ca and negative == "untrusted_ca"):
+        trusted = other_cert if negative == "untrusted_ca" else cert
+        client += f'transport.tls.trustedCaFile = {json.dumps(str(trusted))}\n'
     if mutual_tls and negative != "client_certificate":
         client += f'transport.tls.certFile = {json.dumps(str(cert))}\ntransport.tls.keyFile = {json.dumps(str(key))}\n'
     client += (f'\n[[proxies]]\nname = "transport-payload"\ntype = "tcp"\nlocalIP = "{LOOPBACK}"\n'
@@ -198,8 +203,10 @@ def require_rejection(client, server, remote_port, expected, timeout):
         raise SmokeFailure("negative authentication case lacked its expected native rejection: " + json.dumps(evidence))
 
 
-def run_case(agent, server, transport, wire, timeout, *, negative=None, mux=True, mutual_tls=False):
-    label = f"{transport}-{wire}" + ("-via-native-https2http" if transport == "wss" else "") + ("-no-mux" if not mux else "") + ("-mtls" if mutual_tls else "") + ("-" + negative if negative else "")
+def run_case(agent, server, transport, wire, timeout, *, negative=None, mux=True, mutual_tls=False, system_ca=False):
+    label = (f"{transport}-{wire}" + ("-via-native-https2http" if transport == "wss" else "")
+             + ("-no-mux" if not mux else "") + ("-mtls" if mutual_tls else "")
+             + ("-system-ca" if system_ca else "") + ("-" + negative if negative else ""))
     with tempfile.TemporaryDirectory(prefix="frp-transport-") as temporary, ExitStack() as stack:
         root = Path(temporary).resolve()
         root.chmod(0o700)
@@ -212,12 +219,12 @@ def run_case(agent, server, transport, wire, timeout, *, negative=None, mux=True
         control_port, remote_port, datagram_port = control.getsockname()[1], remote.getsockname()[1], datagram.getsockname()[1]
         target_port = stack.enter_context(transport_echo_server())
         cert, key = certificate(root, "control")
-        other_cert = certificate(root, "untrusted")[0] if negative == "untrusted_ca" else None
+        other_cert = certificate(root, "untrusted")[0] if negative == "untrusted_ca" and not system_ca else None
         token = secrets.token_hex(32)
         server_text, client_text = config_texts(transport, wire, control_port, datagram_port, remote_port,
                                                target_port, token, cert, key, negative=negative,
                                                other_cert=other_cert, mux=mux, mutual_tls=mutual_tls,
-                                               wss_port=wss_port)
+                                               wss_port=wss_port, system_ca=system_ca)
         server_config, client_config = root / "server.toml", root / "client.toml"
         write_private(server_config, server_text)
         write_private(client_config, client_text)
@@ -276,6 +283,8 @@ def main(argv=None):
         if not args.positive_only:
             run_case(agent, server, "tcp", wire, args.timeout, mux=False)
             run_case(agent, server, "tcp", wire, args.timeout, mutual_tls=True)
+            run_case(agent, server, "tcp", wire, args.timeout, system_ca=True)
+            run_case(agent, server, "tcp", wire, args.timeout, system_ca=True, mux=False, negative="untrusted_ca")
             for failure in ("untrusted_ca", "wrong_name", "token_mismatch", "client_certificate"):
                 # Yamux can race its worker's TLS failure and report only
                 # "session shutdown". Direct TLS preserves the verifier's

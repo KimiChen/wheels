@@ -21,22 +21,26 @@ import tempfile
 import threading
 import time
 
-from build_compat_baseline import BASELINE_COMMIT, baseline_archive, verify_baseline, frp
+from build_compat_baseline import (BASELINES, PRE_DETAIL, ROOT, Baseline, baseline_archive,
+                                   frp, verify_baseline, verify_inputs)
 from smoke import (Bridge, LOOPBACK, PublicAPI, SmokeFailure, child, echo_matches,
                    echo_server, interrupted, port_open, positive_timeout,
                    reserve_port, verify, wait_for, write_private)
 
+CURRENT_SCHEMA = 13
+
+
 @contextmanager
-def baseline_initializer(manifest: dict):
+def baseline_initializer(manifest: dict, revision: Baseline = PRE_DETAIL):
     """Load the initializer and its schema from the verified old Git archive.
 
     All pairs start with a genuine old database. The new server performs its
     normal upgrade; no current-schema database is presented to the old server.
     The mutable baseline build cache is never used as the source of this code.
     """
-    archive = baseline_archive()
+    archive = baseline_archive(revision=revision)
     provenance = manifest.get("plus_baseline", {})
-    if (provenance.get("commit") != BASELINE_COMMIT or provenance.get("source_verified_clean") is not True
+    if (provenance.get("commit") != revision.commit or provenance.get("source_verified_clean") is not True
             or provenance.get("archive_sha256") != frp.digest(archive)):
         raise SmokeFailure("compatibility initializer does not match the verified old Git archive")
     with tempfile.TemporaryDirectory(prefix="frp-plus-compat-source-") as temporary:
@@ -90,7 +94,7 @@ def require_fresh(node: dict, counts: tuple[int, int]) -> None:
 
 
 def run_pair(agent: Path, server: Path, label: str, timeout: float, duration: float,
-             initializer, *, expect_upgrade: bool) -> None:
+             initializer, *, old_schema: int, server_schema: int) -> None:
     with tempfile.TemporaryDirectory(prefix="frp-plus-compat-") as temporary, ExitStack() as stack:
         root = Path(temporary).resolve()
         reservations = [stack.enter_context(reserve_port()) for _ in range(3)]
@@ -118,9 +122,8 @@ def run_pair(agent: Path, server: Path, label: str, timeout: float, duration: fl
         service = stack.enter_context(child(label + " server", [str(server), "-c", str(server_config)], folder))
         wait_for(label + " listeners", lambda: port_open(control_port) and port_open(monitor_port), (service,), timeout)
         running_schema = database_version(folder / "control.sqlite")
-        if ((expect_upgrade and running_schema <= initial_schema)
-                or (not expect_upgrade and running_schema != initial_schema)):
-            raise SmokeFailure("compatibility database did not follow the expected old-to-current upgrade path")
+        if (initial_schema, running_schema) != (old_schema, server_schema):
+            raise SmokeFailure(f"expected schema {old_schema}->{server_schema}, got {initial_schema}->{running_schema}")
         client = stack.enter_context(child(label + " agent", [str(agent), "-c", str(agent_config)], folder))
         processes = (service, client)
         api = PublicAPI(monitor_port, folder / "local.crt")
@@ -163,8 +166,7 @@ def verify_new_pair(agent: Path, server: Path) -> dict:
     for name, binary in (("frp-plus-agent", agent), ("frp-plus-server", server)):
         if frp.digest(frp.read_regular(binary)) != manifest.get("binaries", {}).get(name):
             raise SmokeFailure("new Plus executable does not match its BUILD.json")
-    if not manifest.get("patches", {}).get("0004-frps-observation.patch"):
-        raise SmokeFailure("new Plus build has no frps observation patch")
+    verify_inputs(manifest, ROOT, frp.OVERLAYS)
     return manifest
 
 
@@ -172,6 +174,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("agent", "server", "old-agent", "old-server"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--baseline", choices=BASELINES, default="pre-detail")
     parser.add_argument("--old-manifest", type=Path, help="Defaults to BUILD.json beside both old binaries")
     parser.add_argument("--timeout", type=positive_timeout, default=30.0)
     parser.add_argument("--duration", type=positive_timeout, default=12.0, help="Continuous observation seconds per pair, at least 5")
@@ -184,18 +187,21 @@ def main(argv=None):
     agent, server, old_agent, old_server = [path.resolve() for path in binaries]
     if args.old_manifest is None and old_agent.parent != old_server.parent:
         parser.error("separate old binary directories require --old-manifest")
+    revision = BASELINES[args.baseline]
     try:
-        old_manifest = verify_baseline(old_agent, old_server, args.old_manifest or old_agent.parent / "BUILD.json")
+        old_manifest = verify_baseline(old_agent, old_server, args.old_manifest or old_agent.parent / "BUILD.json",
+                                       revision=revision)
         new_manifest = verify_new_pair(agent, server)
     except (frp.PipelineError, OSError, ValueError) as exc:
         raise SmokeFailure(f"compatibility input provenance check failed: {exc}") from exc
     if any(new_manifest["binaries"][name] == old_manifest["binaries"][name] for name in ("frp-plus-agent", "frp-plus-server")):
         raise SmokeFailure("old and new compatibility inputs must be different builds")
-    print(f"PASS old Plus provenance: {BASELINE_COMMIT}; exact Git archive inputs and binary hashes match", flush=True)
-    with baseline_initializer(old_manifest) as initializer:
-        for a, s, label, upgrade in ((old_agent, old_server, "old-to-old", False), (agent, old_server, "new-to-old", False),
-                                    (old_agent, server, "old-to-new", True), (agent, server, "new-to-new", True)):
-            run_pair(a, s, label, args.timeout, args.duration, initializer, expect_upgrade=upgrade)
+    print(f"PASS old Plus provenance: {revision.commit}; exact Git archive inputs and binary hashes match", flush=True)
+    with baseline_initializer(old_manifest, revision) as initializer:
+        for a, s, label in ((old_agent, old_server, "old-to-old"), (agent, old_server, "new-to-old"),
+                            (old_agent, server, "old-to-new"), (agent, server, "new-to-new")):
+            run_pair(a, s, label, args.timeout, args.duration, initializer, old_schema=revision.schema,
+                     server_schema=CURRENT_SCHEMA if s == server else revision.schema)
     return 0
 
 

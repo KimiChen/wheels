@@ -30,7 +30,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
 
 - 主控覆盖 v4 至 v12 升级、封存前后失败、未完恢复阻断、私有权限、节点账本、历史、令牌轮换、探测更新、GitHub ID 允许列表和已退役 API。
 - FRP 覆盖稳定和临时客户端、原生注册与关闭、计数重置、范围隔离、部分覆盖和事件缺口。历史按主控、客户端和代理实例分别查询。
-- 运维测试覆盖配置、备份、恢复、跨目录转换、旧版本兼容和归档校验。`ops_server_native_test.py` 使用真实二进制、外部依赖、持久时序和回环连接做恢复演练。
+- 运维测试覆盖配置、备份、恢复、跨目录转换、旧版本兼容和归档校验。`ops_server_native_test.py` 使用真实二进制、外部依赖、持久时序和回环连接做恢复演练。独立 `metricsServer` 启用 TLS 和基本认证，删除源目录后再验证目标证书、指标和管理接口隔离。
 
 ## 真实二进制
 
@@ -89,7 +89,7 @@ python3 tests/frp_oidc_smoke.py \
 
 传输脚本在 wire v1/v2 上分别验证 TCP/KCP/QUIC/WS/WSS，每例建立四条 TCP 业务连接，
 逐字节比较约 64 KiB 的加密/压缩载荷。另测关闭复用、双向 TLS、不信任 CA、名称不匹配、
-Token 错误和缺少客户端证书。TLS 拒绝例关闭复用以保留明确证书校验错误。不会将“连接关闭”
+Token 错误和缺少客户端证书。两种 wire 均验证 `transport.tls.useSystemCa` 同时支持系统与显式 CA，并验证仅信任系统 CA 时拒绝临时自签证书。TLS 拒绝例关闭复用以保留明确证书校验错误。不会将“连接关闭”
 或无关进程退出当作通过。已登记代理后的载荷超时、截断或改变直接失败，不自动重试。
 
 锁定原生 frps 只接收 WS。WSS 按上游测试拓扑，由第二个原生 frpc 的 `https2http` 插件
@@ -122,11 +122,41 @@ python3 tests/frp_smoke.py \
 `--original-manifest`。`--monitor-version` 仅作额外检查。本地清单校验不是签名信任证明。
 临时标识、不同 user 的同名 clientID、适配器忙锁和快照过期另有 Go 回归。
 
+### 上游自带的跨版本套件
+
+用 `scripts/frp.py build --native` 生成当前程序并保留已准备的源码目录。下例在隔离的测试机中运行上游 `test/e2e/compatibility`。`OLD` 应指向已经核验版本和校验和的原版程序目录。切换版本时同时调整 `V` 和 `OLD`。
+
+```sh
+B="$PWD/dist/$(go env GOOS)-$(go env GOARCH)"
+V=0.71.0
+OLD="/path/to/frp_$V"
+go -C .cache/upstream/worktree test -mod=readonly -count=1 -v ./test/e2e/compatibility -args \
+  -current-frpc-path="$B/frp-plus-agent" -current-frps-path="$B/frp-plus-server" \
+  -baseline-frpc-path="$OLD/frpc" -baseline-frps-path="$OLD/frps" \
+  -baseline-version="$V" -run-current-current=true -ginkgo.no-color
+```
+
+上游 `Makefile` 默认覆盖最近 8 个发布版本，另有最低基线 v0.61.0。v0.69.1 之前的对端不支持普通 UDP 的 v2 帧格式，上游会跳过对应的两个方向，仍验证默认 UDP。完整上游套件可在相同环境运行 `go -C .cache/upstream/worktree test -mod=readonly -count=1 -timeout=30m -v ./test/e2e -args -frpc-path="$B/frp-plus-agent" -frps-path="$B/frp-plus-server"`。
+
 ## 旧版 Plus 滚动升级兼容
 
-原版 FRP 互通不能代替旧监控协议兼容。另从新增详情能力前的固定 Git 提交
-`23851a2298eac85e384c8ba61cb9ba89710d24e5` 归档构建旧 Plus，保留旧补丁与 Overlay，
-构建产物携带版本与输入校验记录。
+用含以下提交的 Git 仓库重建两组旧 Plus。每组都使用归档内的补丁、Overlay 和数据库初始化器。构建时如果本地上游缓存只有新标签，工具会从配置的上游镜像或官方仓库获取旧标签。
+
+| `--baseline` | 固定提交 | 旧主控 → 新主控 |
+|---|---|---|
+| `v0.71.0` | `940606386b0c150b9887df68b2915bd50213f911`，上游升级前，含 Overview | v13 → v13 |
+| `pre-detail`（默认） | `23851a2298eac85e384c8ba61cb9ba89710d24e5`，早期监控 | v6 → v13 |
+
+```sh
+python3 tests/build_compat_baseline.py --baseline v0.71.0
+python3 tests/frp_compat_smoke.py --baseline v0.71.0 \
+  --agent dist/darwin-arm64/frp-plus-agent \
+  --server dist/darwin-arm64/frp-plus-server \
+  --old-agent .cache/compat-v0.71.0/project/dist/darwin-arm64/frp-plus-agent \
+  --old-server .cache/compat-v0.71.0/project/dist/darwin-arm64/frp-plus-server
+```
+
+以下命令保留早期监控的兼容验证。
 
 ```sh
 python3 tests/build_compat_baseline.py
@@ -137,7 +167,7 @@ python3 tests/frp_compat_smoke.py \
   --old-server .cache/compat-baseline/project/dist/darwin-arm64/frp-plus-server
 ```
 
-执行前核对固定归档、旧输入和实际二进制摘要。新/新、新/旧、旧/新、旧/旧分别在私有
+执行前核对固定归档、两端各自的上游锁、补丁、Overlay 和实际二进制摘要。修改源文件后需要重建当前版本。新/新、新/旧、旧/新、旧/旧分别在私有
 回环 TLS 环境连续观察 12 秒：指标和 last_seen 持续推进、TCP 载荷正确，监控必须保持
 一个连接且没有关闭/重连。监控桥只统计 TLS 连接，不截取凭据或解密流量。
 此检查验证版本组合稳定性，不代替持续负载或真实公网升级演练。
@@ -152,7 +182,7 @@ export FRP_V12_E2E_SERVER=/path/to/old-server/dist/darwin-arm64/frp-plus-server
 python3 -m unittest discover -s tests -p v12_upgrade_test.py -v
 ```
 
-测试使用旧版结构、临时凭据和真实双端进程。先在旧版关闭空 Store 托管，产生主机、探测和代理记录，再停机保存整套目录。用新版升级，检查私有归档、外键、流量校准、时序和实例编号，最后切回旧目录并复测 TCP 转发。
+测试使用旧版结构、临时凭据和真实双端进程。先在旧版关闭空 Store 托管，产生主机、探测和代理记录，再验证新版 Agent 接入旧主控。停机保存整套目录后，用新版主控升级并依次接入旧、新 Agent。每次连接都要求新的监控时间戳和 TCP 回显。检查私有归档、外键、流量校准、时序和实例编号，最后切回旧目录并复测 TCP 转发。
 
 ## Linux 实机对照
 

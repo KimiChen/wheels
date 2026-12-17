@@ -42,13 +42,13 @@ class CompatibilityTests(unittest.TestCase):
             finally:
                 bridge.stop()
 
-    def manifest_fixture(self, directory):
+    def manifest_fixture(self, directory, revision=baseline.PRE_DETAIL):
         frp = baseline.frp
         lock = {"schema_version": 1, "repository": frp.OFFICIAL_REPOSITORY, "tag": "v1.2.3",
                 "tag_object": "1" * 40, "commit": "2" * 40, "license": "Apache-2.0"}
         files = {"upstream.lock": "".join(f"{key} = {json.dumps(value)}\n" for key, value in lock.items()).encode(),
                  "patches/series": b"0001-fixture.patch\n", "patches/0001-fixture.patch": b"archived patch",
-                 **{name + "/fixture": name.encode() for name in baseline.BASELINE_OVERLAYS}}
+                 **{name + "/fixture": name.encode() for name in revision.overlays}}
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode="w") as archive:
             for name, data in files.items():
@@ -59,10 +59,10 @@ class CompatibilityTests(unittest.TestCase):
         agent, server, manifest_path = [directory / name for name in ("agent", "server", "BUILD.json")]
         agent.write_bytes(b"old agent")
         server.write_bytes(b"old server")
-        manifest = {"plus_baseline": {"commit": baseline.BASELINE_COMMIT, "source_verified_clean": True,
+        manifest = {"plus_baseline": {"commit": revision.commit, "source_verified_clean": True,
                                       "archive_sha256": frp.digest(data)}, "upstream": lock,
                     "patches": {"0001-fixture.patch": frp.digest(files["patches/0001-fixture.patch"])},
-                    "overlays": {name + "/fixture": frp.digest(name.encode()) for name in baseline.BASELINE_OVERLAYS},
+                    "overlays": {name + "/fixture": frp.digest(name.encode()) for name in revision.overlays},
                     "binaries": {"frp-plus-agent": frp.digest(agent.read_bytes()), "frp-plus-server": frp.digest(server.read_bytes())}}
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return agent, server, manifest_path, manifest, data
@@ -87,6 +87,32 @@ class CompatibilityTests(unittest.TestCase):
                     with self.assertRaises(baseline.frp.PipelineError):
                         baseline.verify_baseline(agent, server, path)
 
+    def test_upgrade_baseline_is_distinct_and_includes_overview(self):
+        revision = baseline.BASELINES["v0.71.0"]
+        with tempfile.TemporaryDirectory() as directory:
+            agent, server, path, manifest, archive = self.manifest_fixture(Path(directory), revision)
+            with mock.patch.object(baseline, "baseline_archive", return_value=archive):
+                baseline.verify_baseline(agent, server, path, revision=revision)
+                with self.assertRaises(baseline.frp.PipelineError):
+                    baseline.verify_baseline(agent, server, path)
+                del manifest["overlays"]["overview/fixture"]
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(baseline.frp.PipelineError):
+                    baseline.verify_baseline(agent, server, path, revision=revision)
+
+    def test_current_pair_rejects_stale_build_inputs_even_with_valid_binary_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            agent, server, path, manifest, archive = self.manifest_fixture(root, baseline.BASELINES["v0.71.0"])
+            baseline.frp.extract_archive(archive, root / "source")
+            with mock.patch.object(compat, "ROOT", root / "source"):
+                compat.verify_new_pair(agent, server)
+                for key in ("upstream", "patches", "overlays"):
+                    with self.subTest(key=key):
+                        path.write_text(json.dumps({**manifest, key: {}}), encoding="utf-8")
+                        with self.assertRaises(baseline.frp.PipelineError):
+                            compat.verify_new_pair(agent, server)
+
     def test_baseline_archive_uses_fixed_revision_and_commit_time(self):
         result = mock.Mock(returncode=0, stdout=b"archive")
         with mock.patch.object(baseline.frp, "run", side_effect=["/fixture", "12345"]), \
@@ -94,7 +120,7 @@ class CompatibilityTests(unittest.TestCase):
             self.assertEqual(baseline.baseline_archive(Path("/fixture/frp-plus")), b"archive")
         args = command.call_args.args[0]
         self.assertIn("--mtime=@12345", args)
-        self.assertIn(baseline.BASELINE_COMMIT + ":frp-plus", args)
+        self.assertIn(baseline.PRE_DETAIL.commit + ":frp-plus", args)
         self.assertEqual(command.call_args.kwargs["cwd"], Path("/fixture"))
 
     def initializer_fixture(self):
@@ -114,7 +140,7 @@ class CompatibilityTests(unittest.TestCase):
                 entry.size = len(value)
                 archive.addfile(entry, io.BytesIO(value))
         archive = stream.getvalue()
-        manifest = {"plus_baseline": {"commit": baseline.BASELINE_COMMIT, "source_verified_clean": True,
+        manifest = {"plus_baseline": {"commit": baseline.PRE_DETAIL.commit, "source_verified_clean": True,
                                       "archive_sha256": baseline.frp.digest(archive)}}
         return archive, manifest
 

@@ -2,6 +2,7 @@ import io
 from pathlib import Path
 import socket
 import threading
+import tomllib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -92,6 +93,17 @@ class TransportFixtureTests(unittest.TestCase):
         with patch.object(socket, "create_connection", side_effect=TimeoutError()):
             with self.assertRaisesRegex(SmokeFailure, "deadline"):
                 fixture.require_payload(1)
+
+    def test_system_trust_is_opt_in_and_negative_case_does_not_load_private_ca(self):
+        for system_ca, negative in ((False, None), (True, None), (True, "untrusted_ca")):
+            with self.subTest(system_ca=system_ca, negative=negative):
+                server, client = fixture.config_texts("tcp", "v2", 10001, 10002, 10003, 10004,
+                                                      "test", Path("cert"), Path("key"),
+                                                      system_ca=system_ca, negative=negative)
+                self.assertNotIn("useSystemCa", server)
+                tls = tomllib.loads(client)["transport"]["tls"]
+                self.assertEqual(tls.get("useSystemCa"), True if system_ca else None)
+                self.assertEqual(tls.get("trustedCaFile"), None if negative else "cert")
 
     def test_wss_requires_explicit_termination(self):
         with self.assertRaisesRegex(ValueError, "termination"):

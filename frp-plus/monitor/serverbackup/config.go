@@ -12,10 +12,18 @@ import (
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/config/v1/validation"
 	"github.com/pelletier/go-toml/v2"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
-var pathFields = []string{"auth.tokenSource.file.path", "transport.tls.certFile", "transport.tls.keyFile", "transport.tls.trustedCaFile", "webServer.tls.certFile", "webServer.tls.keyFile", "webServer.tls.trustedCaFile", "custom404Page", "sshTunnelGateway.privateKeyFile", "sshTunnelGateway.autoGenPrivateKeyPath", "sshTunnelGateway.authorizedKeysFile", "monitor.certFile", "monitor.keyFile", "monitor.githubClientSecretFile", "monitor.databaseFile", "monitor.historyDataPath", "log.to"}
+var pathFields = []string{
+	"auth.tokenSource.file.path",
+	"transport.tls.certFile", "transport.tls.keyFile", "transport.tls.trustedCaFile",
+	"webServer.tls.certFile", "webServer.tls.keyFile", "webServer.tls.trustedCaFile",
+	"metricsServer.tls.certFile", "metricsServer.tls.keyFile", "metricsServer.tls.trustedCaFile",
+	"custom404Page", "sshTunnelGateway.privateKeyFile", "sshTunnelGateway.autoGenPrivateKeyPath",
+	"sshTunnelGateway.authorizedKeysFile", "monitor.certFile", "monitor.keyFile",
+	"monitor.githubClientSecretFile", "monitor.databaseFile", "monitor.historyDataPath", "log.to",
+}
 
 func uniqueJSON(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -214,8 +222,10 @@ func dependencies(p Policy, c *v1.ServerConfig) ([]string, string, string, strin
 	if c.Auth.TokenSource != nil {
 		values = append(values, c.Auth.TokenSource.File.Path)
 	}
-	if c.WebServer.TLS != nil {
-		values = append(values, c.WebServer.TLS.CertFile, c.WebServer.TLS.KeyFile, c.WebServer.TLS.TrustedCaFile)
+	for _, tls := range []*v1.TLSConfig{c.WebServer.TLS, c.MetricsServer.TLS} {
+		if tls != nil {
+			values = append(values, tls.CertFile, tls.KeyFile, tls.TrustedCaFile)
+		}
 	}
 	// The generated SSH key is identity material. Never regenerate it silently.
 	if c.SSHTunnelGateway.PrivateKeyFile != "" {

@@ -1,4 +1,5 @@
 """Opt-in real frps/Agent cross-directory recovery, loopback and private files only."""
+import base64
 from contextlib import ExitStack, closing
 import json
 import os
@@ -38,8 +39,8 @@ class ServerBackupNativeTest(unittest.TestCase):
         agent = Path(os.environ['FRP_SERVER_BACKUP_E2E_AGENT']).resolve()
         with tempfile.TemporaryDirectory(prefix='server-backup-native-') as temp, ExitStack() as stack:
             base = Path(temp).resolve(); base.chmod(0o700)
-            held = [stack.enter_context(reserve_port()) for _ in range(4)]
-            control, monitor, remote, dashboard = [sock.getsockname()[1] for sock in held]
+            held = [stack.enter_context(reserve_port()) for _ in range(5)]
+            control, monitor, remote, dashboard, metrics = [sock.getsockname()[1] for sock in held]
             echo = stack.enter_context(echo_server())
             target = stack.enter_context(CountedTarget())
             cfg = local.settings(base, {'FRP_SERVER_PORT': str(control), 'FRP_MONITOR_PORT': str(monitor),
@@ -59,6 +60,9 @@ class ServerBackupNativeTest(unittest.TestCase):
             private(client / 'agent.toml', agent_text)
             for name in ('local.crt', 'local.key', 'frp.token'):
                 (source / name).rename(source_deps / name)
+            # The metrics listener owns separate paths, outside the main installation.
+            for suffix in ('crt', 'key'):
+                private(source_deps / f'metrics.{suffix}', (source_deps / f'local.{suffix}').read_bytes())
             (source / 'control.sqlite').rename(source_data / 'control.sqlite')
             database = source_data / 'control.sqlite'
             with closing(sqlite3.connect(database)) as db, db:
@@ -71,6 +75,10 @@ class ServerBackupNativeTest(unittest.TestCase):
             raw = raw.replace(str(source / 'control.sqlite'), str(database)).replace(str(source / 'history'), str(source_history))
             raw = (f'webServer.addr = "127.0.0.1"\nwebServer.port = {dashboard}\nwebServer.user = "fixture"\n'
                    'webServer.password = "{{ .Envs.FRP_RESTORE_TEST_PASSWORD }}"\n'
+                   f'metricsServer.port = {metrics}\nmetricsServer.user = "metrics"\n'
+                   'metricsServer.password = "{{ .Envs.FRP_RESTORE_TEST_PASSWORD }}"\n'
+                   f'metricsServer.tls.certFile = {json.dumps(str(source_deps / "metrics.crt"))}\n'
+                   f'metricsServer.tls.keyFile = {json.dumps(str(source_deps / "metrics.key"))}\n'
                    f'transport.tls.certFile = {json.dumps(str(source_deps / "local.crt"))}\n'
                    f'transport.tls.keyFile = {json.dumps(str(source_deps / "local.key"))}\n' + raw)
             private(source / 'server.toml', raw)
@@ -89,12 +97,21 @@ class ServerBackupNativeTest(unittest.TestCase):
             document(target_policy, policy(destination, target_deps, target_data, target_history))
             backups = base / 'backups'; backups.mkdir(mode=0o700)
             api = PublicAPI(monitor, client / 'local.crt')
+            metrics_api = PublicAPI(metrics, client / 'local.crt')
+            auth = {'Authorization': 'Basic ' + base64.b64encode(f'metrics:{password}'.encode()).decode()}
             for sock in held: sock.close()
             process_env = {**smoke.child_environment(), **env}
             def launch_server(folder):
                 with patch('smoke.child_environment', return_value=process_env):
                     process = stack.enter_context(child('relocated server', [str(server), '-c', str(folder / 'server.toml')], folder))
                 wait_for('controller listeners', lambda: port_open(control) and port_open(monitor), (process,), 25)
+                self.assertEqual(metrics_api.get('/healthz')[0], 200)
+                self.assertEqual(metrics_api.get('/metrics')[0], 401)
+                code, _, data = metrics_api.get('/metrics', auth)
+                self.assertEqual(code, 200)
+                self.assertIn(b'go_goroutines', data)
+                for path in ('/api/serverinfo', '/api/admin/v1/nodes', '/api/public/v1/nodes'):
+                    self.assertEqual(metrics_api.get(path, auth)[0], 404)
                 return process
             def launch_agent(service):
                 process = stack.enter_context(child('relocation peer', [str(agent), '-c', str(client / 'agent.toml')], client))

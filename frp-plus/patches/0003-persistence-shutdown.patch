@@ -25,23 +25,6 @@ diff --git a/cmd/frps/root.go b/cmd/frps/root.go
 +	svr.Run(ctx)
  	return
  }
-diff --git a/server/service.go b/server/service.go
---- a/server/service.go
-+++ b/server/service.go
-@@ -426,7 +426,12 @@
- 		go svr.sshTunnelGateway.Run()
- 	}
- 
--	svr.HandleListener(svr.listener, false)
-+	if svr.cfg.Monitor.Enabled {
-+		// Cancellation must reach the normal close path so pending history can flush.
-+		go svr.HandleListener(svr.listener, false)
-+	} else {
-+		svr.HandleListener(svr.listener, false)
-+	}
- 
- 	<-svr.ctx.Done()
- 	// service context may not be canceled by svr.Close(), we should call it here to release resources
 diff --git a/server/monitor_shutdown_test.go b/server/monitor_shutdown_test.go
 new file mode 100644
 --- /dev/null

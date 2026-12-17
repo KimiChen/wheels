@@ -72,7 +72,7 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 改动 telemetry 配置或 token 后重启 agent；原生 Proxy reload/ProxyStore 变化会自动反映。
 `--monitor-version` 同时输出监控版本与 FRP 基线，原生 `-v` 保持 FRP 版本输出。
 
-本目录由 Overlay 构建映射到固定 FRP `v0.71.0` 源码的
+本目录由 Overlay 构建映射到固定 FRP `v0.72.1` 源码的
 `extension/frpmonitor/agent`，共享上游 Go module，不建立独立 `go.mod`。
 具体生命周期、传输及验收规格以根目录 [README.md](../README.md) 为准。
 通过窄接口读取 FRP 状态，不得反向 import 上游 `client` 根包而造成循环依赖。

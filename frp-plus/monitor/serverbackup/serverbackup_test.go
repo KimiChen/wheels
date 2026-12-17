@@ -35,6 +35,10 @@ func fixture(t *testing.T, format string, templated bool) (Policy, Policy, map[s
 		token = "{{ .Envs.TOKEN }}"
 	}
 	raw := map[string]any{"bindAddr": "127.0.0.1", "bindPort": 7000, "subDomainHost": "domain.invalid", "auth": map[string]any{"token": token}, "transport": map[string]any{"tls": map[string]any{"certFile": prefix + "/tls/cert", "keyFile": prefix + "/tls/key", "trustedCaFile": ca}}, "webServer": map[string]any{"tls": map[string]any{"certFile": prefix + "/tls/cert", "keyFile": prefix + "/tls/key"}}, "custom404Page": prefix + "/404.html", "sshTunnelGateway": map[string]any{"bindPort": 7022, "autoGenPrivateKeyPath": prefix + "/ssh/key", "authorizedKeysFile": prefix + "/ssh/authorized"}, "monitor": map[string]any{"enabled": true, "bindAddr": "127.0.0.1", "bindPort": 7401, "serverID": "persistent-server", "databaseFile": prefix + "/control.sqlite", "historyDataPath": prefix + "/history", "certFile": prefix + "/tls/cert", "keyFile": prefix + "/tls/key", "githubClientID": "test-client", "githubClientSecretFile": prefix + "/github.secret", "githubCallbackURL": "https://admin.invalid/api/admin/v1/auth/github/callback", "githubAdminIDs": []any{42}}, "log": map[string]any{"to": prefix + "/log/server.log"}}
+	// Dedicated paths make missing metrics dependencies visible after a move.
+	raw["metricsServer"] = map[string]any{"port": 7402, "tls": map[string]any{
+		"certFile": prefix + "/metrics/cert", "keyFile": prefix + "/metrics/key", "trustedCaFile": prefix + "/metrics/ca",
+	}}
 	// Normalize numeric types to the encoder's JSON domain.
 	b, _ := json.Marshal(raw)
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -45,7 +49,7 @@ func fixture(t *testing.T, format string, templated bool) (Policy, Policy, map[s
 		t.Fatal(e)
 	}
 	testWrite(t, p.ConfigFile, encoded)
-	for _, name := range []string{"tls/cert", "tls/key", "404.html", "ssh/key", "ssh/authorized", "github.secret"} {
+	for _, name := range []string{"tls/cert", "tls/key", "metrics/cert", "metrics/key", "metrics/ca", "404.html", "ssh/key", "ssh/authorized", "github.secret"} {
 		testWrite(t, filepath.Join(source, name), []byte("private fixture "+name))
 	}
 	testWrite(t, p.Files[0].Path, []byte("private external CA"))
@@ -65,7 +69,7 @@ func TestCaptureTransformSealedAllFormats(t *testing.T) {
 				if e != nil || again.Summary() != s.Summary() {
 					t.Fatal("capture is not deterministic")
 				}
-				if len(s.Manifest.Files) != 8 || s.Manifest.DatabaseFile != filepath.Join(p.WorkingDir, "control.sqlite") || !s.Manifest.HistoryEnabled {
+				if len(s.Manifest.Files) != 11 || s.Manifest.DatabaseFile != filepath.Join(p.WorkingDir, "control.sqlite") || !s.Manifest.HistoryEnabled {
 					t.Fatal("closure incomplete")
 				}
 				encoded, _ := json.Marshal(s.Manifest)
@@ -147,7 +151,7 @@ func TestStrictFormatsAndUnsupportedDependencies(t *testing.T) {
 			}
 		})
 	}
-	for _, what := range []string{"assets", "exec", "missing-ssh", "symlink", "hardlink", "outside-root", "source-env"} {
+	for _, what := range []string{"assets", "exec", "metrics-unauthorized", "missing-ssh", "symlink", "hardlink", "outside-root", "source-env"} {
 		t.Run(what, func(t *testing.T) {
 			p, _, env, _ := fixture(t, "json", false)
 			data, _ := os.ReadFile(p.ConfigFile)
@@ -158,6 +162,10 @@ func TestStrictFormatsAndUnsupportedDependencies(t *testing.T) {
 				raw["webServer"].(map[string]any)["assetsDir"] = "assets"
 			case "exec":
 				raw["auth"] = map[string]any{"tokenSource": map[string]any{"type": "exec", "exec": map[string]any{"command": "true"}}}
+			case "metrics-unauthorized":
+				outside := filepath.Join(filepath.Dir(p.WorkingDir), "metrics.key")
+				testWrite(t, outside, []byte("private metrics key"))
+				raw["metricsServer"].(map[string]any)["tls"].(map[string]any)["keyFile"] = outside
 			case "missing-ssh":
 				os.Remove(filepath.Join(p.WorkingDir, "ssh/key"))
 			case "symlink":

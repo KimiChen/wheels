@@ -6,28 +6,30 @@
 
 - Project: frp
 - Source: https://github.com/fatedier/frp
-- Version: `v0.71.0`
-- Tag object: `40adeed73b51e7ee1766d7cfb15d02ba9431ba2b`
-- Source commit: `4a23aa181c1d7e28eecaa8216024ed753b9d27c8`
+- Version: `v0.72.1`
+- Tag object: `24975b3ba9f8062222a778171d343c39a56392d1`
+- Source commit: `e5b06c767f624883bfde83313ff244100d73630b`
 - License: Apache-2.0
 
 完整上游源码不保存在本仓库中。准备构建时，工具必须取得上述固定提交并验证身份，
 然后在临时工作树中应用 `patches/`，并映射本项目扩展源码。当前目录迁移与构建方案
 以根目录 `README.md` 为准。
 
-实质修改位于 `patches/0001-monitor-lifecycle.patch` 与映射到上游
-`extension/frpmonitor/{agent,monitor,shared,web}` 的扩展源码：
+[补丁清单](patches/README.md) 记录上游改动。扩展源码映射到
+`extension/frpmonitor/{agent,monitor,shared,web,overview}`。
 
-- 增加 Telemetry/Monitor 配置和独立版本输出，异步挂接两端 Service 生命周期；
-- frpc 增加 Linux 采集、只读 FRP/Proxy 状态、独立 WSS 上报和重连；
-- 增加只读配置快照，保留原生启用项合并语义并展示未启用项；
-- frps 增加节点凭据认证、内存最新状态和独立 Listener 的公开 API/SSE；
-- 内存 metrics collector 可在监控启用时单次注册，增加注册与调用的并发保护；
-- 嵌入基于 web-standard-kit 的节点网页，保留原生 Dashboard 和 wire protocol。
+- `0001` 增加 Telemetry / Monitor 配置和独立版本输出，挂接两端 Service 生命周期。frpc 保留原生配置更新，提供只读状态快照和独立 WSS 上报。
+- `0002` 引入 SQLite 和可选的内嵌 VictoriaMetrics，锁定 Go 依赖和校验值。
+- `0003` 在监控模式处理退出信号，关闭存储。
+- `0004` 从 frps 注册表和代理生命周期采集连接、字节及事件，保留原生 Dashboard、指标端点和 wire protocol。
+- `0005` 提供离线主控备份与恢复命令。
 
-扩展包括 TCP 探测、SQLite 节点配置与当前流量、GitHub OAuth 管理入口，以及默认关闭的
-内嵌 VictoriaMetrics 历史。监控模式下接收 TERM/INT 并关闭存储。SQLite、进程退出、
-FRP 对账和 TSDB 依赖变更记录在 0002～0004 补丁。
+扩展提供 Linux 主机采集、TCP 探测、节点凭据、独立监听的网页和 API、GitHub OAuth
+管理入口及独立的只读地域汇总服务。
+
+上游使用 [github.com/fatedier/yamux v0.3.1](https://github.com/fatedier/yamux/tree/v0.3.1)
+进行多路复用。本项目使用该模块的未修改源码。备份工具使用与上游相同的
+`go.yaml.in/yaml/v3 v3.0.5`。模块来源和许可见 [SOURCES.md](monitor/store/licenses/SOURCES.md)。
 
 ## monitor-probe 设计参考
 
@@ -75,8 +77,8 @@ SQLite 核心的公开领域声明与 Go 封装/依赖的许可证分别保留�
 
 完整模块图和校验值由该补丁中的 `go.mod` / `go.sum` 固定，构建需要 Go 1.26.6
 或更高。TSDB 新增依赖包括 VictoriaMetrics 的 easyproto、fastcache、metrics、
-metricsql，以及 xxhash、snappy、klauspost/compress 和 valyala 工具库；其模块约束
-也会更新 FRP 原有的 Prometheus、WebSocket、Kubernetes、YAML 等依赖。
+metricsql，以及 xxhash、snappy、klauspost/compress 和 valyala 工具库。与 FRP 共同使用的 Prometheus、
+WebSocket、Kubernetes、YAML 等依赖按合并后的模块图选取版本。
 
 逐项版本、官方来源及许可证原文见
 `monitor/store/licenses/TSDB-SOURCES.md` 和对应 `tsdb-*` 目录。该清单同时覆盖

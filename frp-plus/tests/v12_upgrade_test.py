@@ -62,11 +62,13 @@ class UpgradeTest(unittest.TestCase):
                 return proc
 
             def connect(server, binary, proxy=True):
+                previous = api.node().get("metrics_at")
                 proc = stack.enter_context(child("peer", [binary, "-c", str(agent_config)], runtime))
 
                 def ready():
                     node = api.node()
                     return (node["session"] == "online" and node["freshness"] == "fresh"
+                            and node.get("metrics_at") and node["metrics_at"] != previous
                             and node["frp"]["control_state"] == "connected"
                             and (not proxy or echo_matches(remote)))
 
@@ -103,12 +105,18 @@ class UpgradeTest(unittest.TestCase):
             store_bytes = store.read_bytes()
             proxy = ('\n[[proxies]]\nname = "upgrade-echo"\ntype = "tcp"\nlocalIP = "127.0.0.1"\n'
                      f'localPort = {echo}\nremotePort = {remote}\n')
-            agent_config.write_text(current_agent + legacy + 'enabled = false\n' + proxy)
+            opted_out = current_agent + legacy + 'enabled = false\n' + proxy
+            agent_config.write_text(opted_out)
             peer = connect(server, old_agent)
             wait_for("host and probe history", lambda: samples() and api.history()["probes"][0]["samples"],
                      (server, peer), 30)
             before = samples()
-            stop(peer, server)
+            stop(peer)
+            # Agent first: remove the retired settings before starting the new binary.
+            agent_config.write_text(current_agent + proxy)
+            stop(connect(server, new_agent))
+            agent_config.write_text(opted_out)
+            stop(server)
             ids = verify_db(db_path, 12)
             self.assertTrue(ids)
             saved = shutil.copytree(runtime, base / "before")
@@ -117,6 +125,8 @@ class UpgradeTest(unittest.TestCase):
             agent_config.write_text(current_agent + proxy)
             server = start_server(new_server)
             self.assertGreaterEqual(samples(), before)
+            # Server first: an opted-out old Agent can keep reporting and forwarding.
+            stop(connect(server, old_agent))
             peer = connect(server, new_agent)
             wait_for("new native observation", lambda: len(verify_db(db_path, 13)) > len(ids), (server, peer), 25)
             stop(peer, server)

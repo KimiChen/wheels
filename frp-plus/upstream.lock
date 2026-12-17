@@ -1,6 +1,6 @@
 schema_version = 1
 repository = "https://github.com/fatedier/frp.git"
-tag = "v0.71.0"
-tag_object = "40adeed73b51e7ee1766d7cfb15d02ba9431ba2b"
-commit = "4a23aa181c1d7e28eecaa8216024ed753b9d27c8"
+tag = "v0.72.1"
+tag_object = "24975b3ba9f8062222a778171d343c39a56392d1"
+commit = "e5b06c767f624883bfde83313ff244100d73630b"
 license = "Apache-2.0"

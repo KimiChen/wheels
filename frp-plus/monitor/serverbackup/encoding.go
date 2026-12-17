@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"path/filepath"
 	"sort"
 	"strings"
 	"text/template"
 	"text/template/parse"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func relocationEncode(path string, raw map[string]any) ([]byte, error) {

@@ -2,14 +2,17 @@ diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
 new file mode 100644
 --- /dev/null
 +++ b/client/monitor_snapshot_test.go
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,95 @@
 +package client
 +
 +import (
++	"sync"
++	"testing"
++	"time"
++
 +	"github.com/fatedier/frp/extension/frpmonitor/shared"
 +	"github.com/fatedier/frp/pkg/config/source"
 +	v1 "github.com/fatedier/frp/pkg/config/v1"
-+	"testing"
 +)
 +
 +func TestMonitorSnapshotIncludesDisabledAndReloadedProxies(t *testing.T) {
@@ -44,6 +47,57 @@ new file mode 100644
 +		t.Fatal("association changed")
 +	}
 +}
++
++func TestMonitorSnapshotAfterProxyOnlyReload(t *testing.T) {
++	svc := newReloadTestService(t, nil)
++	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "web", Type: "tcp"}}
++	// Native filtering treats a nil common config as an empty start list.
++	if err := svc.UpdateConfigSource(nil, []v1.ProxyConfigurer{p}, nil); err != nil {
++		t.Fatal(err)
++	}
++	got := svc.monitorSnapshot()
++	if len(got.Proxies) != 1 || got.Proxies[0].Name != "web" || !got.Proxies[0].Enabled {
++		t.Fatalf("lost proxy after source update: %+v", got.Proxies)
++	}
++}
++
++func TestMonitorSnapshotWaitsForControlPublication(t *testing.T) {
++	svc := newReloadTestService(t, nil)
++	gate := &handoffProxyConfig{
++		TCPProxyConfig: &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "gate", Type: "tcp"}},
++		started:        make(chan struct{}),
++		resume:         make(chan struct{}),
++	}
++	svc.proxyCfgs = []v1.ProxyConfigurer{gate}
++	loginDone := make(chan struct{})
++	go func() {
++		defer close(loginDone)
++		svc.loopLoginUntilSuccess(time.Second, true)
++	}()
++	resume := sync.OnceFunc(func() { close(gate.resume) })
++	t.Cleanup(func() {
++		resume()
++		waitLifecycleSignal(t, loginDone)
++	})
++	waitLifecycleSignal(t, gate.started)
++	// Hold native control startup between reading the config and publishing ctl.
++	state := make(chan string, 1)
++	go func() { state <- svc.monitorSnapshot().ControlState }()
++	select {
++	case <-state:
++		t.Fatal("observed an unpublished control")
++	case <-time.After(20 * time.Millisecond):
++	}
++	resume()
++	select {
++	case got := <-state:
++		if got != "connected" {
++			t.Fatalf("observed stale control state after handoff: %s", got)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("observation blocked after handoff")
++	}
++}
 diff --git a/client/service.go b/client/service.go
 --- a/client/service.go
 +++ b/client/service.go
@@ -64,7 +118,7 @@ diff --git a/client/service.go b/client/service.go
  	"github.com/fatedier/frp/pkg/auth"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
-@@ -39,6 +42,7 @@
+@@ -40,6 +43,7 @@
  	httppkg "github.com/fatedier/frp/pkg/util/http"
  	"github.com/fatedier/frp/pkg/util/log"
  	netpkg "github.com/fatedier/frp/pkg/util/net"
@@ -72,7 +126,7 @@ diff --git a/client/service.go b/client/service.go
  	"github.com/fatedier/frp/pkg/util/wait"
  	"github.com/fatedier/frp/pkg/util/xlog"
  	"github.com/fatedier/frp/pkg/vnet"
-@@ -53,6 +57,9 @@
+@@ -54,6 +58,9 @@
  		os.Setenv("QUIC_GO_DISABLE_ECN", "true")
  	}
  }
@@ -82,9 +136,9 @@ diff --git a/client/service.go b/client/service.go
  
  type cancelErr struct {
  	Err error
-@@ -228,6 +235,38 @@
- 	svr.ctx = xlog.NewContext(ctx, xlog.FromContextSafe(ctx))
- 	svr.cancel = cancel
+@@ -261,6 +268,38 @@
+ 		return err
+ 	}
  
 +	// Monitoring starts before the first FRP login, and never owns the tunnel lifecycle.
 +	if svr.common.Telemetry.Enabled {
@@ -121,17 +175,17 @@ diff --git a/client/service.go b/client/service.go
  	// set custom DNSServer
  	if svr.common.DNSServer != "" {
  		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
-@@ -390,6 +429,9 @@
- 	svr.reloadMu.Lock()
- 	defer svr.reloadMu.Unlock()
- 
+@@ -467,6 +506,9 @@
+ 	proxyCfgs []v1.ProxyConfigurer,
+ 	visitorCfgs []v1.VisitorConfigurer,
+ ) error {
 +	if common != nil && svr.common != nil && !reflect.DeepEqual(common.Telemetry, svr.common.Telemetry) {
 +		return errors.New("telemetry configuration changes require a process restart")
 +	}
  	cfgSource := svr.configSource
  	if cfgSource == nil {
  		return fmt.Errorf("config source is not available")
-@@ -525,3 +567,80 @@
+@@ -619,3 +661,83 @@
  	}
  	return nil
  }
@@ -146,9 +200,18 @@ diff --git a/client/service.go b/client/service.go
 +	if id := svr.common.ClientID; id != "" {
 +		out.Association.RawClientID = &id
 +	}
++	// Follow the native reload transaction so a handoff cannot pair the
++	// previous control with the newly published configuration. Release the
++	// lock before cloning proxy definitions or consulting proxy status.
++	svr.reloadMu.Lock()
++	aggregator := svr.aggregator
++	svr.cfgMu.RLock()
++	common := svr.reloadCommon
++	svr.cfgMu.RUnlock()
 +	svr.ctlMu.RLock()
 +	ctl := svr.ctl
 +	svr.ctlMu.RUnlock()
++	svr.reloadMu.Unlock()
 +	connected := false
 +	if ctl != nil {
 +		select {
@@ -159,12 +222,6 @@ diff --git a/client/service.go b/client/service.go
 +			connected = true
 +		}
 +	}
-+	svr.reloadMu.Lock()
-+	aggregator := svr.aggregator
-+	svr.cfgMu.RLock()
-+	common := svr.reloadCommon
-+	svr.cfgMu.RUnlock()
-+	svr.reloadMu.Unlock()
 +	if aggregator == nil {
 +		return out
 +	}
@@ -181,7 +238,7 @@ diff --git a/client/service.go b/client/service.go
 +	for _, cfg := range configs {
 +		base := cfg.GetBaseConfig()
 +		enabled := base.Enabled == nil || *base.Enabled
-+		if len(common.Start) > 0 {
++		if common != nil && len(common.Start) > 0 {
 +			selected := false
 +			for _, name := range common.Start {
 +				if name == base.Name {
@@ -521,7 +578,7 @@ diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
  	APIMetadata
  
  	Auth AuthClientConfig `json:"auth,omitempty"`
-@@ -83,6 +86,9 @@
+@@ -84,6 +87,9 @@
  }
  
  func (c *ClientCommonConfig) Complete() error {
@@ -530,7 +587,7 @@ diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
 +	}
  	c.ServerAddr = util.EmptyOr(c.ServerAddr, "0.0.0.0")
  	c.ServerPort = util.EmptyOr(c.ServerPort, 7000)
- 	c.LoginFailExit = util.EmptyOr(c.LoginFailExit, lo.ToPtr(true))
+ 	c.LoginFailExit = util.EmptyOr(c.LoginFailExit, new(true))
 diff --git a/pkg/config/v1/server.go b/pkg/config/v1/server.go
 --- a/pkg/config/v1/server.go
 +++ b/pkg/config/v1/server.go
@@ -549,7 +606,7 @@ diff --git a/pkg/config/v1/server.go b/pkg/config/v1/server.go
  	APIMetadata
  
  	Auth AuthServerConfig `json:"auth,omitempty"`
-@@ -99,6 +102,9 @@
+@@ -100,6 +103,9 @@
  }
  
  func (c *ServerConfig) Complete() error {
@@ -562,7 +619,7 @@ diff --git a/pkg/config/v1/server.go b/pkg/config/v1/server.go
 diff --git a/server/service.go b/server/service.go
 --- a/server/service.go
 +++ b/server/service.go
-@@ -33,6 +33,7 @@
+@@ -35,6 +35,7 @@
  	quic "github.com/quic-go/quic-go"
  	"github.com/samber/lo"
  
@@ -570,10 +627,10 @@ diff --git a/server/service.go b/server/service.go
  	"github.com/fatedier/frp/pkg/auth"
  	v1 "github.com/fatedier/frp/pkg/config/v1"
  	"github.com/fatedier/frp/pkg/config/v1/validation"
-@@ -367,6 +368,31 @@
- 	ctx, cancel := context.WithCancel(ctx)
- 	svr.ctx = ctx
- 	svr.cancel = cancel
+@@ -429,6 +430,32 @@
+ 	stopClose := context.AfterFunc(ctx, func() { _ = svr.Close() })
+ 	defer stopClose()
+ 
 +	if svr.cfg.Monitor.Enabled {
 +		done := make(chan struct{})
 +		go func() {
@@ -599,6 +656,7 @@ diff --git a/server/service.go b/server/service.go
 +			}
 +		}()
 +	}
- 
++
  	// run dashboard web server.
  	if svr.webServer != nil {
+ 		if svr.cfg.WebServer.PprofEnable {
