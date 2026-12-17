@@ -5,9 +5,9 @@
 
 ```mermaid
 flowchart LR
-    S1[香港主控] -->|/events/public| O[frp-plus-overview]
-    S2[日本主控] -->|/events/public| O
-    S3[美国主控] -->|/events/public| O
+    S1[香港主控] -->|/api/public/v1/nodes| O[frp-plus-overview]
+    S2[日本主控] -->|/api/public/v1/nodes| O
+    S3[美国主控] -->|/api/public/v1/nodes| O
     O -->|同源 API / SSE / 网页| B[浏览器]
     B -.->|节点历史| O -.->|按 ID 转发| S2
 ```
@@ -81,7 +81,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 ## 合并规则
 
-本程序对每个主控保持一条 `/events/public` 长连接，断开后按 1–30 秒指数退避重连。
+本程序每 2 秒向每个主控请求一次 `/api/public/v1/nodes`（主控也是每 2 秒更新公开快照），请求失败后间隔逐次加倍，最长 30 秒。
 每份快照先校验并按 [公开结构](../shared/public.go) 投影，再补充地域与全局 ID。未知字段会被丢弃。新增公开字段时需要同步升级总览。配置可从[发布模板](../packaging/overview.example.json)开始。
 
 - **节点 ID**：各主控的节点 ID 都从 1 开始，而浏览器要求 ID 是不重复的纯数字。
@@ -146,8 +146,8 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 - **主控侧**：只有设为公开的节点才出现在公开接口里，也就对所有人可见。需要限制时，在各
   主控的 nginx 上把 `/api/public/` 和 `/events/public` 限定为只放行本程序所在机器的 IP。
-  本程序对每个主控占用 1 条 SSE 连接；所有访客的历史查询都从本机 IP 发往主控，共用主控
-  nginx 对单一来源的限额。
+  本程序的轮询和所有访客的历史查询都从本机 IP 发往主控的 `/api/public/`，共用主控
+  nginx 对单一来源的限额；轮询本身每 2 秒 1 次。
 - **本程序侧**：页面没有登录。默认只监听回环，对外提供时在前面放 HTTPS 反代，并按需要
   加来源白名单或统一登录。SSE 路径需关闭代理缓冲，见[汇总反代模板](../packaging/nginx-overview.conf.example)。
 - **数据量**：每次推送都是全量节点。节点达到数千时在反代上开启 gzip，并把

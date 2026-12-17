@@ -169,8 +169,8 @@ WantedBy=multi-user.target
   或统一登录。`/events/public` 需关闭代理缓冲，写法与主控模板中的同名 location 相同。
 - 只有设为公开的节点才会出现在总览里。若不希望主控的公开接口对所有人开放，在各主控的
   nginx 上把 `/api/public/` 与 `/events/public` 限定为只放行汇总程序所在机器的 IP。
-- 汇总程序对每个主控保持 1 条 SSE 连接，访客的历史查询都从它的 IP 转发，共用主控模板
-  对单一来源的限额。
+- 汇总程序每 2 秒向每个主控请求一次 `/api/public/v1/nodes`，访客的历史查询也从它的 IP
+  转发，两者共用主控模板对单一来源的限额。
 
 `GET /api/overview/v1/regions` 返回各地域的数据状态（`connecting`、`live`、`stale`），
 可供外部监控对主控失联报警。

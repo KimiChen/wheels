@@ -168,9 +168,9 @@ flowchart TB
         DC[设备 frp-plus-agent] -->|FRP 隧道 + 监控 WSS| SC[frp-plus-server]
         VC[访问者] -->|地域 C 的域名| SC
     end
-    SA -->|/events/public| O[frp-plus-overview]
-    SB -->|/events/public| O
-    SC -->|/events/public| O
+    SA -->|/api/public/v1/nodes| O[frp-plus-overview]
+    SB -->|/api/public/v1/nodes| O
+    SC -->|/api/public/v1/nodes| O
     O --> P[总览页面]
 ```
 
@@ -224,7 +224,7 @@ tokenFile = "/var/lib/frp-plus/agent.token"
 
 ## 多主控汇总
 
-Overview 从每个主控的 `/events/public` 读取公开快照，复用公开首页与详情。每个节点使用 `地域编号 × 10 亿 + 地域内 ID`，同名节点独立。只在 Overview 提供地域筛选。公开历史请求按编号还原到原地域，主控仍会检查公开权限。
+Overview 每 2 秒从每个主控的 `/api/public/v1/nodes` 读取公开快照，复用公开首页与详情。每个节点使用 `地域编号 × 10 亿 + 地域内 ID`，同名节点独立。只在 Overview 提供地域筛选。公开历史请求按编号还原到原地域，主控仍会检查公开权限。
 
 `/admin/` 展示地区状态和管理入口。`/api/overview/v1/regions` 给出状态、最近主控生成时间及本地接收时间。重复或倒退的生成时间不会延长有效期。失联时保留最后会话，标记数据过期，不将来源故障推断为主机离线。外部监控应分别检查区域状态和节点状态。详见[汇总服务](overview/README.md)和[三地配置示例](packaging/overview.example.json)。
 
