@@ -165,7 +165,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 `scripts/frp.py test` 会运行本目录的 Go 测试。测试用本地 HTTP 服务模拟主控，覆盖配置
 校验、ID 映射、快照字段裁剪与重放保护、多地域合并、主控失联与恢复、无效快照保留旧值、
-从未连通的地域、事件流、历史转发及页面路由；不联网。前端兼容性依据是
+从未连通的地域、事件流、历史转发及页面路由；不联网。页面读取的字段见
 [web/src/store.mjs](../web/src/store.mjs) 与
-[web/src/history-data.mjs](../web/src/history-data.mjs) 中的校验规则，这两处变化时需要
-同步核对本目录的 `transform` 和历史转发。
+[web/src/history-data.mjs](../web/src/history-data.mjs)，页面开始读取新的公开字段时需要
+同步核对本目录的 `transform` 和 [公开结构](../shared/public.go)。

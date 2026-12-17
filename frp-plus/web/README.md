@@ -133,7 +133,7 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
 `accounting_state` 由服务端随快照下发（`ready` / `degraded`），当前页面不直接读取：
 记账降级时服务端已把 `traffic_today` 与 `traffic_plan` 的 `partial` 置真。
 管理页仍可查看完整性提示，公开首页和节点详情不显示「统计不完整」。保留该字段供诊断使用。
-硬件与其他实时指标使用 `{value, quality, reason?}`：CPU、load 和逻辑核心数为
+硬件与其他实时指标使用 `{value, quality}`：CPU、load 和逻辑核心数为
 number，硬件文本为 string，uint64 指标为十进制 string。容量和流量单位为 bytes，
 网速为 bytes/s，运行时间为秒。浏览器使用 `BigInt` 处理字节值，避免超过 `2^53`
 后的精度损失。累计量允许超过单个系统 uint64 计数器的范围。
@@ -190,8 +190,8 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 {node_id, generated_at, window, step_seconds,
  storage: {state: ready|disabled|degraded, dropped},
  probes_state: disabled|waiting|ready|degraded,
- points: [{at, samples, coverage_seconds, cpu, mem_used, mem_total,
-   net_rx, net_tx, load, fields}],
+ points: [{at, samples, cpu, mem_used, mem_total, disk_used, disk_total,
+   net_rx, net_tx, load}],
  probes: [{id, name, interval_seconds, latest_at, latency_ms,
    samples, failures, failure_rate,
    points: [{at, latency_ms, samples, failures}]}]}
