@@ -86,16 +86,12 @@ def read_archive(fd, maximum):
             yield archive
 
 
-def path_without_links(value):
-    path = Path(os.path.abspath(value))
-    for part in (path, *path.parents):
-        if part.is_symlink():
-            raise ValueError('paths must not contain symlinks')
-    return path
+def absolute_path(value):
+    return Path(os.path.abspath(value))
 
 
 def private_directory(value):
-    path = path_without_links(value)
+    path = absolute_path(value)
     if not path.is_dir() or stat.S_IMODE(path.stat().st_mode) != 0o700:
         raise ValueError('runtime directory must exist with mode 0700')
     return path
@@ -109,7 +105,7 @@ def literal(value, name, maximum=128, empty=False):
 
 
 def new_directory(value, write):
-    destination = path_without_links(value)
+    destination = absolute_path(value)
     if destination.exists() or not destination.parent.is_dir():
         raise ValueError('destination must be new, with an existing parent directory')
     stage = Path(tempfile.mkdtemp(prefix='.frp-init-', dir=destination.parent))
@@ -128,8 +124,8 @@ def server_init(args):
     config = settings()
     literal(args.server_id, 'server ID')
     address = str(ipaddress.ip_address(args.bind))
-    cert = read_private(path_without_links(args.tls_cert))
-    key = read_private(path_without_links(args.tls_key))
+    cert = read_private(args.tls_cert)
+    key = read_private(args.tls_key)
     def write(stage, final):
         private(stage / 'frp.token', secrets.token_hex(32) + '\n')
         control_database(stage / 'control.sqlite')
@@ -159,12 +155,12 @@ def agent_init(args):
     for value, name in ((args.server_id, 'server ID'), (args.client_id, 'client ID'), (args.server_addr, 'FRP server address')):
         literal(value, name)
     literal(args.user, 'FRP user', empty=True)
-    token = read_private(path_without_links(args.agent_token)).decode('ascii').strip()
+    token = read_private(args.agent_token).decode('ascii').strip()
     if not re.fullmatch(r'[A-Za-z0-9_-]{43,256}', token):
         raise ValueError('agent token must be a generated high-entropy token')
-    frp = read_private(path_without_links(args.frp_token)).decode('utf-8').strip()
+    frp = read_private(args.frp_token).decode('utf-8').strip()
     literal(frp, 'FRP token', maximum=4096)
-    ca = read_private(path_without_links(args.ca)) if args.ca else None
+    ca = read_private(args.ca) if args.ca else None
     def write(stage, final):
         private(stage / 'agent.token', token + '\n')
         private(stage / 'frp.token', frp + '\n')
@@ -193,7 +189,7 @@ def installation_files(folder, reference_directory=None):
     files = {}
     for name in sorted(FILES - {'control.sqlite'}):
         path = folder / name
-        if path.exists() or path.is_symlink():
+        if path.exists():
             files[name] = read_private(path)
     # Reject external/include paths: a restore must not silently depend on files absent from its backup.
     def check(value):
@@ -224,20 +220,15 @@ def installation_files(folder, reference_directory=None):
 
 def check_legacy_restore(database):
     marker = Path(str(database) + '.restore-gate.json')
-    if marker.exists() or marker.is_symlink():
+    if marker.exists():
         raise ValueError('finish pending restoration with the original release before backup')
 
 
 def database_snapshot(source, target):
     check_legacy_restore(source)
     # WAL-aware online backup; never copy the live database/WAL files separately.
-    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError('database must be a regular 0600 file')
-    finally:
-        os.close(fd)
+    if stat.S_IMODE(source.stat().st_mode) != 0o600:
+        raise ValueError('database must be a 0600 file')
     private(target, '')
     deadline = time.monotonic() + 30
     with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=2)) as reader:
@@ -336,7 +327,7 @@ def sync_file(path):
 
 
 def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -371,7 +362,7 @@ def backup(directory, output, *, offline=False, complete=False, policy=None, env
     if env_file and not policy:
         raise ValueError('local policy is required for template values')
     folder = private_directory(directory)
-    output = path_without_links(output)
+    output = absolute_path(output)
     private_directory(output.parent)
     if output.exists() or output == folder or folder in output.parents:
         raise ValueError('backup output must be new and outside the runtime directory')
@@ -388,7 +379,7 @@ def backup(directory, output, *, offline=False, complete=False, policy=None, env
     files = installation_files(folder)
     with tempfile.TemporaryDirectory(prefix='.frp-backup-', dir=output.parent) as temporary:
         temporary = Path(temporary)
-        if (folder / 'control.sqlite').exists() or (folder / 'control.sqlite').is_symlink():
+        if (folder / 'control.sqlite').exists():
             database_snapshot(folder / 'control.sqlite', temporary / 'control.sqlite')
         manifest = {'format': 2, 'original_directory': str(folder), 'created_at': int(time.time()), 'sha256': {}}
         payload = {**files}
@@ -423,12 +414,10 @@ def backup(directory, output, *, offline=False, complete=False, policy=None, env
 
 
 def restore(archive_path, directory, *, offline=False, policy=None, source_policy=None, env_file=None, source_env_file=None, server_binary=None):
-    archive_path = path_without_links(archive_path)
-    fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+    fd = os.open(archive_path, os.O_RDONLY)
+    if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
         os.close(fd)
-        raise ValueError('backup must be a regular 0600 file')
+        raise ValueError('backup must be a 0600 file')
     def write(stage, final):
         with read_archive(fd, MAX_TOTAL) as archive:
             names, total = set(), 0

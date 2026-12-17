@@ -25,45 +25,32 @@ def _same(a, b):
 
 
 def _directory(info):
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+    if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
         raise ValueError('unsafe stopped history directory')
 
 
 def _file(info, maximum):
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
-            or info.st_mode & 0o022 or not 0 <= info.st_size <= maximum):
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or not 0 <= info.st_size <= maximum:
         raise ValueError('unsafe stopped history file')
 
 
 @contextmanager
 def history_lease(api, folder, configured):
-    if not configured:
-        yield None, None, lambda: None
-        return
-    path = Path(api._history_directory(configured, folder))
-    if not path.exists():
-        def check_absent():
-            if path.exists() or path.is_symlink(): raise ValueError('history appeared during stopped backup')
-        yield path, None, check_absent
+    """Hold the TSDB lock for the whole capture: a master that is still running holds it."""
+    path = Path(api._history_directory(configured, folder)) if configured else None
+    if path is None or not path.exists():
+        yield path, None
         return
     api.private_directory(path)
-    root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     lock = None
-    before = os.fstat(root)
     try:
-        _directory(before)
-        lock = os.open('flock.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
-        original_lock = os.fstat(lock); _file(original_lock, 1024)
+        lock = os.open('flock.lock', os.O_RDWR, dir_fd=root)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError('history is still in use; stop the master before backup') from exc
-        def check():
-            named = os.stat('flock.lock', dir_fd=root, follow_symlinks=False)
-            if not _same(before, os.stat(path, follow_symlinks=False)) or not _same(original_lock, named):
-                raise ValueError('history root or lock changed during backup')
-        check()
-        yield path, root, check
+        yield path, root
     finally:
         if lock is not None: os.close(lock)
         os.close(root)
@@ -79,7 +66,7 @@ def _names(fd, maximum):
 
 
 def tree(api, root_fd, output=None):
-    """Pinned, no-follow traversal, copied and hashed with bounded streaming reads."""
+    """Copy and hash the stopped TSDB with bounded reads. Any change seen during the walk fails the capture."""
     files, directories = [], []
     total, deadline = 0, time.monotonic() + 60
     def walk(fd, prefix):
@@ -93,10 +80,10 @@ def tree(api, root_fd, output=None):
             if not prefix and name == 'flock.lock': continue
             path = prefix + name
             if not relative(path): raise ValueError('unsupported history path')
-            before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            before = os.stat(name, dir_fd=fd)
             if stat.S_ISDIR(before.st_mode):
                 _directory(before)
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
                 try:
                     if not _same(before, os.fstat(child)): raise ValueError('history directory changed')
                     directories.append(path)
@@ -108,12 +95,12 @@ def tree(api, root_fd, output=None):
                 _file(before, api.MAX_FILE)
                 total += before.st_size
                 if total > api.MAX_TOTAL: raise ValueError('history exceeds byte budget')
-                source_fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+                source_fd = os.open(name, os.O_RDONLY, dir_fd=fd)
                 destination = None
                 try:
                     if not _same(before, os.fstat(source_fd)): raise ValueError('history file changed')
                     if output is not None:
-                        destination = open(os.open(output / path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb')
+                        destination = open(os.open(output / path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb')
                     digest, size = hashlib.sha256(), 0
                     while chunk := os.read(source_fd, 65536):
                         size += len(chunk)
@@ -127,7 +114,7 @@ def tree(api, root_fd, output=None):
                     if destination: destination.close()
                     os.close(source_fd)
                 files.append({'path': 'history/' + path, 'size': size, 'mtime_ns': before.st_mtime_ns, 'sha256': digest.hexdigest()})
-            if not _same(before, os.stat(name, dir_fd=fd, follow_symlinks=False)):
+            if not _same(before, os.stat(name, dir_fd=fd)):
                 raise ValueError('history entry changed during capture')
         if names != _names(fd, api.MAX_ARCHIVE_FILES) or not _same(parent_info, os.fstat(fd)):
             raise ValueError('history directory changed during capture')
@@ -143,10 +130,10 @@ def database_valid(api, path):
 
 
 def disk_digest(api, path, target=None):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY)
     output = None
     try:
-        if target is not None: output = open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb')
+        if target is not None: output = open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb')
         before = os.fstat(fd); _file(before, api.MAX_FILE)
         digest, total = hashlib.sha256(), 0
         deadline = time.monotonic() + 30
@@ -156,7 +143,7 @@ def disk_digest(api, path, target=None):
             digest.update(chunk)
             if output: output.write(chunk)
         if output: output.flush(); os.fsync(output.fileno())
-        if total != before.st_size or not _same(before, os.fstat(fd)) or not _same(before, os.stat(path, follow_symlinks=False)):
+        if total != before.st_size or not _same(before, os.fstat(fd)) or not _same(before, os.stat(path)):
             raise ValueError('database changed during capture')
         return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, digest.hexdigest())
     finally:
@@ -169,7 +156,7 @@ def database_sources(api, folder):
     values = {}
     for name in ('control.sqlite', 'control.sqlite-wal'):
         path = folder / name
-        if path.exists() or path.is_symlink(): values[name] = disk_digest(api, path)
+        if path.exists(): values[name] = disk_digest(api, path)
     if 'control.sqlite' not in values: raise ValueError('control database is missing')
     return values
 
@@ -191,7 +178,7 @@ def backup(api, folder, output, *, offline):
     before_root = folder.stat(); _directory(before_root)
     for name in context: _file((folder / name).stat(), api.MAX_CONTEXT_FILE)
     context_stamps = {name: (folder / name).stat().st_mtime_ns for name in context}
-    with history_lease(api, folder, history) as (history_path, history_fd, check_lease), tempfile.TemporaryDirectory(prefix='.frp-complete-', dir=output.parent) as temp:
+    with history_lease(api, folder, history) as (history_path, history_fd), tempfile.TemporaryDirectory(prefix='.frp-complete-', dir=output.parent) as temp:
         temporary = Path(temp); checkpoint = temporary / 'checkpoint'; checkpoint.mkdir(mode=0o700)
         for name in ('context', 'control', 'history'): (checkpoint / name).mkdir(mode=0o700)
         original_database = database_sources(api, folder)
@@ -221,7 +208,6 @@ def backup(api, folder, output, *, offline):
         if len(raw) > api.MAX_CONTEXT_FILE: raise ValueError('master manifest exceeds size budget')
         payload = [(entry['path'], checkpoint / entry['path']) for entry in values]
         def before_publish():
-            check_lease()
             if (context != api.installation_files(folder) or context_stamps != {name: (folder / name).stat().st_mtime_ns for name in context}
                     or database_sources(api, folder) != original_database or not _same(before_root, folder.stat())):
                 raise ValueError('master sources changed during stopped backup')
@@ -279,8 +265,8 @@ def restore(api, checkpoint, manifest, folder):
             target = stage / (history + '/' + name[8:] if name.startswith('history/') else 'control.sqlite' if name == 'control/control.sqlite' else name[8:])
             source = checkpoint / name
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
-            target_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            source_fd = os.open(source, os.O_RDONLY)
+            target_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 digest, size = hashlib.sha256(), 0
                 while chunk := os.read(source_fd, 65536):

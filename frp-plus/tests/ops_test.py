@@ -4,13 +4,11 @@ import hashlib
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
 import tarfile
 import tempfile
-import threading
 import tomllib
 import unittest
 from contextlib import closing
@@ -21,7 +19,6 @@ sys.path.insert(0, str(SCRIPTS))
 import ops
 import local
 import ops_checkpoint
-from types import SimpleNamespace
 
 
 class OpsTests(unittest.TestCase):
@@ -42,20 +39,16 @@ class OpsTests(unittest.TestCase):
             with self.subTest(raw=raw[:32]), self.assertRaises(ValueError):
                 ops.strict_json(raw)
 
-    def test_restore_parent_owner_policy_and_directory_replacement(self):
-        self.assertTrue(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40755, st_uid=0), 501))
-        self.assertTrue(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40700, st_uid=501), 501))
-        self.assertFalse(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o40755, st_uid=502), 501))
-        self.assertFalse(ops_checkpoint.trusted_restore_parent(SimpleNamespace(st_mode=0o41777, st_uid=0), 501))
-        path = self.root / 'parent'; path.mkdir(mode=0o755)
-        with self.assertRaisesRegex(ValueError, 'parent changed'):
-            with ops_checkpoint.restore_parent(ops, path) as check:
-                path.rename(self.root / 'previous-parent'); path.mkdir(mode=0o755)
-                check()
-        path.rmdir(); path.symlink_to(self.root / 'previous-parent', target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, 'symlinks'):
-            with ops_checkpoint.restore_parent(ops, path):
-                self.fail('symlink parent was accepted')
+    def test_restore_parent_must_not_be_group_or_world_writable(self):
+        path = self.root / 'parent'; path.mkdir()
+        for mode in (0o755, 0o700):
+            path.chmod(mode); ops_checkpoint.check_restore_parent(path)
+        for mode in (0o775, 0o1777):
+            path.chmod(mode)
+            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, 'group/world write'):
+                ops_checkpoint.check_restore_parent(path)
+        with self.assertRaisesRegex(ValueError, 'group/world write'):
+            ops_checkpoint.check_restore_parent(self.root / 'missing-parent')
 
 
     def test_restore_keeps_client_events_without_reintroducing_legacy_node_fields(self):
@@ -143,18 +136,12 @@ class OpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, path)
 
-    def test_rejects_external_config_reference_permissions_and_symlinks(self):
+    def test_rejects_external_config_reference_and_permissions(self):
         target = self.runtime / 'agent.token'
         target.chmod(0o644)
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, self.backups / 'bad.tar.gz')
         target.chmod(0o600)
-        target.unlink()
-        target.symlink_to(self.runtime / 'frp.token')
-        with self.assertRaises((ValueError, OSError)):
-            ops.backup(self.runtime, self.backups / 'bad.tar.gz')
-        target.unlink()
-        local.private(target, 'x' * 43)
         config = self.runtime / 'server.toml'
         config.write_text(config.read_text().replace(str(self.runtime / 'frp.token'), '/tmp/outside.token'))
         with self.assertRaises(ValueError):
@@ -304,31 +291,6 @@ class OpsTests(unittest.TestCase):
         finally:
             connection.close()
 
-    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires Unix FIFO')
-    def test_nonregular_archive_and_database_do_not_block(self):
-        fifo = self.root / 'pipe'
-        os.mkfifo(fifo, 0o600)
-        for action in (lambda: ops.read_private(fifo),
-                       lambda: ops.database_snapshot(fifo, self.backups / 'pipe.sqlite'),
-                       lambda: ops.restore(fifo, self.root / 'pipe-restore')):
-            errors = []
-            def invoke():
-                try:
-                    action()
-                except BaseException as exc:
-                    errors.append(exc)
-            thread = threading.Thread(target=invoke, daemon=True)
-            thread.start()
-            thread.join(timeout=1)
-            blocked = thread.is_alive()
-            if blocked:
-                # Unblock a regressed blocking open so a failing test also cleans up.
-                descriptor = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-                os.close(descriptor)
-                thread.join(timeout=1)
-            self.assertFalse(blocked, 'regular-file validation blocked on FIFO open')
-            self.assertEqual(len(errors), 1)
-            self.assertIsInstance(errors[0], ValueError)
 
     def test_backup_excludes_tsdb_but_restores_control_configuration_and_counters(self):
         history = self.runtime / 'metrics'

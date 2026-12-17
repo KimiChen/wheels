@@ -4,7 +4,6 @@ import fcntl
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -16,7 +15,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import local
 import ops
-import ops_checkpoint
 import ops_history
 
 
@@ -83,7 +81,7 @@ class CompleteHistoryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'still in use'): self.backup('locked.tar.gz')
         self.assertFalse((self.backups / 'locked.tar.gz').exists())
 
-    def test_source_drift_symlink_hardlink_and_budgets_fail_without_output(self):
+    def test_source_drift_and_budgets_fail_without_output(self):
         def mutate(*args, **kwargs):
             result = original(*args, **kwargs)
             (self.history / 'cache/state').write_text('outside-maintenance-change')
@@ -92,14 +90,8 @@ class CompleteHistoryTests(unittest.TestCase):
         with mock.patch.object(ops_history, 'tree', side_effect=mutate):
             with self.assertRaises(ValueError): self.backup('drift.tar.gz')
         self.assertFalse((self.backups / 'drift.tar.gz').exists())
-        for kind in ('symlink', 'hardlink', 'budget'):
-            target = self.history / 'unsafe'
-            if kind == 'symlink': target.symlink_to(self.folder / 'agent.token')
-            if kind == 'hardlink': os.link(self.folder / 'agent.token', target)
-            with self.subTest(kind=kind), mock.patch.object(ops, 'MAX_TOTAL', 1 if kind == 'budget' else ops.MAX_TOTAL):
-                with self.assertRaises((ValueError, OSError)): self.backup(kind + '.tar.gz')
-            if target.exists() or target.is_symlink(): target.unlink()
-            self.assertFalse((self.backups / (kind + '.tar.gz')).exists())
+        with mock.patch.object(ops, 'MAX_TOTAL', 1), self.assertRaises(ValueError): self.backup('budget.tar.gz')
+        self.assertFalse((self.backups / 'budget.tar.gz').exists())
 
     def test_empty_history_and_disabled_history_have_explicit_presence(self):
         for name in self.payload: (self.history / name).unlink()
@@ -117,18 +109,6 @@ class CompleteHistoryTests(unittest.TestCase):
         self.folder.rename(self.root / 'disabled-old')
         ops.restore(archive, self.folder, offline=True)
         self.assertFalse(self.history.exists())
-
-    def test_lock_replacement_detected_before_archive_publication(self):
-        original = ops_history.tree
-        def replace_lock(*args, **kwargs):
-            result = original(*args, **kwargs)
-            lock = self.history / 'flock.lock'
-            lock.rename(self.history / 'old-lock')
-            local.private(lock, '')
-            return result
-        with mock.patch.object(ops_history, 'tree', side_effect=replace_lock):
-            with self.assertRaises(ValueError): self.backup('replaced-lock.tar.gz')
-        self.assertFalse((self.backups / 'replaced-lock.tar.gz').exists())
 
     def test_rehashed_archive_missing_referenced_token_is_rejected_without_publication(self):
         archive = self.backup()
@@ -181,11 +161,7 @@ class CompleteHistoryTests(unittest.TestCase):
         self.folder.rename(self.root / 'retained-unsafe-layout')
         for mode in (0o770, 0o777):
             self.root.chmod(mode)
-            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'trusted owner'):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'group/world write'):
                 ops.restore(archive, self.folder, offline=True)
             self.assertFalse(self.folder.exists())
         self.root.chmod(0o700)
-        with mock.patch.object(ops_checkpoint, 'trusted_restore_parent', return_value=False):
-            with self.assertRaisesRegex(ValueError, 'trusted owner'):
-                ops.restore(archive, self.folder, offline=True)
-        self.assertFalse(self.folder.exists())

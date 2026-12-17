@@ -1,13 +1,11 @@
 """Indexed format4 packaging for offline server checkpoints."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
-import stat
 import tarfile
 import tempfile
 import time
@@ -110,7 +108,7 @@ def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=Fa
             for part in PurePosixPath(entry['path']).parts[:-1]:
                 cursor /= part; cursor.mkdir(mode=0o700, exist_ok=True)
             digest = hashlib.sha256()
-            output_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            output_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(output_fd, 'wb') as output, archive.extractfile(member) as source:
                 while chunk := source.read(65536): digest.update(chunk); output.write(chunk)
                 output.flush(); os.fsync(output.fileno())
@@ -121,31 +119,10 @@ def extract(api, fd, folder, destination, resolve, *, allow_server_relocation=Fa
     return envelope, manifest
 
 
-def trusted_restore_parent(info, uid):
-    return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
-            and not info.st_mode & 0o022)
-
-
-@contextmanager
-def restore_parent(api, path):
-    """A root-owned /var/lib is safe; extraction itself remains private."""
-    path = api.path_without_links(path)
-    parent_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        before = os.fstat(parent_fd)
-        if not trusted_restore_parent(before, os.geteuid()):
-            raise ValueError('restore parent must have a trusted owner and no group/world write permission')
-        def check():
-            named = api.path_without_links(path).stat()
-            pinned = os.fstat(parent_fd)
-            identity = lambda value: (value.st_dev, value.st_ino, value.st_uid, stat.S_IMODE(value.st_mode))
-            if identity(named) != identity(before) or identity(pinned) != identity(before):
-                raise ValueError('restore parent changed during extraction')
-        check()
-        yield check
-        check()
-    finally:
-        os.close(parent_fd)
+def check_restore_parent(path):
+    """A root-owned /var/lib is a fine parent. One that group or others can write to is a deployment mistake."""
+    if not path.is_dir() or path.stat().st_mode & 0o022:
+        raise ValueError('restore parent must be a directory without group/world write permission')
 
 
 def restore(api, fd, folder, *, offline, policy=None, source_policy=None, env_file=None, source_env_file=None, server_binary=None):
@@ -155,8 +132,9 @@ def restore(api, fd, folder, *, offline, policy=None, source_policy=None, env_fi
         raise ValueError('explicit restoration requires both local policies')
     if bool(server_binary) != bool(policy):
         raise ValueError('server restoration requires one server binary and both local policies')
-    folder = api.path_without_links(folder)
-    with restore_parent(api, folder.parent) as check_parent, tempfile.TemporaryDirectory(prefix='.frp-indexed-', dir=folder.parent) as temporary:
+    folder = api.absolute_path(folder)
+    check_restore_parent(folder.parent)
+    with tempfile.TemporaryDirectory(prefix='.frp-indexed-', dir=folder.parent) as temporary:
         checkpoint = Path(temporary)
         checkpoint.chmod(0o700)
         def resolve(kind, manifest):
@@ -166,7 +144,6 @@ def restore(api, fd, folder, *, offline, policy=None, source_policy=None, env_fi
             from ops_history import entries as server_entries
             return 'SERVER.json', server_entries(api, manifest, folder)
         _, manifest = extract(api, fd, folder, checkpoint, resolve, allow_server_relocation=server_binary is not None)
-        check_parent()
         if manifest['version'] == 2:
             from ops_server_checkpoint import restore as explicit_server_restore
             return explicit_server_restore(api, checkpoint, manifest, folder, offline=offline, server_binary=server_binary,

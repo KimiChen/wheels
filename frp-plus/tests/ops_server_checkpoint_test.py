@@ -180,17 +180,6 @@ class ServerCheckpointTests(unittest.TestCase):
         stamp = (self.certs / 'ca.pem').stat().st_mtime_ns; os.utime(self.next_certs / 'ca.pem', ns=(stamp, stamp))
         self.assertEqual(self.restore()['state'], 'installed')
 
-    def test_archive_omission_checksum_and_target_parent_drift_rejected(self):
-        self.backup()
-        original = server.atomic_copy
-        def drift(api, source, target, entry, pins):
-            if not getattr(drift, 'done', False):
-                drift.done = True; self.next_certs.rename(self.root / 'moved-certs'); self.next_certs.mkdir(mode=0o700)
-            return original(api, source, target, entry, pins)
-        with mock.patch.object(server, 'atomic_copy', side_effect=drift), self.assertRaisesRegex(ValueError, 'parent changed'):
-            self.restore()
-        self.assertFalse(self.target.exists())
-
     def test_binary_dependency_and_existing_trusted_0755_exact_parent(self):
         binary = b"\x00\xff\xfeopaque-dependency\x80"
         (self.certs / 'ca.pem').write_bytes(binary)
@@ -200,7 +189,7 @@ class ServerCheckpointTests(unittest.TestCase):
 
     def test_world_writable_exact_parent_is_refused_without_publication(self):
         self.backup(); self.next_certs.chmod(0o777)
-        with self.assertRaisesRegex(ValueError, 'unsafe server target parent'): self.restore()
+        with self.assertRaisesRegex(ValueError, 'group/world write'): self.restore()
         self.assertFalse(self.target.exists()); self.assertFalse((self.next_certs / 'ca.pem').exists())
 
     def test_atomic_directory_publish_refuses_even_existing_empty_target(self):

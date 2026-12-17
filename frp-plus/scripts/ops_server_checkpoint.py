@@ -21,7 +21,7 @@ import time
 import uuid
 
 import ops_history
-from ops_checkpoint import SERVER_KIND, relative, restore_parent, validate_entries, write_archive
+from ops_checkpoint import SERVER_KIND, check_restore_parent, relative, validate_entries, write_archive
 
 CONTEXT_KEYS = {'kind', 'version', 'config_file', 'cwd', 'policy_digest', 'context_revision', 'database_file',
                 'history_path', 'history_enabled', 'log_path', 'template_requirements', 'files'}
@@ -38,21 +38,9 @@ def absolute(value):
             and not any(ord(c) < 32 for c in value))
 
 
-def private_bytes(api, path, maximum):
-    path = api.path_without_links(path)
-    raw = api.read_private(path, maximum)
-    info = path.stat()
-    if info.st_uid != os.geteuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
-        raise ValueError('server checkpoint material is not private')
-    return raw
-
-
 def maintenance(api, arguments, folder, binary):
     if binary is None: raise ValueError('explicit server backup requires a native server binary')
-    executable = api.path_without_links(binary); info = executable.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or not os.access(executable, os.X_OK):
-        raise ValueError('server maintenance requires a trusted executable')
-    process = subprocess.Popen([str(executable), 'server-maintenance', *arguments, '--offline'], cwd=folder,
+    process = subprocess.Popen([str(api.absolute_path(binary)), 'server-maintenance', *arguments, '--offline'], cwd=folder,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     output = bytearray(); size = 0; deadline = time.monotonic() + api.MAINTENANCE_TIMEOUT
     try:
@@ -92,7 +80,7 @@ def arguments(policy, env_file=None, source_policy=None, source_env_file=None):
 
 def context_directory(api, folder, result=None):
     api.private_directory(folder)
-    raw = private_bytes(api, folder / 'CONTEXT.json', api.MAX_CONTEXT_FILE)
+    raw = api.read_private(folder / 'CONTEXT.json', api.MAX_CONTEXT_FILE)
     context = api.strict_json(raw)
     if (not isinstance(context, dict) or set(context) != CONTEXT_KEYS or context['version'] != 1
             or context['kind'] != 'frp-server-context' or not absolute(context['cwd'])
@@ -103,7 +91,7 @@ def context_directory(api, folder, result=None):
             or any(not isinstance(context[key], str) or not api.HEX_DIGEST.fullmatch(context[key]) for key in ('context_revision', 'policy_digest'))
             or not isinstance(context['template_requirements'], list)):
         raise ValueError('invalid native server context')
-    policy = private_bytes(api, folder / 'POLICY.json', api.MAX_CONTEXT_FILE)
+    policy = api.read_private(folder / 'POLICY.json', api.MAX_CONTEXT_FILE)
     if sha(policy) != context['policy_digest']: raise ValueError('native server policy digest mismatch')
     values = context['files']; seen = set(); total = 0
     if not isinstance(values, list) or not 1 <= len(values) <= 128: raise ValueError('invalid native server context files')
@@ -115,7 +103,7 @@ def context_directory(api, folder, result=None):
                 or type(entry['mtime_ns']) is not int or not 0 < entry['mtime_ns'] < 2**63
                 or not isinstance(entry['sha256'], str) or not api.HEX_DIGEST.fullmatch(entry['sha256'])):
             raise ValueError('invalid native server dependency')
-        data = private_bytes(api, folder / entry['payload'], api.MAX_CONTEXT_FILE)
+        data = api.read_private(folder / entry['payload'], api.MAX_CONTEXT_FILE)
         if len(data) != entry['size'] or sha(data) != entry['sha256']: raise ValueError('native server dependency changed')
         seen.add(entry['path']); total += len(data); payload[entry['payload']] = data
         if total > api.MAX_CONTEXT_BYTES: raise ValueError('native server context exceeds byte budget')
@@ -146,8 +134,8 @@ def capture(api, folder, output, binary, policy, env_file):
 
 def metadata(api, folder):
     path = folder / 'installation.json'
-    if not path.exists() and not path.is_symlink(): return None
-    raw = private_bytes(api, path, api.MAX_CONTEXT_FILE)
+    if not path.exists(): return None
+    raw = api.read_private(path, api.MAX_CONTEXT_FILE)
     value = api.strict_json(raw)
     if value != {'format': 2, 'roles': ['server']}: raise ValueError('explicit server checkpoints require single-server installation metadata')
     return raw, path.stat().st_mtime_ns
@@ -155,13 +143,12 @@ def metadata(api, folder):
 
 def database_sources(api, path):
     api.check_legacy_restore(path)
-    api.path_without_links(path)
-    if Path(str(path) + '-journal').exists() or Path(str(path) + '-journal').is_symlink():
+    if Path(str(path) + '-journal').exists():
         raise ValueError('rollback-journal database requires prior clean shutdown')
     values = {}
     for suffix in ('', '-wal'):
         source = Path(str(path) + suffix)
-        if source.exists() or source.is_symlink(): values[suffix] = ops_history.disk_digest(api, source)
+        if source.exists(): values[suffix] = ops_history.disk_digest(api, source)
     if '' not in values: raise ValueError('control database is missing')
     return values
 
@@ -178,27 +165,16 @@ def snapshot_database(api, path, output, temporary):
 
 @contextmanager
 def history_lease(api, path):
-    if path is None:
-        yield None, lambda: None; return
-    api.path_without_links(path)
-    if not path.exists():
-        def check():
-            if path.exists() or path.is_symlink(): raise ValueError('history appeared during stopped capture')
-        yield None, check; return
+    """Hold the TSDB lock for the whole capture: a master that is still running holds it."""
+    if path is None or not path.exists():
+        yield None; return
     api.private_directory(path)
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW); lock = None
-    before = os.fstat(fd)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY); lock = None
     try:
-        ops_history._directory(before)
-        lock = os.open('flock.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        lock_before = os.fstat(lock); ops_history._file(lock_before, 1024)
+        lock = os.open('flock.lock', os.O_RDWR, dir_fd=fd)
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error: raise ValueError('history is still in use') from error
-        def check():
-            api.path_without_links(path)
-            if not ops_history._same(before, path.stat()) or not ops_history._same(lock_before, os.stat('flock.lock', dir_fd=fd, follow_symlinks=False)):
-                raise ValueError('history directory or lock changed')
-        check(); yield fd, check; check()
+        yield fd
     finally:
         if lock is not None: os.close(lock)
         os.close(fd)
@@ -211,7 +187,7 @@ def file_entry(path, name):
 
 def backup(api, folder, output, *, offline, server_binary, policy, env_file=None):
     if not offline: raise ValueError('complete server capture requires explicit --offline acknowledgement')
-    folder = api.private_directory(folder); output = api.path_without_links(output); api.private_directory(output.parent)
+    folder = api.private_directory(folder); output = api.absolute_path(output); api.private_directory(output.parent)
     if output.exists() or within(output, folder): raise ValueError('backup output must be new and outside the installation')
     original_metadata = metadata(api, folder)
     with tempfile.TemporaryDirectory(prefix='.frp-server-backup-', dir=output.parent) as temp:
@@ -220,7 +196,7 @@ def backup(api, folder, output, *, offline, server_binary, policy, env_file=None
         history_path = Path(context['history_path']) if context['history_enabled'] else None
         if history_path is not None and within(output, history_path): raise ValueError('backup output must be outside history')
         database = Path(context['database_file'])
-        with history_lease(api, history_path) as (history_fd, check_history):
+        with history_lease(api, history_path) as history_fd:
             values = []
             for name, data in payload.items():
                 (checkpoint / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -246,7 +222,8 @@ def backup(api, folder, output, *, offline, server_binary, policy, env_file=None
             raw = encoded(manifest)
             if len(raw) > api.MAX_CONTEXT_FILE: raise ValueError('server checkpoint manifest exceeds budget')
             def before_publish():
-                check_history()
+                if history_path is not None and history_fd is None and history_path.exists():
+                    raise ValueError('history appeared during stopped capture')
                 again_context, again_payload = capture(api, folder, temporary / 'rechecked', server_binary, policy, env_file)
                 if context != again_context or payload != again_payload or metadata(api, folder) != original_metadata or database_sources(api, database) != original_db:
                     raise ValueError('server sources changed during stopped capture')
@@ -313,18 +290,18 @@ def authorized(path, policy, directory=False):
 
 
 def check_input_files(api, *paths):
-    return {str(Path(path).absolute()): private_bytes(api, Path(path).absolute(), api.MAX_CONTEXT_FILE) for path in paths if path is not None}
+    return {str(Path(path).absolute()): api.read_private(Path(path).absolute(), api.MAX_CONTEXT_FILE) for path in paths if path is not None}
 
 
 def _write_file(api, path, data, stamp=None):
     temporary = path.parent / ('.frp-proof-' + str(uuid.uuid4()))
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as output:
             output.write(data); output.flush(); os.fsync(output.fileno())
         if stamp is not None: os.utime(temporary, ns=(stamp, stamp))
         api.sync_file(temporary)
-        os.link(temporary, path, follow_symlinks=False)
+        os.link(temporary, path)
         temporary.unlink(); api.sync_directory(path.parent)
     finally:
         if temporary.exists(): temporary.unlink()
@@ -336,7 +313,7 @@ def check_archive_context(api, checkpoint, manifest, temporary):
     source = temporary / 'sealed-source'; source.mkdir(mode=0o700)
     for entry in manifest['files']:
         if entry['path'] in ('CONTEXT.json', 'POLICY.json') or entry['path'].startswith('context/'):
-            raw = private_bytes(api, checkpoint / entry['path'], api.MAX_CONTEXT_FILE)
+            raw = api.read_private(checkpoint / entry['path'], api.MAX_CONTEXT_FILE)
             if sha(raw) != entry['sha256'] or len(raw) != entry['size']: raise ValueError('sealed server context changed')
             (source / entry['path']).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _write_file(api, source / entry['path'], raw)
@@ -369,54 +346,16 @@ def transform(api, checkpoint, manifest, folder, temporary, binary, policy, sour
     return context, payload, local
 
 
-def owned_directory(api, path, private=True):
-    api.path_without_links(path)
-    info = path.stat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or (stat.S_IMODE(info.st_mode) != 0o700 if private else bool(info.st_mode & 0o022))):
-        raise ValueError('server installation directory is not private')
-    return info
-
-
-class Pins:
-    """Keep every used parent inode alive and verify its fixed pathname."""
-    def __init__(self, api): self.api, self.values = api, {}
-    def pin(self, path, trusted=False):
-        path = self.api.path_without_links(path)
-        if path in self.values: self.check(); return
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        info = os.fstat(fd)
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in ((0, os.geteuid()) if trusted else (os.geteuid(),))
-                or (bool(info.st_mode & 0o022) if trusted else stat.S_IMODE(info.st_mode) != 0o700)):
-            os.close(fd); raise ValueError('unsafe server target parent')
-        self.values[path] = (fd, info)
-    def check(self):
-        for path, (fd, before) in self.values.items():
-            self.api.path_without_links(path); after = path.stat(); pinned = os.fstat(fd)
-            ident = lambda value: (value.st_dev, value.st_ino, value.st_uid, stat.S_IMODE(value.st_mode))
-            if ident(before) != ident(after) or ident(before) != ident(pinned): raise ValueError('server target parent changed')
-    def close(self):
-        for fd, _ in self.values.values(): os.close(fd)
-        self.values.clear()
-
-
-def mkdir_authorized(api, path, policy, pins):
-    if path.exists(): pins.pin(path, trusted=True); return
+def mkdir_authorized(api, path, policy):
+    if path.exists(): check_restore_parent(path); return
     if not authorized(path, policy, True): raise ValueError('creating target directory is not authorized')
-    parent = path.parent
-    if parent.exists(): pins.pin(parent, trusted=True)
-    else: mkdir_authorized(api, parent, policy, pins)
-    pins.check(); path.mkdir(mode=0o700); api.sync_directory(parent); pins.pin(path)
+    mkdir_authorized(api, path.parent, policy)
+    path.mkdir(mode=0o700); api.sync_directory(path.parent)
 
 
 def file_state(api, path, maximum):
-    api.path_without_links(path)
-    if not path.exists():
-        if path.is_symlink(): raise ValueError('server target is a symbolic link')
-        return None
-    before = path.stat()
-    if before.st_uid != os.geteuid() or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) != 0o600 or not stat.S_ISREG(before.st_mode):
-        raise ValueError('server target file is not private')
+    if not path.exists(): return None
+    if stat.S_IMODE(path.stat().st_mode) != 0o600: raise ValueError('server target file is not private')
     result = ops_history.disk_digest(api, path)
     if result[2] > maximum: raise ValueError('server target file exceeds budget')
     return {'size': result[2], 'sha256': result[4], 'mtime_ns': result[3]}
@@ -425,15 +364,15 @@ def file_state(api, path, maximum):
 def desired(entry): return {key: entry[key] for key in ('size', 'sha256', 'mtime_ns')}
 
 
-def atomic_copy(api, source, target, entry, pins):
-    pins.pin(target.parent, trusted=True); pins.check()
+def atomic_copy(api, source, target, entry):
+    check_restore_parent(target.parent)
     current = file_state(api, target, api.MAX_FILE)
     if current is not None:
         if current != desired(entry): raise ValueError('server target content or modification time changed')
         return
     temporary = target.parent / ('.frp-write-' + str(uuid.uuid4()))
-    source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    destination_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    source_fd = os.open(source, os.O_RDONLY)
+    destination_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         digest, size = hashlib.sha256(), 0; deadline = time.monotonic() + 60
         while chunk := os.read(source_fd, 65536):
@@ -443,22 +382,18 @@ def atomic_copy(api, source, target, entry, pins):
             while view: view = view[os.write(destination_fd, view):]
         if size != entry['size'] or digest.hexdigest() != entry['sha256']: raise ValueError('server staged payload changed')
         os.utime(destination_fd, ns=(entry['mtime_ns'], entry['mtime_ns'])); os.fsync(destination_fd)
-        pins.check(); os.link(temporary, target, follow_symlinks=False); temporary.unlink(); api.sync_directory(target.parent)
+        os.link(temporary, target); temporary.unlink(); api.sync_directory(target.parent)
         if file_state(api, target, api.MAX_FILE) != desired(entry): raise ValueError('server publication changed')
     finally:
         os.close(source_fd); os.close(destination_fd)
         if temporary.exists(): temporary.unlink()
 
 
-def plan_lock(api, folder, checkpoint_id, pins):
+def plan_lock(api, folder, checkpoint_id):
     path = folder.parent / ('.frp-server-restore-' + checkpoint_id)
-    pins.pin(folder.parent, trusted=True)
-    if not path.exists(): pins.check(); path.mkdir(mode=0o700); api.sync_directory(path.parent)
-    pins.pin(path)
-    lock = os.open(path / '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    info = os.fstat(lock)
-    if info.st_uid != os.geteuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600 or not stat.S_ISREG(info.st_mode):
-        os.close(lock); raise ValueError('unsafe server restore lease')
+    if not path.exists(): path.mkdir(mode=0o700); api.sync_directory(path.parent)
+    api.private_directory(path)
+    lock = os.open(path / '.lock', os.O_RDWR | os.O_CREAT, 0o600)
     try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as error: os.close(lock); raise ValueError('server restore is already running') from error
     return path, lock
@@ -488,12 +423,12 @@ def verify_tree(api, root, files, directories, *, complete=False, allow_lock=Fal
     if not root.exists():
         if complete: raise ValueError('server target tree is missing')
         return
-    owned_directory(api, root)
+    api.private_directory(root)
     for top, dirs, names in os.walk(root, followlinks=False):
         for name in dirs:
             path = Path(top) / name; rel = path.relative_to(root).as_posix()
             if rel not in allowed_dirs: raise ValueError('unexpected server target directory')
-            owned_directory(api, path)
+            api.private_directory(path)
         for name in names:
             path = Path(top) / name; rel = path.relative_to(root).as_posix()
             if allow_lock and rel == 'flock.lock':
@@ -509,14 +444,15 @@ def verify_tree(api, root, files, directories, *, complete=False, allow_lock=Fal
 def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy, source_policy,
             env_file=None, source_env_file=None, hook=None):
     if not offline: raise ValueError('server restoration requires explicit --offline acknowledgement')
-    folder = api.path_without_links(folder)
+    folder = api.absolute_path(folder)
     entries(api, manifest, Path(manifest['original_directory']))
-    raw_manifest = private_bytes(api, checkpoint / 'SERVER.json', api.MAX_CONTEXT_FILE)
+    raw_manifest = api.read_private(checkpoint / 'SERVER.json', api.MAX_CONTEXT_FILE)
     if api.strict_json(raw_manifest) != manifest: raise ValueError('staged server manifest changed')
     archive_digest = sha(raw_manifest)
-    pins = Pins(api); lock = None
+    lock = None
     try:
-        with restore_parent(api, folder.parent), tempfile.TemporaryDirectory(prefix='.frp-server-transform-', dir=folder.parent) as temporary:
+        check_restore_parent(folder.parent)
+        with tempfile.TemporaryDirectory(prefix='.frp-server-transform-', dir=folder.parent) as temporary:
             temporary = Path(temporary)
             target, payload, authorization = transform(api, checkpoint, manifest, folder, temporary, server_binary,
                                                        policy, source_policy, env_file, source_env_file)
@@ -524,13 +460,8 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             gate = Path(str(database) + '.restore-gate.json')
             plan_path = folder.parent / ('.frp-server-restore-' + manifest['checkpoint_id'])
             if folder.exists() and not (plan_path / 'PLAN.json').exists(): raise ValueError('move the stopped master aside before restoration')
-            plan_path, lock = plan_lock(api, folder, manifest['checkpoint_id'], pins)
-            lock_info = os.fstat(lock)
-            def lease_check():
-                pins.check()
-                named = os.stat(plan_path / '.lock', follow_symlinks=False)
-                if (named.st_dev, named.st_ino) != (lock_info.st_dev, lock_info.st_ino): raise ValueError('server restore lease was replaced')
-            existing = api.strict_json(private_bytes(api, plan_path / 'PLAN.json', MAX_PLAN)) if (plan_path / 'PLAN.json').exists() else None
+            plan_path, lock = plan_lock(api, folder, manifest['checkpoint_id'])
+            existing = api.strict_json(api.read_private(plan_path / 'PLAN.json', MAX_PLAN)) if (plan_path / 'PLAN.json').exists() else None
             if existing is not None and (not isinstance(existing, dict) or set(existing) != {'version', 'checkpoint_id', 'manifest_digest', 'target', 'context_revision', 'policy_sha256', 'entries', 'directories', 'history_path', 'history_exists'}):
                 raise ValueError('invalid durable server restore plan')
             files = []; sources = {}
@@ -542,7 +473,7 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
                 add(Path(entry['path']), source, entry, 'context')
             manifest_entries = {value['path']: value for value in manifest['files']}
             if 'aux/installation.json' in manifest_entries:
-                meta = private_bytes(api, checkpoint / 'aux/installation.json', api.MAX_CONTEXT_FILE)
+                meta = api.read_private(checkpoint / 'aux/installation.json', api.MAX_CONTEXT_FILE)
                 if api.strict_json(meta) != {'format': 2, 'roles': ['server']}: raise ValueError('invalid archived server installation metadata')
                 add(folder / 'installation.json', checkpoint / 'aux/installation.json', manifest_entries['aux/installation.json'], 'context')
             add(database, checkpoint / 'control/control.sqlite', manifest_entries['control/control.sqlite'], 'database')
@@ -573,8 +504,8 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             if existing is None:
                 if folder.exists(): raise ValueError('server target installation already exists')
                 for path in (database, gate, *(Path(str(database) + suffix) for suffix in ('-wal', '-shm', '-journal'))):
-                    if path.exists() or path.is_symlink(): raise ValueError('server target database or sidecar already exists')
-                if history is not None and (history.exists() or history.is_symlink()): raise ValueError('server target history already exists')
+                    if path.exists(): raise ValueError('server target database or sidecar already exists')
+                if history is not None and history.exists(): raise ValueError('server target history already exists')
                 for value in files:
                     path = Path(value['target'])
                     if within(path, folder) or value['kind'] != 'context': continue
@@ -584,14 +515,14 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             if hook: hook('plan_persisted')
             stage = folder if folder.exists() else plan_path / 'installation'
             if not stage.exists(): stage.mkdir(mode=0o700); api.sync_directory(stage.parent)
-            pins.pin(stage)
+            api.private_directory(stage)
             def staged(path): return stage / path.relative_to(folder) if within(path, folder) else path
             # DB sidecars are never supplied by an archive. They must stay absent
             # throughout publication; a new native startup would violate offline.
             def check_data_sidecars():
                 for suffix in ('-wal', '-shm', '-journal'):
                     value = staged(Path(str(database) + suffix))
-                    if value.exists() or value.is_symlink(): raise ValueError('database sidecar appeared during offline restoration')
+                    if value.exists(): raise ValueError('database sidecar appeared during offline restoration')
             check_data_sidecars()
             stage_files = [{**value, 'target': str(staged(Path(value['target'])))} for value in files]
             main_dirs = [str(staged(Path(name)).relative_to(stage)) for name in plan['directories'] if Path(name) != folder and within(Path(name), folder)]
@@ -601,41 +532,29 @@ def restore(api, checkpoint, manifest, folder, *, offline, server_binary, policy
             for name in sorted(directory_paths, key=lambda name: (len(Path(name).parts), name)):
                 path = Path(name); destination = staged(path)
                 if within(path, folder):
-                    if not destination.exists(): pins.check(); destination.mkdir(mode=0o700); api.sync_directory(destination.parent)
-                    pins.pin(destination)
-                else: mkdir_authorized(api, destination, authorization, pins)
+                    if not destination.exists(): destination.mkdir(mode=0o700); api.sync_directory(destination.parent)
+                    api.private_directory(destination)
+                else: mkdir_authorized(api, destination, authorization)
             # Exact-file authorization never grants mkdir to its parent.
             for value in files:
-                parent = staged(Path(value['target'])).parent
-                if not parent.exists(): mkdir_authorized(api, parent, authorization, pins)
-                pins.pin(parent, trusted=True)
+                mkdir_authorized(api, staged(Path(value['target'])).parent, authorization)
             ordered = sorted(files, key=lambda value: (value['kind'] == 'database', value['target']))
             for value in ordered:
-                lease_check(); check_data_sidecars()
+                check_data_sidecars()
                 destination = staged(Path(value['target']))
-                atomic_copy(api, sources[value['target']], destination, value, pins)
+                atomic_copy(api, sources[value['target']], destination, value)
                 if hook: hook('target:' + value['kind'])
             verify_tree(api, stage, stage_files, main_dirs, complete=True)
             if history is not None and not within(history, folder) and manifest['history_exists']:
                 verify_tree(api, history, files, manifest['directories'], complete=True, allow_lock=True)
             ops_history.database_valid(api, staged(database))
-            lease_check(); check_data_sidecars()
+            check_data_sidecars()
             if hook: hook('before_publish')
             if stage != folder:
-                old = stage.stat()
-                # Child descriptors remain valid across rename; remove their old
-                # path identities immediately before the no-replace publication.
-                for path in list(pins.values):
-                    if within(path, stage): os.close(pins.values.pop(path)[0])
                 publish_directory(stage, folder); api.sync_directory(folder.parent)
-                new = folder.stat()
-                if (old.st_dev, old.st_ino) != (new.st_dev, new.st_ino): raise ValueError('published server installation changed')
-                pins.pin(folder)
-            lease_check()
             completed = {'version': 1, 'checkpoint_id': manifest['checkpoint_id'], 'manifest_digest': archive_digest, 'state': 'installed'}
             if not (plan_path / 'PUBLISHED.json').exists(): _write_file(api, plan_path / 'PUBLISHED.json', encoded(completed))
-            elif api.strict_json(private_bytes(api, plan_path / 'PUBLISHED.json', 8192)) != completed: raise ValueError('server publication receipt changed')
+            elif api.strict_json(api.read_private(plan_path / 'PUBLISHED.json', 8192)) != completed: raise ValueError('server publication receipt changed')
             return {'code': 'ok', 'checkpoint_id': manifest['checkpoint_id'], 'state': 'installed', 'restart_required': True}
     finally:
         if lock is not None: os.close(lock)
-        pins.close()

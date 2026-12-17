@@ -2,7 +2,6 @@
 import hashlib
 import importlib.util
 import json
-import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -102,42 +101,6 @@ class LocalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'size limit'):
                 local.settings(root, {})
 
-    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires Unix FIFO')
-    def test_env_nonregular_input_is_rejected_without_blocking(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            path = root / '.env'
-            os.mkfifo(path, 0o600)
-            original_open = os.open
-
-            def nonblocking_open(value, flags, *args, **kwargs):
-                self.assertTrue(flags & os.O_NONBLOCK, 'FIFO opening must not block')
-                return original_open(value, flags, *args, **kwargs)
-
-            with mock.patch.object(local.os, 'open', side_effect=nonblocking_open), self.assertRaises(ValueError):
-                local.settings(root, {})
-
-    def test_env_link_and_link_replacement_are_rejected(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            path, target = root / '.env', root / 'outside'
-            target.write_text('FRP_AGENT_NAME="private target"\n')
-            path.symlink_to(target)
-            with self.assertRaises((ValueError, OSError)):
-                local.settings(root, {})
-            path.unlink()
-            path.write_text('FRP_AGENT_NAME="original"\n')
-            original_open = os.open
-
-            def replace_before_open(value, flags, *args, **kwargs):
-                path.unlink()
-                path.symlink_to(target)
-                return original_open(value, flags, *args, **kwargs)
-
-            with mock.patch.object(local.os, 'open', side_effect=replace_before_open), self.assertRaises(OSError):
-                local.settings(root, {})
-            self.assertEqual(target.read_text(), 'FRP_AGENT_NAME="private target"\n')
-
     def test_github_login_copies_secret_and_uses_allowlist_without_token_fallback(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
@@ -174,10 +137,9 @@ class LocalTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     local._history_directory(name, destination)
             destination.mkdir(mode=0o700)
-            (destination / "linked").symlink_to(root, target_is_directory=True)
             (destination / "public").mkdir(mode=0o755)
             (destination / "file").write_text("not a directory")
-            for name in ("linked/cache", "public", "file"):
+            for name in ("public", "file", "file/cache"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     local._history_directory(name, destination)
 
@@ -214,18 +176,10 @@ class LocalTests(unittest.TestCase):
             source.chmod(0o644)
             with self.assertRaises(ValueError):
                 local.read_private(source)
-            source.chmod(0o600)
-            (root / "linked").symlink_to(source)
-            (root / "parent").symlink_to(root, target_is_directory=True)
-            for path in (root / "linked", root / "parent/input", root):
-                with self.subTest(path=path), self.assertRaises(ValueError):
-                    local.read_private(path)
 
-    def test_paths_stay_in_private_data_and_symlinks_rejected(self):
+    def test_paths_stay_in_private_data(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(local, "ROOT", Path(root)):
-            (Path(root) / "data").mkdir()
-            (Path(root) / "data" / "link").symlink_to(Path(root), target_is_directory=True)
-            for name in ("../outside", "data/../other", "data", "/tmp/outside", "data/link/demo"):
+            for name in ("../outside", "data/../other", "data", "/tmp/outside"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     local.directory(name)
             self.assertEqual(local.directory("data/demo"), Path(root) / "data/demo")

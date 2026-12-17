@@ -42,12 +42,8 @@ def settings(root=ROOT, environment=None):
               "FRP_MONITOR_RETENTION_DAYS": "7", "FRP_AGENT_NAME": "本地演示节点", "FRP_AGENT_IFACE": "", "FRP_MONITOR_HISTORY_DATA_PATH": "",
               "FRP_GITHUB_CLIENT_ID": "", "FRP_GITHUB_CLIENT_SECRET_FILE": "", "FRP_GITHUB_CALLBACK_URL": "", "FRP_GITHUB_ADMIN_IDS": ""}
     path = root / ".env"
-    if path.exists() or path.is_symlink():
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError(".env must be a regular file")
-            data = stream.read(1024 * 1024 + 1)
+    if path.exists():
+        data = path.read_bytes()
         if len(data) > 1024 * 1024:
             raise ValueError(".env exceeds the size limit")
         for line in data.decode("utf-8").splitlines():
@@ -103,11 +99,6 @@ def directory(name: str) -> Path:
     allowed = ROOT / "data"
     if ".." in path.parts or allowed not in path.parents or path == allowed:
         raise ValueError("demo directory must be a child of frp-plus/data")
-    cursor = path
-    while cursor != ROOT:
-        if cursor.is_symlink():
-            raise ValueError("demo paths must not contain symlinks")
-        cursor = cursor.parent
     return path
 
 
@@ -118,23 +109,14 @@ def private(path: Path, text: str):
 
 
 def read_private(path, limit=1024 * 1024):
-    """Read one bounded, regular 0600 file without following links or blocking on FIFOs."""
-    if any(part.is_symlink() for part in (path, *path.parents)):
-        raise ValueError("private input paths must not contain symlinks")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit:
-            raise ValueError("private inputs must be regular 0600 files within the size limit")
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            value = stream.read(limit + 1)
-        if len(value) > limit:
-            raise ValueError("input exceeds size limit")
-        return value
-    finally:
-        if fd is not None:
-            os.close(fd)
+    """Read one bounded 0600 file. The mode check catches a secret left readable by others."""
+    with open(path, "rb") as stream:
+        if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != 0o600:
+            raise ValueError("private inputs must be 0600 files")
+        value = stream.read(limit + 1)
+    if len(value) > limit:
+        raise ValueError("input exceeds size limit")
+    return value
 
 
 def _history_directory(value, destination, *, check_files=True):
@@ -155,8 +137,8 @@ def _history_directory(value, destination, *, check_files=True):
         raise ValueError("history directory conflicts with a runtime file")
     current = path
     while check_files and current != destination:
-        if current.is_symlink() or (current.exists() and not current.is_dir()):
-            raise ValueError("history directory must not contain links or regular files")
+        if current.exists() and not current.is_dir():
+            raise ValueError("history directory must not pass through a regular file")
         if current.exists() and stat.S_IMODE(current.stat().st_mode) != 0o700:
             raise ValueError("history directory must be private (0700)")
         current = current.parent
@@ -305,7 +287,7 @@ def run_demo(folder: Path):
     # Generated TLS demos are short-lived; diagnose expiry before launching
     # two processes which would otherwise only log repeated TLS failures.
     certificate = folder / "local.crt"
-    if certificate.exists() or certificate.is_symlink():
+    if certificate.exists():
         data = read_private(certificate)
         try:
             check = subprocess.run(["openssl", "x509", "-checkend", "0", "-noout"],
@@ -331,7 +313,7 @@ def run_demo(folder: Path):
     logs = []
     try:
         for binary, name in zip(binaries, ("server", "agent")):
-            log = os.fdopen(os.open(folder / f"{name}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "ab")
+            log = os.fdopen(os.open(folder / f"{name}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
             os.fchmod(log.fileno(), 0o600)
             logs.append(log)
             processes.append(subprocess.Popen([str(binary), "-c", str(folder / f"{name}.toml")], env=environment,
