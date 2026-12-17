@@ -7,7 +7,6 @@
 [telemetry]
 enabled = true
 endpoint = "wss://monitor.example.invalid/agent/v1/ws"
-serverID = "example-server"
 tokenFile = "/path/to/private/agent.token"
 intervalSeconds = 1
 # caFile = "/path/to/private/monitor-ca.pem"

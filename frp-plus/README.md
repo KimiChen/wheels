@@ -176,7 +176,7 @@ flowchart TB
 
 | 地域 | 固定编号 | 示例入口 | 职责 |
 |---|---|---|---|
-| 香港 | 1 | `hk.example.invalid` | 接替原主控，保留原 `serverID`、入口及整套数据 |
+| 香港 | 1 | `hk.example.invalid` | 接替原主控，沿用原 `serverID` 和入口，全新安装 |
 | 日本 | 2 | `jp.example.invalid` | 新建独立库，为转入节点单独发放凭据 |
 | 美国 | 3 | `us.example.invalid` | 新建独立库，先用一台设备验证跨区迁移 |
 | Overview | 无 | `status.example.invalid` | 汇总公开节点，入口可由独立访问网关保护 |
@@ -207,11 +207,10 @@ auth.tokenSource.file.path = "/var/lib/frp-plus/frp.token"
 [telemetry]
 enabled = true
 endpoint = "wss://hk.example.invalid/agent/v1/ws"
-serverID = "region-hk"
 tokenFile = "/var/lib/frp-plus/agent.token"
 ```
 
-`serverID` 与目标主控一致。推荐同一地域同一用户下使用唯一且稳定的 `clientID`，便于重连后查询连续历史。`loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集面向 Linux amd64 和 arm64。
+推荐同一地域同一用户下使用唯一且稳定的 `clientID`，便于重连后查询连续历史。`loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集面向 Linux amd64 和 arm64。
 
 ### 单点与恢复
 

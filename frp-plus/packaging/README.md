@@ -88,14 +88,14 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 
 ## Agent 接入
 
-在所属地域添加节点后，安全传递独立的监控令牌和原生 FRP 令牌文件，权限为 0600。`--server-id` 与目标地域相同。`--client-id` 作为原生客户端标识，建议在对应用户下固定且唯一，主机监控无须预绑定。端口取自新安装的 `.env`。下例使用反代 WSS。
+在所属地域添加节点后，安全传递独立的监控令牌和原生 FRP 令牌文件，权限为 0600。`--client-id` 作为原生客户端标识，建议在对应用户下固定且唯一，主机监控无须预绑定。端口取自新安装的 `.env`。下例使用反代 WSS。
 
 ```sh
 python3 scripts/ops.py agent-init \
   --directory /var/lib/frp-plus \
   --server-addr frp.example.invalid \
   --monitor-url wss://monitor.example.invalid/agent/v1/ws \
-  --server-id primary --client-id node-stable-id \
+  --client-id node-stable-id \
   --agent-token /secure/input/agent.token --frp-token /secure/input/frp.token
 ```
 

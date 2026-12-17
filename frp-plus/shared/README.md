@@ -117,14 +117,12 @@ id 对应请求、会话和能力子集匹配。协商拒绝时返回 JSON-RPC e
 
 `extensions.frp` 可附在 hello/report 上。每次是完整 FRP 快照，包含：
 
-- `association {server_id,user,raw_client_id}`：三元关联键，原生默认 user 允许空串。
-  没有稳定 client ID 时 `raw_client_id:null`，不能将临时 ID 当成稳定标识。
 - `version` 为独立 FRP 版本；`control_state` 为 `unknown/connecting/connected/disconnected/error`。
 - `proxies` 为完整数组（允许 `[]`），每项含 `name/type/local_target/enabled/status`。
   `local_target:null` 表示不可用；状态为 `unknown/disabled/starting/running/error/closed`，
   由运行时适配器归一化原生状态。类型支持 tcp/udp/http/https/tcpmux/stcp/sudp/xtcp。
 
-`association` 只用于兼容已有报告帧。主控只投影连接状态、代理总数及运行数，不使用该声明把主机节点与 frps 注册表关联。原生注册表与代理计数由服务端本地独立采集。
+快照不声明主机对应哪个 frps 客户端。主控只投影连接状态、代理总数及运行数，原生注册表与代理计数由服务端本地独立采集。
 
 `ping.tasks` 附 `version`（正 uint64）和完整 `tasks` 列表，每项 `id/target/interval`。
 `target` 是 `host:port`（IPv6 用方括号），port=1–65535，interval=5–3600 秒。
@@ -165,7 +163,7 @@ id 对应请求、会话和能力子集匹配。协商拒绝时返回 JSON-RPC e
 | JSON 嵌套层数 | 16（根值深度为 0） |
 | 任意 JSON 字符串/对象键 | 解码后最多 1024 UTF-8 字节 |
 | hello 请求 id | 1–64 字节 |
-| session / task id / server_id / user / raw_client_id | 最多 128 字节（仅 user 可为空） |
+| session / task id | 最多 128 字节 |
 | capability / FRP version | 最多 64 字节；capabilities 最多 32 项，不重复 |
 | Proxy name / probe target | 最多 256 字节 |
 | Proxies / probe tasks | 最多 512 / 64 项，名称/id 不重复 |
