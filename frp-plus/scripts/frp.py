@@ -128,10 +128,9 @@ def patch_inputs(root: Path) -> list[tuple[str, bytes]]:
     return [(name, (root / "patches" / name).read_bytes()) for name in names if name and not name.startswith("#")]
 
 
-def overlay_inputs(root: Path, names: tuple[str, ...] = OVERLAYS) -> dict[str, tuple[bytes, int]]:
-    # names lets a caller inventory an older revision that predates a later overlay.
+def overlay_inputs(root: Path) -> dict[str, tuple[bytes, int]]:
     result = {}
-    for name in names:
+    for name in OVERLAYS:
         for path in sorted((root / name).rglob("*")):
             if path.is_file():
                 result[path.relative_to(root).as_posix()] = (path.read_bytes(), 0o755 if path.stat().st_mode & 0o111 else 0o644)
