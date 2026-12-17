@@ -20,7 +20,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -327,33 +326,6 @@ func TestStartUsesPlatformCollector(t *testing.T) {
 	cfg.Enabled = false
 	if s, err := Start(context.Background(), cfg, nil); s != nil || err != nil {
 		t.Fatalf("disabled telemetry started: %v", err)
-	}
-}
-
-func TestReadLocalFileBoundsAndPermissions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "credential")
-	if err := os.WriteFile(path, []byte("12345678"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := readLocalFile(path, 8, true); err != nil || string(got) != "12345678" {
-		t.Fatalf("read at limit: %q, %v", got, err)
-	}
-	if _, err := readLocalFile(path, 7, true); err == nil {
-		t.Fatal("accepted a file over the byte limit")
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(path, 0644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readLocalFile(path, 8, true); err == nil {
-			t.Fatal("accepted public token permissions")
-		}
-		if _, err := readLocalFile(path, 8, false); err != nil {
-			t.Fatalf("rejected public CA permissions: %v", err)
-		}
-	}
-	if _, err := readLocalFile(filepath.Dir(path), 4096, false); err == nil {
-		t.Fatal("accepted a directory")
 	}
 }
 

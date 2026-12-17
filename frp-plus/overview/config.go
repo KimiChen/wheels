@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"strings"
 	"unicode"
@@ -189,15 +188,9 @@ func parseURL(raw string, allowPath bool) (string, error) {
 	if raw == "" {
 		return "", errors.New("is required")
 	}
-	if strings.ContainsAny(raw, "?#") {
-		return "", errors.New("must not contain a query or fragment")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.Hostname() == "" {
-		return "", errors.New("must be an absolute http(s) URL")
-	}
-	if u.User != nil {
-		return "", errors.New("must not contain credentials")
+	u, ok := shared.PlainURL(raw)
+	if !ok || strings.Contains(raw, "#") {
+		return "", errors.New("must be an absolute http(s) URL without credentials, query or fragment")
 	}
 	switch u.Scheme {
 	case "https":

@@ -16,8 +16,8 @@ import (
 	"time"
 )
 
-// fakeMonitor stands in for a regional frp-plus-server: it repeats one public
-// snapshot on /events/public and answers history through a replaceable handler.
+// fakeMonitor stands in for a regional frp-plus-server: it serves one public
+// snapshot and answers history through a replaceable handler.
 type fakeMonitor struct {
 	server *httptest.Server
 	stop   chan struct{}
@@ -34,33 +34,19 @@ func newFakeMonitor(t *testing.T, snapshot string) *fakeMonitor {
 	t.Helper()
 	m := &fakeMonitor{stop: make(chan struct{}), snapshot: snapshot}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/events/public", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		flusher := w.(http.Flusher)
-		flusher.Flush()
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			m.mu.Lock()
-			current, paused, frozen := m.snapshot, m.paused, m.frozen
-			m.mu.Unlock()
-			if !paused {
-				if !frozen {
-					current = strings.Replace(current, "2026-01-02T03:04:05.123456789Z", time.Now().UTC().Format(time.RFC3339Nano), 1)
-				}
-				if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", current); err != nil {
-					return
-				}
-				flusher.Flush()
-			}
-			select {
-			case <-r.Context().Done():
-				return
-			case <-m.stop:
-				return
-			case <-ticker.C:
-			}
+	mux.HandleFunc("/api/public/v1/nodes", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		current, paused, frozen := m.snapshot, m.paused, m.frozen
+		m.mu.Unlock()
+		if paused {
+			http.Error(w, "paused", http.StatusServiceUnavailable)
+			return
 		}
+		if !frozen {
+			current = strings.Replace(current, "2026-01-02T03:04:05.123456789Z", time.Now().UTC().Format(time.RFC3339Nano), 1)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = io.WriteString(w, current)
 	})
 	mux.HandleFunc("/api/public/v1/nodes/", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -75,7 +61,7 @@ func newFakeMonitor(t *testing.T, snapshot string) *fakeMonitor {
 	})
 	m.server = httptest.NewServer(mux)
 	// Cleanups run last-in first-out: the service is closed before its
-	// monitors, and stop ends any handler still parked in the loop above.
+	// monitors, and stop ends any history handler a test left stalled.
 	t.Cleanup(func() { close(m.stop); m.server.Close() })
 	return m
 }
@@ -102,7 +88,7 @@ func startService(t *testing.T, regions ...RegionConfig) *Service {
 		t.Fatal(err)
 	}
 	cfg.BindPort = 0
-	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, retry: 20 * time.Millisecond})
+	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, poll: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,25 +331,6 @@ func manyNodes(n int) []string {
 	return nodes
 }
 
-func TestReadLine(t *testing.T) {
-	long := strings.Repeat("x", 100)
-	reader := bufio.NewReaderSize(strings.NewReader("short\r\n\n"+long+"\n"+long+long+"\ntail"), 16)
-	for _, want := range []string{"short", "", long} {
-		line, err := readLine(reader, 150)
-		if err != nil || string(line) != want {
-			t.Fatalf("line = %q, %v; want %q", line, err, want)
-		}
-	}
-	if _, err := readLine(reader, 150); !errors.Is(err, errTooLarge) {
-		t.Fatalf("oversized line: %v", err)
-	}
-	// An unterminated tail is not a line: a truncated event must not be used.
-	reader = bufio.NewReaderSize(strings.NewReader("tail"), 16)
-	if _, err := readLine(reader, 150); !errors.Is(err, io.EOF) {
-		t.Fatalf("unterminated tail: %v", err)
-	}
-}
-
 func TestMergesRegionsWithUniqueIDsAndRegionGroups(t *testing.T) {
 	shanghai := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "device-a", "online", "fresh"), nodeJSON("8", "device-b", "offline", "stale")))
 	hongkong := newFakeMonitor(t, snapshotJSON(nodeJSON("7", "device-a", "online", "fresh")))
@@ -604,7 +571,7 @@ func TestHistoryTimeoutCoversHeadersAndBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.BindPort = 0
-	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, retry: 20 * time.Millisecond, history: 200 * time.Millisecond})
+	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, poll: 20 * time.Millisecond, history: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

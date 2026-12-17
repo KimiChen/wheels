@@ -5,14 +5,9 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
-	"io"
 	"net/http"
-	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,19 +101,9 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	if err != nil {
 		return nil, err
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAFile != "" {
-		pem, err := readLocalFile(cfg.CAFile, 1024*1024, false)
-		if err != nil {
-			return nil, errors.New("telemetry CA unavailable")
-		}
-		// An explicit caFile pins trust to that CA alone: merging the system
-		// roots would let any public CA impersonate the monitor.
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("telemetry CA invalid")
-		}
-		tlsCfg.RootCAs = pool
+	tlsCfg, err := shared.ClientTLS(cfg.CAFile)
+	if err != nil {
+		return nil, errors.New("telemetry CA unavailable")
 	}
 	child, cancel := context.WithCancel(ctx)
 	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, snapshot: snapshot, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
@@ -142,30 +127,8 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	return s, nil
 }
 
-// readLocalFile reads one startup file of at most limit bytes. The local
-// filesystem belongs to the service account, so the path is opened as given.
-// A private file must have mode 0600: a credential readable by group or others
-// is a deployment mistake worth refusing to start on. Windows has no such bits.
-func readLocalFile(path string, limit int64, private bool) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, errors.New("local telemetry file unavailable")
-	}
-	defer f.Close()
-	if private && runtime.GOOS != "windows" {
-		st, err := f.Stat()
-		if err != nil || st.Mode().Perm() != 0600 {
-			return nil, errors.New("invalid local telemetry file")
-		}
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("invalid local telemetry file")
-	}
-	return data, nil
-}
 func readToken(path string) (string, error) {
-	data, err := readLocalFile(path, 512, true)
+	data, err := shared.ReadPrivateFile(path, 512)
 	if err != nil {
 		return "", errors.New("telemetry credential requires a readable 0600 file")
 	}

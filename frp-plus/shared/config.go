@@ -3,8 +3,6 @@ package shared
 import (
 	"errors"
 	"net"
-	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -44,15 +42,9 @@ func (c AgentConfig) Validate() error {
 	if len(c.Endpoint) > 4096 {
 		return errors.New("telemetry endpoint is too long")
 	}
-	u, err := url.Parse(c.Endpoint)
-	if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.Path != "/agent/v1/ws" || u.RawPath != "" {
+	u, ok := PlainURL(c.Endpoint)
+	if !ok || u.Path != "/agent/v1/ws" || u.RawPath != "" {
 		return errors.New("telemetry endpoint must identify /agent/v1/ws without userinfo, query or fragment")
-	}
-	if p := u.Port(); p != "" {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 || n > 65535 {
-			return errors.New("invalid telemetry endpoint port")
-		}
 	}
 	if u.Scheme != "wss" {
 		ip := net.ParseIP(u.Hostname())
@@ -138,15 +130,9 @@ func (c MonitorConfig) Validate() error {
 		if len(c.GitHubCallbackURL) > 4096 {
 			return errors.New("GitHub callback URL is too long")
 		}
-		u, err := url.Parse(c.GitHubCallbackURL)
-		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || u.Path != "/api/admin/v1/auth/github/callback" {
+		u, ok := PlainURL(c.GitHubCallbackURL)
+		if !ok || u.RawPath != "" || u.Path != "/api/admin/v1/auth/github/callback" {
 			return errors.New("invalid GitHub callback URL")
-		}
-		if p := u.Port(); p != "" {
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 1 || n > 65535 {
-				return errors.New("invalid GitHub callback port")
-			}
 		}
 		ip := net.ParseIP(u.Hostname())
 		if u.Scheme != "https" && !(u.Scheme == "http" && ip != nil && ip.IsLoopback()) {

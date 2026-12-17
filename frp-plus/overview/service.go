@@ -68,7 +68,7 @@ type Service struct {
 // tuning carries the timings that tests shorten; production derives them from
 // Config alone.
 type tuning struct {
-	push, staleAfter, retry time.Duration
+	push, staleAfter, poll time.Duration
 	// history is the budget of one forwarded history query; zero means
 	// historyTimeout.
 	history time.Duration
@@ -83,7 +83,7 @@ func Start(ctx context.Context, cfg Config, logger *log.Logger) (*Service, error
 	return start(ctx, cfg, logger, tuning{
 		push:       time.Duration(cfg.PushIntervalSeconds) * time.Second,
 		staleAfter: time.Duration(cfg.StaleAfterSeconds) * time.Second,
-		retry:      time.Second,
+		poll:       pollInterval,
 	})
 }
 
@@ -147,7 +147,7 @@ func start(parent context.Context, cfg Config, logger *log.Logger, t tuning) (*S
 
 	for _, r := range s.regions {
 		s.wg.Add(1)
-		go func(r *region) { defer s.wg.Done(); r.run(s.ctx, t.staleAfter, t.retry) }(r)
+		go func(r *region) { defer s.wg.Done(); r.run(s.ctx, t.poll, t.staleAfter) }(r)
 	}
 	s.wg.Add(2)
 	go func() {

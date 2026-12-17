@@ -257,45 +257,16 @@ func (e *Engine) measure(ctx context.Context, target string) (float64, bool) {
 	return -1, attempted
 }
 
-var deniedV4 = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
-var globalV6 = netip.MustParsePrefix("2000::/3")
-var deniedV6 = []netip.Prefix{
-	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
-}
-
+// allowed applies the agent's own target policy to a resolved address: public
+// addresses always, loopback and private ranges only when the operator of this
+// agent opted in. Other special-purpose ranges are never probed.
 func allowed(address netip.Addr, allowPrivate bool) bool {
-	if !address.IsValid() || address.Zone() != "" {
+	if address.Zone() != "" {
 		return false
 	}
 	address = address.Unmap()
 	if address.IsLoopback() || address.IsPrivate() {
 		return allowPrivate
 	}
-	if !address.IsGlobalUnicast() || address.IsLinkLocalUnicast() {
-		return false
-	}
-	if address.Is4() {
-		for _, prefix := range deniedV4 {
-			if prefix.Contains(address) {
-				return false
-			}
-		}
-		return true
-	}
-	if !globalV6.Contains(address) {
-		return false
-	}
-	for _, prefix := range deniedV6 {
-		if prefix.Contains(address) {
-			return false
-		}
-	}
-	return true
+	return shared.IsPublicAddr(address)
 }

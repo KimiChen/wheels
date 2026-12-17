@@ -3,8 +3,6 @@ package shared
 import (
 	"errors"
 	"net/netip"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -44,21 +42,12 @@ func (c *PublicIPConfig) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, raw := range c.Endpoints {
-		u, err := url.Parse(raw)
-		if err != nil || len(raw) > 2048 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || strings.ContainsAny(raw, "\x00\r\n\t ") || seen[raw] {
+		u, ok := PlainURL(raw)
+		if !ok || len(raw) > 2048 || u.Scheme != "https" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(raw, "\x00\r\n\t ") || seen[raw] {
 			return errors.New("public IP endpoint must be a distinct HTTPS URL without credentials or query")
 		}
-		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !IsPublicAddress(ip.String()) {
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !IsPublicAddr(ip) {
 			return errors.New("public IP endpoint must use a public address")
-		}
-		if port := u.Port(); port != "" {
-			n, err := strconv.Atoi(port)
-			if err != nil || n < 1 || n > 65535 {
-				return errors.New("public IP endpoint has an invalid port")
-			}
-		}
-		if strings.HasSuffix(u.Host, ":") {
-			return errors.New("public IP endpoint has an empty port")
 		}
 		seen[raw] = true
 	}
@@ -142,7 +131,7 @@ func (a AddressObservation) validate(v6 bool) error {
 
 var nonPublicPrefixes = func() []netip.Prefix {
 	var out []netip.Prefix
-	for _, raw := range strings.Fields("0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 2001::/32 2001:2::/48 2001:10::/28 2001:20::/28 2001:db8::/32 2002::/16 3fff::/20") {
+	for _, raw := range strings.Fields("0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 2001::/23 2001:db8::/32 2002::/16 3fff::/20") {
 		out = append(out, netip.MustParsePrefix(raw))
 	}
 	return out
@@ -152,7 +141,13 @@ var nonPublicPrefixes = func() []netip.Prefix {
 // It is independent of NIC address ranking and proves no inbound reachability.
 func IsPublicAddress(raw string) bool {
 	ip, err := netip.ParseAddr(raw)
-	if err != nil || ip.Zone() != "" {
+	return err == nil && IsPublicAddr(ip)
+}
+
+// IsPublicAddr is the one definition of a public address: the exit discovery
+// and the agent's probe targets both use it.
+func IsPublicAddr(ip netip.Addr) bool {
+	if ip.Zone() != "" {
 		return false
 	}
 	ip = ip.Unmap()

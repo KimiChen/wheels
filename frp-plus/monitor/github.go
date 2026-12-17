@@ -82,7 +82,7 @@ func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
 	if cfg.GitHubClientID == "" {
 		return nil, nil
 	}
-	data, err := readPrivate(cfg.GitHubClientSecretFile)
+	data, err := shared.ReadPrivateFile(cfg.GitHubClientSecretFile, 4096)
 	if err != nil {
 		return nil, errors.New("GitHub client secret unavailable")
 	}

@@ -1,20 +1,15 @@
 package overview
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"fmt"
+	"io"
 	"net"
 	"net/http"
-	"os"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 // Region states and failure codes are fixed enumerations. Raw upstream errors
@@ -33,13 +28,14 @@ const (
 	failTimeout  = "timeout"
 	failClosed   = "closed"
 
-	maxBackoff = 30 * time.Second
+	// pollInterval is how often a monitor renews its public snapshot; asking
+	// more often would only return the same one.
+	pollInterval = 2 * time.Second
+	maxBackoff   = 30 * time.Second
 )
 
-var errTooLarge = errors.New("line exceeds limit")
-
-// region follows one monitor's public event stream and keeps its latest valid
-// snapshot. A failed or malformed stream never clears that snapshot.
+// region polls one monitor's public node list and keeps its latest valid
+// snapshot. A failed or malformed answer never clears that snapshot.
 type region struct {
 	id       int
 	name     string
@@ -68,17 +64,9 @@ type regionStatus struct {
 // matching the agent's rule for a private monitor CA. Environment proxies and
 // redirects are disabled so a snapshot always comes from the configured host.
 func newClient(caFile string) (*http.Client, error) {
-	config := &tls.Config{MinVersion: tls.VersionTLS12}
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("read caFile: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("caFile contains no PEM certificate")
-		}
-		config.RootCAs = pool
+	config, err := shared.ClientTLS(caFile)
+	if err != nil {
+		return nil, err
 	}
 	transport := &http.Transport{
 		Proxy:                 nil,
@@ -93,152 +81,78 @@ func newClient(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
-// run reconnects until ctx ends. The delay doubles after each attempt that
-// delivered nothing and returns to retry once a stream produced a snapshot.
-func (r *region) run(ctx context.Context, idle, retry time.Duration) {
-	backoff := retry
-	for ctx.Err() == nil {
-		delivered, code := r.stream(ctx, idle)
+// run polls the monitor until ctx ends: every interval while it answers, and
+// with a delay that doubles up to maxBackoff while it does not.
+func (r *region) run(ctx context.Context, interval, timeout time.Duration) {
+	delay := interval
+	for {
+		code := r.poll(ctx, timeout)
 		if ctx.Err() != nil {
 			return
 		}
 		r.mu.Lock()
 		r.failure = code
 		r.mu.Unlock()
-		if delivered {
-			backoff = retry
+		if code == "" {
+			delay = interval
+		} else if delay *= 2; delay > maxBackoff {
+			delay = maxBackoff
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		if backoff *= 2; backoff > maxBackoff {
-			backoff = maxBackoff
-		}
 	}
 }
 
-// stream reads one server-sent event connection. idle bounds the wait for the
-// connection and for each following snapshot, so a silent upstream is treated
-// like a closed one.
-func (r *region) stream(parent context.Context, idle time.Duration) (delivered bool, code string) {
-	ctx, cancel := context.WithCancel(parent)
+// poll fetches the monitor's public snapshot once and returns the failure
+// code, empty when the monitor answered with a valid snapshot. timeout bounds
+// the whole exchange, so a silent upstream is treated like an unreachable one.
+func (r *region) poll(parent context.Context, timeout time.Duration) string {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	var timedOut atomic.Bool
-	watchdog := time.AfterFunc(idle, func() { timedOut.Store(true); cancel() })
-	defer watchdog.Stop()
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/events/public", nil)
-	if err != nil {
-		return false, failConnect
+	failed := func(code string) string {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return failTimeout
+		}
+		return code
 	}
-	request.Header.Set("Accept", "text/event-stream")
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/api/public/v1/nodes", nil)
+	if err != nil {
+		return failConnect
+	}
 	response, err := r.client.Do(request)
 	if err != nil {
-		if timedOut.Load() {
-			return false, failTimeout
-		}
-		return false, failConnect
+		return failed(failConnect)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		return false, failResponse
+	if response.StatusCode != http.StatusOK {
+		return failResponse
 	}
-
-	reader := bufio.NewReaderSize(response.Body, 64<<10)
-	var event string
-	var data []byte
-	hasData := false
-	for {
-		line, err := readLine(reader, maxSnapshotBytes)
-		if err != nil {
-			switch {
-			case timedOut.Load():
-				return delivered, failTimeout
-			case errors.Is(err, errTooLarge):
-				return delivered, failTooLarge
-			default:
-				return delivered, failClosed
-			}
-		}
-		if len(line) == 0 {
-			// A blank line dispatches the accumulated event.
-			if event == "snapshot" && hasData {
-				snapshot, err := transform(r.id, r.name, data)
-				if err != nil {
-					return delivered, failInvalid
-				}
-				now := time.Now()
-				// A cached SSE frame must not extend freshness or restore a
-				// node that has since become private. Only reset the watchdog
-				// for an advancing source clock, including after reconnects.
-				if snapshot.generated.After(now.Add(time.Minute)) {
-					return delivered, failInvalid
-				}
-				r.mu.Lock()
-				advanced := !r.valid || snapshot.generated.After(r.snapshot.generated)
-				if advanced {
-					r.snapshot, r.received, r.valid, r.failure = snapshot, now, true, ""
-				}
-				r.mu.Unlock()
-				if advanced {
-					delivered = true
-					watchdog.Reset(idle)
-				}
-			}
-			event, data, hasData = "", nil, false
-			continue
-		}
-		if line[0] == ':' {
-			continue
-		}
-		field, value, _ := bytes.Cut(line, []byte(":"))
-		value = bytes.TrimPrefix(value, []byte(" "))
-		switch string(field) {
-		case "event":
-			event = string(value)
-		case "data":
-			if len(data)+len(value)+1 > maxSnapshotBytes {
-				return delivered, failTooLarge
-			}
-			if hasData {
-				data = append(data, '\n')
-			}
-			// Copy: short lines alias the reader's buffer.
-			data = append(data, value...)
-			hasData = true
-		}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxSnapshotBytes+1))
+	if err != nil {
+		return failed(failClosed)
 	}
-}
-
-// readLine returns one line without its terminator, refusing lines beyond
-// limit. A short line aliases the reader's buffer until the next read.
-func readLine(reader *bufio.Reader, limit int) ([]byte, error) {
-	var long []byte
-	for {
-		chunk, err := reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if len(long)+len(chunk) > limit {
-				return nil, errTooLarge
-			}
-			long = append(long, chunk...)
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if long != nil {
-			if len(long)+len(chunk) > limit {
-				return nil, errTooLarge
-			}
-			chunk = append(long, chunk...)
-		}
-		chunk = bytes.TrimSuffix(chunk, []byte("\n"))
-		return bytes.TrimSuffix(chunk, []byte("\r")), nil
+	if len(data) > maxSnapshotBytes {
+		return failTooLarge
 	}
+	snapshot, err := transform(r.id, r.name, data)
+	now := time.Now()
+	if err != nil || snapshot.generated.After(now.Add(time.Minute)) {
+		return failInvalid
+	}
+	// A cached answer must not extend freshness or restore a node that has
+	// since become private: only an advancing source clock replaces the
+	// snapshot and renews the time it was received.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.valid || snapshot.generated.After(r.snapshot.generated) {
+		r.snapshot, r.received, r.valid = snapshot, now, true
+	}
+	return ""
 }
 
 // view returns the nodes to publish now together with the region's status.
