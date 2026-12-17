@@ -84,8 +84,8 @@ func tunnelStateKey(o shared.TunnelObject) string {
 	}{o.State, o.ClosedAtMS, o.Counters.Quality, o.Counters.ConnectionsQuality})
 }
 
-// IngestTunnels is deliberately low priority. It never queues behind an existing
-// control request, and is called outside socket/Service locks. Only lifecycle
+// IngestTunnels is deliberately low priority. It gives way while the control
+// queue is backlogged, and is called outside socket/Service locks. Only lifecycle
 // transitions are written: ordinary byte samples belong in the optional TSDB.
 // IngestTunnels is the full bounded import used by local test/bootstrap callers.
 func (s *Store) IngestTunnels(ctx context.Context, b TunnelBatch) ([]TunnelMapping, error) {
@@ -114,7 +114,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 		result.Complete = true
 		return result, nil
 	}
-	if len(s.queue) > 0 {
+	if s.backlogged() {
 		return result, ErrTunnelBusy
 	}
 	out := []TunnelMapping{}
@@ -316,7 +316,7 @@ func (s *Store) IngestTunnelSlice(ctx context.Context, b TunnelBatch, offset, bu
 // PruneTunnels deletes a bounded oldest event batch. Current instance metadata
 // survives, and IDs are never reused. The retention boundary remains visible.
 func (s *Store) PruneTunnels(ctx context.Context) error {
-	if len(s.queue) > 0 {
+	if s.backlogged() {
 		return ErrTunnelBusy
 	}
 	return s.maintenanceCall(ctx, func(tx *sql.Tx) error {

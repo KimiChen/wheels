@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -832,6 +833,86 @@ func TestCloseUnblocksCallsWaitingOnAFullQueue(t *testing.T) {
 	case <-closing:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close did not finish after the worker was released")
+	}
+}
+
+// Counter samples are queued almost continuously once many nodes report, so
+// tunnel maintenance must take its turn behind them and yield only to a real
+// backlog.
+func TestMaintenanceQueuesBehindSamplesAndYieldsToBacklog(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(Config{Path: filepath.Join(dir, "control.sqlite"), QueueCapacity: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// block parks the worker inside a transaction until the returned function
+	// runs, so queued requests stay queued.
+	block := func() func() {
+		started, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		open := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(open)
+		go func() {
+			_ = s.call(context.Background(), func(*sql.Tx) error { close(started); <-release; return nil })
+		}()
+		<-started
+		return open
+	}
+	at := utc("2026-09-28T12:00:00Z")
+	accept := func(first, count int) {
+		t.Helper()
+		for i := first; i < first+count; i++ {
+			if !s.Accept(n.ID, at.Add(time.Duration(i)*time.Second), metrics(uint64(100+i), uint64(100+i))) {
+				t.Fatal("sample rejected")
+			}
+		}
+	}
+
+	release := block()
+	accept(1, 2)
+	pending := make(chan error, 1)
+	go func() { pending <- s.PruneTunnels(context.Background()) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(s.queue) != 3 {
+		select {
+		case err = <-pending:
+			t.Fatal("maintenance refused to queue behind pending samples:", err)
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("maintenance did not queue behind pending samples")
+		}
+	}
+	release()
+	select {
+	case err = <-pending:
+		if err != nil {
+			t.Fatal("queued maintenance failed:", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued maintenance never ran")
+	}
+
+	// Three queued samples exceed a quarter of the eight-slot queue.
+	release = block()
+	accept(3, 3)
+	if err = s.PruneTunnels(context.Background()); !errors.Is(err, ErrTunnelBusy) {
+		t.Fatal("maintenance did not yield to a backlog:", err)
+	}
+	release()
+	if err = s.Flush(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

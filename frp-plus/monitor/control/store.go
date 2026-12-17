@@ -527,11 +527,23 @@ func (s *Store) Close() error {
 	return s.closeErr
 }
 
+// backlogged reports that the worker is falling behind. Counter samples arrive
+// from every node each report interval, so the queue is rarely empty at any
+// instant once many nodes report; only a queue filled past a quarter of its
+// capacity means maintenance would compete with ingest for room.
+func (s *Store) backlogged() bool {
+	return len(s.queue) > cap(s.queue)/4
+}
+
+// maintenanceCall runs low-priority tunnel bookkeeping. It takes its turn in
+// the queue behind pending work, never blocks on enqueue, and gives way with
+// ErrTunnelBusy while the store is backlogged; the caller's short deadline
+// bounds how long it waits for the worker.
 func (s *Store) maintenanceCall(ctx context.Context, fn func(*sql.Tx) error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if len(s.queue) != 0 {
+	if s.backlogged() {
 		return ErrTunnelBusy
 	}
 	s.mu.RLock()
@@ -541,7 +553,8 @@ func (s *Store) maintenanceCall(ctx context.Context, fn func(*sql.Tx) error) err
 		return ErrClosed
 	}
 	r := request{ctx: ctx, done: make(chan error, 1), call: func(tx *sql.Tx) error {
-		if len(s.queue) != 0 {
+		// A backlog that built up while this request waited still wins.
+		if s.backlogged() {
 			return ErrTunnelBusy
 		}
 		return fn(tx)
