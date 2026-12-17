@@ -59,9 +59,8 @@ def run(agent, server, overview, timeout, browser):
             })
             folder = local.initialize(root / str(number), config=settings)
             folders.append(folder)
-            for role in ("server", "agent"):
-                path = folder / (role + ".toml")
-                path.write_text(path.read_text().replace('serverID = "local"', f'serverID = "region-{number}"'))
+            path = folder / "server.toml"
+            path.write_text(path.read_text().replace('serverID = "local"', f'serverID = "region-{number}"'))
             private = f"private-note-{number}"
             secrets.extend([private, (folder / "agent.token").read_text().strip(),
                             (folder / "frp.token").read_text().strip(), "local-demo"])

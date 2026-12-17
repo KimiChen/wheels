@@ -68,7 +68,7 @@ func testConfig(t *testing.T) shared.AgentConfig {
 	if err := os.WriteFile(path, []byte(token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return shared.AgentConfig{Enabled: true, TokenFile: path, ServerID: "example", IntervalSeconds: 1, AllowInsecureLoopback: true}
+	return shared.AgentConfig{Enabled: true, TokenFile: path, IntervalSeconds: 1, AllowInsecureLoopback: true}
 }
 func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 	cfg := testConfig(t)
@@ -320,13 +320,13 @@ func TestTokenPermissionsAndCloseDuringOutage(t *testing.T) {
 func TestStartCompletesDefaults(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	cfg.IntervalSeconds, cfg.ServerID = 0, ""
+	cfg.IntervalSeconds = 0
 	s, err := Start(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if s.cfg.IntervalSeconds != 1 || s.cfg.ServerID != "default" {
+	if s.cfg.IntervalSeconds != 1 {
 		t.Fatalf("missing defaults: %+v", s.cfg)
 	}
 }
@@ -579,7 +579,7 @@ func TestOversizeReportDropsExtensionsOnce(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	small := shared.FRP{Association: shared.FRPAssociation{ServerID: "example"}, Version: "test", ControlState: "connected",
+	small := shared.FRP{Version: "test", ControlState: "connected",
 		Proxies: []shared.Proxy{{Name: "ssh", Type: "tcp", Enabled: true, Status: "running"}}}
 	big := small
 	big.Proxies = make([]shared.Proxy, 0, shared.MaxProxies)

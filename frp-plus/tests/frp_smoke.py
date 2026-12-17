@@ -142,7 +142,7 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
             # When the server is original this endpoint remains refused. FRP
             # must still forward while independent monitoring keeps retrying.
             text += (f'\n[telemetry]\nenabled = true\nendpoint = "ws://{LOOPBACK}:{monitor_port}/agent/v1/ws"\n'
-                     f'tokenFile = {json.dumps(str(token_file))}\nserverID = "protocol"\nallowInsecureLoopback = true\n')
+                     f'tokenFile = {json.dumps(str(token_file))}\nallowInsecureLoopback = true\n')
         text += (f'\n[[proxies]]\nname = "echo"\ntype = "tcp"\nlocalIP = "{LOOPBACK}"\nlocalPort = {tcp_local}\nremotePort = {remote_port}\n'
                  f'\n[[proxies]]\nname = "datagram"\ntype = "udp"\nlocalIP = "{LOOPBACK}"\nlocalPort = {udp_local}\nremotePort = {udp_remote}\n'
                  f'\n[[proxies]]\nname = "web"\ntype = "http"\nlocalIP = "{LOOPBACK}"\nlocalPort = {http_local}\ncustomDomains = ["smoke.invalid"]\n'

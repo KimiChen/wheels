@@ -189,7 +189,7 @@ class PublicAPI:
 
 
 def assert_redacted(payload: dict, secrets_to_hide: tuple[str, ...]) -> None:
-    forbidden = {"hostname", "ipv4", "ipv6", "kernel", "boot_id", "iface", "raw_client_id", "local_target", "association", "facts", "session_id", "token", "token_sha256"}
+    forbidden = {"hostname", "ipv4", "ipv6", "kernel", "boot_id", "iface", "raw_client_id", "local_target", "facts", "session_id", "token", "token_sha256"}
     def walk(value: object) -> None:
         if isinstance(value, dict):
             if forbidden.intersection(value):

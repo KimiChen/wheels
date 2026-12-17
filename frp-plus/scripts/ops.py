@@ -155,7 +155,7 @@ def agent_init(args):
         raise ValueError('monitor URL must be wss://host:port/agent/v1/ws without credentials/query/fragment')
     if endpoint.port is not None and not 1 <= endpoint.port <= 65535:
         raise ValueError('invalid monitor port')
-    for value, name in ((args.server_id, 'server ID'), (args.client_id, 'client ID'), (args.server_addr, 'FRP server address')):
+    for value, name in ((args.client_id, 'client ID'), (args.server_addr, 'FRP server address')):
         literal(value, name)
     literal(args.user, 'FRP user', empty=True)
     token = read_private(args.agent_token).decode('ascii').strip()
@@ -170,7 +170,7 @@ def agent_init(args):
         private(stage / 'agent.toml', f'serverAddr = {toml_value(args.server_addr)}\nserverPort = {config["FRP_SERVER_PORT"]}\n'
                 f'clientID = {toml_value(args.client_id)}\nuser = {toml_value(args.user)}\nloginFailExit = false\n'
                 + render_auth(final) + render_telemetry(config, final, endpoint=args.monitor_url,
-                    server_id=args.server_id, ca_file="ca.crt" if ca else "", probes=args.probes,
+                    ca_file="ca.crt" if ca else "", probes=args.probes,
                     allow_private_probes=args.allow_private_probes))
         if ca:
             private(stage / 'ca.crt', ca.decode('utf-8'))
@@ -524,7 +524,6 @@ def main():
     agent.add_argument('--agent-token', required=True)
     agent.add_argument('--frp-token', required=True)
     agent.add_argument('--client-id', required=True)
-    agent.add_argument('--server-id', default='default')
     agent.add_argument('--user', default='')
     agent.add_argument('--ca')
     agent.add_argument('--probes', action='store_true')

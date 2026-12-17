@@ -210,11 +210,11 @@ def render_monitor(config, directory, *, bind, server_id, cert_file="", key_file
             f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + oauth)
 
 
-def render_telemetry(config, directory, *, endpoint, server_id, ca_file="", probes=False,
+def render_telemetry(config, directory, *, endpoint, ca_file="", probes=False,
                      allow_private_probes=False, allow_insecure_loopback=False):
     q = lambda name: toml_value(str(directory / name))
     return ('\n[telemetry]\nenabled = true\n'
-            f'endpoint = {toml_value(endpoint)}\nserverID = {toml_value(server_id)}\n'
+            f'endpoint = {toml_value(endpoint)}\n'
             f'tokenFile = {q("agent.token")}\nintervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
             f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\nprobeEnabled = {str(probes).lower()}\nprobeAllowPrivate = {str(allow_private_probes).lower()}\n'
             + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
@@ -252,7 +252,7 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
         scheme = "ws" if plain_http else "wss"
         private(staging / "agent.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n'
             + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
-                server_id="local", ca_file="" if plain_http else "local.crt", probes=probes,
+                ca_file="" if plain_http else "local.crt", probes=probes,
                 allow_private_probes=probes, allow_insecure_loopback=plain_http))
         private(staging / "local.json", json.dumps({"url": f'{"http" if plain_http else "https"}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/', "id": node_id}) + "\n")
         private(staging / "installation.json", installation_metadata(["server", "agent"]))

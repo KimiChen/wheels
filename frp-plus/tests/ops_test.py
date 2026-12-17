@@ -229,7 +229,7 @@ class OpsTests(unittest.TestCase):
 
     def test_agent_init_private_config_and_no_plaintext_tokens_in_toml(self):
         args = argparse.Namespace(directory=str(self.root / 'agent🛰'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
-              server_addr='frp.example.invalid', server_id='test', client_id='stable-client🛰', user='tenant🛰',
+              server_addr='frp.example.invalid', client_id='stable-client🛰', user='tenant🛰',
               agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
               ca=None, probes=False, allow_private_probes=False)
         with mock.patch.object(ops, 'settings', return_value=local.settings(self.root, {})):
@@ -338,7 +338,7 @@ class OpsTests(unittest.TestCase):
                 ops.literal(value, 'field')
         self.assertEqual(ops.literal('plain-value', 'field'), '"plain-value"')
         args = argparse.Namespace(directory=str(self.root / 'agent-ws'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
-              server_addr='frp example.invalid', server_id='test', client_id='stable-client', user='',
+              server_addr='frp example.invalid', client_id='stable-client', user='',
               agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
               ca=None, probes=False, allow_private_probes=False)
         config = local.settings(self.root, {})

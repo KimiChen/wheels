@@ -2,7 +2,7 @@ diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
 new file mode 100644
 --- /dev/null
 +++ b/client/monitor_snapshot_test.go
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,91 @@
 +package client
 +
 +import (
@@ -27,7 +27,6 @@ new file mode 100644
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	svc.common.Telemetry.ServerID = "test-server"
 +	snap := svc.monitorSnapshot()
 +	if snap.ControlState != "connecting" || len(snap.Proxies) != 1 || snap.Proxies[0].LocalTarget != nil || snap.Proxies[0].Enabled || snap.Proxies[0].Status != "disabled" {
 +		t.Fatalf("unexpected snapshot: %+v", snap)
@@ -42,9 +41,6 @@ new file mode 100644
 +	next := svc.monitorSnapshot()
 +	if !next.Proxies[0].Enabled || next.Proxies[0].Status != "unknown" {
 +		t.Fatal("reload did not refresh effective snapshot")
-+	}
-+	if next.Association.User != "test-user" || *next.Association.RawClientID != "stable-test-client" {
-+		t.Fatal("association changed")
 +	}
 +}
 +
@@ -185,7 +181,7 @@ diff --git a/client/service.go b/client/service.go
  	cfgSource := svr.configSource
  	if cfgSource == nil {
  		return fmt.Errorf("config source is not available")
-@@ -619,3 +661,83 @@
+@@ -619,3 +661,77 @@
  	}
  	return nil
  }
@@ -193,13 +189,7 @@ diff --git a/client/service.go b/client/service.go
 +// monitorSnapshot is the only adapter from native client internals to monitoring.
 +// No config secrets, plugin options, remote endpoints or error messages cross it.
 +func (svr *Service) monitorSnapshot() shared.FRP {
-+	out := shared.FRP{
-+		Association: shared.FRPAssociation{ServerID: svr.common.Telemetry.ServerID, User: svr.common.User},
-+		Version:     version.Full(), ControlState: "connecting", Proxies: []shared.Proxy{},
-+	}
-+	if id := svr.common.ClientID; id != "" {
-+		out.Association.RawClientID = &id
-+	}
++	out := shared.FRP{Version: version.Full(), ControlState: "connecting", Proxies: []shared.Proxy{}}
 +	// Follow the native reload transaction so a handoff cannot pair the
 +	// previous control with the newly published configuration. Release the
 +	// lock before cloning proxy definitions or consulting proxy status.
@@ -273,7 +263,7 @@ diff --git a/client/telemetry_reload_test.go b/client/telemetry_reload_test.go
 new file mode 100644
 --- /dev/null
 +++ b/client/telemetry_reload_test.go
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,82 @@
 +package client
 +
 +import (
@@ -298,7 +288,6 @@ new file mode 100644
 +		{name: "disable telemetry", change: func(telemetry, _ map[string]any) { telemetry["enabled"] = false }},
 +		{name: "change endpoint", change: func(telemetry, _ map[string]any) { telemetry["endpoint"] = "ws://127.0.0.1:2/agent/v1/ws" }},
 +		{name: "change credential file", change: func(telemetry, _ map[string]any) { telemetry["tokenFile"] = filepath.Join(t.TempDir(), "other.token") }},
-+		{name: "change server association", change: func(telemetry, _ map[string]any) { telemetry["serverID"] = "other-server" }},
 +		{name: "change interval", change: func(telemetry, _ map[string]any) { telemetry["intervalSeconds"] = 2 }},
 +	}
 +	for _, tc := range tests {
@@ -306,7 +295,7 @@ new file mode 100644
 +			root := t.TempDir()
 +			path := filepath.Join(root, "frpc.json")
 +			discovery := map[string]any{"enabled": false}
-+			telemetry := map[string]any{"enabled": true, "endpoint": "ws://127.0.0.1:1/agent/v1/ws", "tokenFile": filepath.Join(root, "agent.token"), "serverID": "test-server", "intervalSeconds": 1, "allowInsecureLoopback": true, "publicIP": discovery}
++			telemetry := map[string]any{"enabled": true, "endpoint": "ws://127.0.0.1:1/agent/v1/ws", "tokenFile": filepath.Join(root, "agent.token"), "intervalSeconds": 1, "allowInsecureLoopback": true, "publicIP": discovery}
 +			object := map[string]any{"name": "before", "type": "tcp", "localIP": "127.0.0.1", "localPort": 8080}
 +			document := map[string]any{"telemetry": telemetry, "proxies": []any{object}}
 +			write := func() {

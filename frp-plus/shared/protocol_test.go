@@ -77,7 +77,7 @@ func TestEnvelopeRejection(t *testing.T) {
 		{"invalid_utf8", strings.Replace(hello, "example-node", string([]byte{255}), 1)},
 		{"null_params", `{"jsonrpc":"2.0","method":"hello","id":"x","params":null}`},
 		{"response", `{"jsonrpc":"2.0","id":"x","result":{}}`},
-		{"null_user", strings.Replace(hello, `"user": ""`, `"user":null`, 1)},
+		{"removed_association", strings.Replace(hello, `"version": "0.71.0"`, `"association":{"server_id":"example-server","user":"","raw_client_id":null},"version": "0.71.0"`, 1)},
 		{"missing_quality", strings.Replace(hello, `"quality": "ok"`, `"unused":"ok"`, 1)},
 		{"missing_null_value", strings.Replace(report, "\"value\": null,", "", 1)},
 		{"negative_uint", strings.Replace(report, `18446744073709551615`, `-1`, 1)},
@@ -216,7 +216,6 @@ func TestProbeLimits(t *testing.T) {
 
 func TestFRPAndHelloLimits(t *testing.T) {
 	h := fixtureFrame(t, "hello").Hello
-	h.Extensions.FRP.Association.RawClientID = nil
 	p := Proxy{Name: "example-proxy", Type: "tcp", Enabled: false, Status: "disabled"}
 	h.Extensions.FRP.Proxies = []Proxy{p}
 	data := encodeFrame(t, "hello", h)
@@ -245,7 +244,7 @@ func TestFRPAndHelloLimits(t *testing.T) {
 		{"duplicate_proxy", func(h *Hello) { h.Extensions.FRP.Proxies = []Proxy{p, p} }},
 		{"invalid_type", func(h *Hello) { v := p; v.Type = "shell"; h.Extensions.FRP.Proxies = []Proxy{v} }},
 		{"invalid_status", func(h *Hello) { v := p; v.Status = "happy"; h.Extensions.FRP.Proxies = []Proxy{v} }},
-		{"empty_stable_id", func(h *Hello) { v := ""; h.Extensions.FRP.Association.RawClientID = &v }},
+		{"empty_version", func(h *Hello) { h.Extensions.FRP.Version = "" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := fixtureFrame(t, "hello").Hello

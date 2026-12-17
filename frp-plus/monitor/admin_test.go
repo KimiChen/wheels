@@ -222,8 +222,7 @@ func TestRevokedNodeLateProbeAndAdminSSE(t *testing.T) {
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	report := fixture(t, "hello").Hello.Extensions.FRP
-	raw := *report.Association.RawClientID
-	serverID := report.Association.ServerID
+	raw, serverID := "example-client", "example-server"
 	online := true
 	count := "123"
 	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Online: true, Counters: shared.TunnelCounters{RXBytes: &count}}}})

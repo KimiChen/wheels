@@ -92,19 +92,12 @@ type Metrics struct {
 	Procs      Field[uint64]    `json:"procs"`
 }
 
-// FRPAssociation is a reconciliation hint, never proof of node identity.
-// A nil RawClientID represents a client without a configured stable client ID.
-type FRPAssociation struct {
-	ServerID    string  `json:"server_id"`
-	User        string  `json:"user"`
-	RawClientID *string `json:"raw_client_id"`
-}
-
+// FRP is the read-only state of the agent's own frpc. It says nothing about
+// which frps client the host is: the controller reads that from its own frps.
 type FRP struct {
-	Association  FRPAssociation `json:"association"`
-	Version      string         `json:"version"`
-	ControlState string         `json:"control_state"`
-	Proxies      []Proxy        `json:"proxies"`
+	Version      string  `json:"version"`
+	ControlState string  `json:"control_state"`
+	Proxies      []Proxy `json:"proxies"`
 }
 
 type Proxy struct {
@@ -523,8 +516,8 @@ func (e *Extensions) Validate() error {
 		return errors.New("extensions must carry frp")
 	}
 	f := e.FRP
-	if !bounded(f.Association.ServerID, 128, false) || !bounded(f.Association.User, 128, true) || (f.Association.RawClientID != nil && !bounded(*f.Association.RawClientID, 128, false)) || !bounded(f.Version, 64, false) {
-		return errors.New("invalid FRP association or version")
+	if !bounded(f.Version, 64, false) {
+		return errors.New("invalid FRP version")
 	}
 	switch f.ControlState {
 	case "unknown", "connecting", "connected", "disconnected", "error":

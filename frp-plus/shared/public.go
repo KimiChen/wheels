@@ -45,7 +45,7 @@ type PublicHardware struct {
 	AgentVersion Field[string] `json:"agent_version"`
 }
 
-// PublicMetrics deliberately omits boot ID, network interface and FRP associations.
+// PublicMetrics deliberately omits boot ID and network interface.
 type PublicMetrics struct {
 	CPU        Field[float64]   `json:"cpu"`
 	Load       Field[[]float64] `json:"load"`

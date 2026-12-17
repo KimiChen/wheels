@@ -69,11 +69,6 @@
     },
     "extensions": {
       "frp": {
-        "association": {
-          "server_id": "example-server",
-          "user": "",
-          "raw_client_id": "example-client"
-        },
         "version": "0.71.0",
         "control_state": "disconnected",
         "proxies": []

@@ -17,7 +17,6 @@ type AgentConfig struct {
 	Endpoint              string          `json:"endpoint,omitempty"`
 	TokenFile             string          `json:"tokenFile,omitempty"`
 	CAFile                string          `json:"caFile,omitempty"`
-	ServerID              string          `json:"serverID,omitempty"`
 	Iface                 string          `json:"iface,omitempty"`
 	IntervalSeconds       int             `json:"intervalSeconds,omitempty"`
 	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
@@ -36,9 +35,6 @@ func (c *AgentConfig) Complete() error {
 	if c.IntervalSeconds == 0 {
 		c.IntervalSeconds = 1
 	}
-	if c.ServerID == "" {
-		c.ServerID = "default"
-	}
 	return c.Validate()
 }
 
@@ -52,8 +48,8 @@ func (c AgentConfig) Validate() error {
 	if c.IntervalSeconds < 1 || c.IntervalSeconds > 3600 {
 		return errors.New("telemetry intervalSeconds must be 1..3600")
 	}
-	if !bounded(c.ServerID, 128, false) || !configPath(c.TokenFile, true) || !configPath(c.CAFile, false) {
-		return errors.New("invalid telemetry serverID or credential/CA file path")
+	if !configPath(c.TokenFile, true) || !configPath(c.CAFile, false) {
+		return errors.New("invalid telemetry credential or CA file path")
 	}
 	if len(c.Endpoint) > 4096 {
 		return errors.New("telemetry endpoint is too long")
