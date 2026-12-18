@@ -219,9 +219,9 @@ http {{
         for _ in range(4):
             self.stream('/events/public')
         self.assertEqual(self.request('/events/public')[0], 429)
-        for _ in range(8):
-            self.stream('/events/admin')
-        self.assertEqual(self.request('/events/admin')[0], 429)
+        # The admin page reads its snapshot with ordinary requests, which the
+        # stream limit does not count.
+        self.assertEqual(self.request('/api/admin/v1/nodes')[0], 200)
 
     def test_public_api_requests_are_rate_limited(self):
         statuses = [self.request('/api/public/v1/nodes')[0] for _ in range(40)]

@@ -68,7 +68,6 @@ type Service struct {
 	done            chan struct{}
 	handshakes      chan struct{}
 	streamsPublic   chan struct{}
-	streamsAdmin    chan struct{}
 	rateMu          sync.Mutex
 	rateTokens      float64
 	rateAt          time.Time
@@ -117,7 +116,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	}()
 
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), streamsAdmin: make(chan struct{}, 64), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
+	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
 	s.serverProvider = server
 	s.admin, err = newAdmin(cfg)
 	if err != nil {
@@ -138,7 +137,6 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	mux.HandleFunc("/api/public/v1/nodes/", s.handleHistory)
 	mux.HandleFunc("/events/public", s.handleEvents)
 	mux.HandleFunc("/api/admin/v1/", s.handleAdmin)
-	mux.HandleFunc("/events/admin", s.handleAdminEvents)
 	mux.Handle("/", web.Handler())
 	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return child }}
 	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, fmt.Sprint(cfg.BindPort)))
@@ -628,30 +626,21 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try later", http.StatusServiceUnavailable)
 		return
 	}
-	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
-	// bandwidth independently of the one-second in-memory publication cadence.
-	s.streamSnapshots(w, r, 2*time.Second, func() []byte {
-		if data := s.publicJSON.Load(); data != nil {
-			return *data
-		}
-		return nil
-	})
-}
-
-// streamSnapshots sends one snapshot event at once and another on every tick,
-// until the client leaves, the service stops or next has nothing to send.
-func (s *Service) streamSnapshots(w http.ResponseWriter, r *http.Request, every time.Duration, next func() []byte) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
-	tick := time.NewTicker(every)
+	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
+	// bandwidth independently of the one-second in-memory publication cadence.
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+	// One snapshot at once and another on every tick, until the client leaves
+	// or the service stops.
 	for {
-		data := next()
+		data := s.publicJSON.Load()
 		if data == nil || controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
 			return
 		}
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", data); err != nil || controller.Flush() != nil {
+		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", *data); err != nil || controller.Flush() != nil {
 			return
 		}
 		select {

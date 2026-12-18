@@ -9,11 +9,12 @@ import {createFRPView} from "./admin-frp.mjs";
 const $ = id => document.getElementById(id);
 const client = adminClient({onExpired: () => locked("管理会话已失效，请重新登录。")});
 let loggedIn = false, busy = false, snapshot = null, selectedID = null, poll = null, pendingAction = null, refreshing = false, snapshotEpoch = 0, settingsRevision = null, settingsDirty = false;
+let liveView = false, renderedAt = 0;
 const cards = new Map();
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1), calendarDay = null;
 let settingsNeedsReload = false;
 const acknowledgedSettings = new Map();
-const frp = createFRPView({request: client.request, checkSession: () => refreshNodes()});
+const frp = createFRPView({request: client.request});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -31,7 +32,7 @@ function showSecret(data) {
 function locked(message = "请使用 GitHub 登录。", disabled = false) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll);
-  snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null;
+  snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null; renderedAt = 0;
   frp.clear();
   $("admin-login").textContent = "GitHub";
   $("agent-endpoint").textContent = "";
@@ -55,22 +56,36 @@ async function unlocked() {
   await refreshNodes();
   if (loggedIn) showView();
 }
-async function refreshNodes(force = false) {
+// The dashboard and the FRP page show live frps figures, so the snapshot is
+// read every second while one of them is on screen, otherwise every ten.
+function schedule() {
+  clearTimeout(poll);
+  if (loggedIn) poll = setTimeout(() => refreshNodes(false, true), liveView && !document.hidden ? 1000 : 10000);
+}
+async function refreshNodes(force = false, timed = false) {
   if (!loggedIn || (refreshing && !force)) return;
   const generation = ++snapshotEpoch;
   refreshing = true; clearTimeout(poll);
   try {
-    const next = retainAcknowledgedSettings(await client.request("/api/admin/v1/nodes"), acknowledgedSettings);
+    const raw = await client.request("/api/admin/v1/nodes");
     if (!loggedIn || generation !== snapshotEpoch) return;
+    frp.update(raw.frp);
+    // A timed read between two redraws only moves the frps figures. Node cards,
+    // reminders and the calendar keep their ten-second pace.
+    if (timed && Date.now() - renderedAt < 10000) return;
+    const next = retainAcknowledgedSettings(raw, acknowledgedSettings);
+    renderedAt = Date.now();
     snapshot = next;
     renderNodes();
-    frp.update(next.frp);
     $("agent-endpoint").textContent = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/agent/v1/ws`;
     if (next.credentials_state === "degraded") notice("节点配置暂不可用，请检查服务端后再操作。", "error");
     else if (!document.querySelector("dialog[open]")) notice("");
     return next;
-  } catch (error) { if (loggedIn && generation === snapshotEpoch) notice(`${errorText(error)}${snapshot ? " 当前显示上次成功快照。" : " 尚无可用快照。"}`, "error"); }
-  finally { if (generation === snapshotEpoch) { refreshing = false; if (loggedIn) poll = setTimeout(refreshNodes, 10000); } }
+  } catch (error) {
+    // The next successful read redraws everything, which also clears this notice.
+    if (loggedIn && generation === snapshotEpoch) { renderedAt = 0; notice(`${errorText(error)}${snapshot ? " 当前显示上次成功快照。" : " 尚无可用快照。"}`, "error"); }
+  }
+  finally { if (generation === snapshotEpoch) { refreshing = false; schedule(); } }
 }
 function rowList(items) {
   const dl = el("dl", undefined, "fa-detail-list");
@@ -229,7 +244,8 @@ function showView() {
     if (selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
     link.classList.toggle("wsk-active", selected);
   }
-  if (loggedIn) frp.show(key);
+  liveView = key !== "nodes";
+  if (loggedIn) { frp.show(key); if (!busy) schedule(); }
 }
 function renderDetail() {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;
@@ -268,7 +284,7 @@ async function mutation(action, success) {
   if (busy) return; setBusy(true); clearTimeout(poll);
   try { await action(); if (loggedIn && success) notice(success); }
   catch (error) { if (loggedIn) notice(error.userMessage || errorText(error), "error"); }
-  finally { setBusy(false); clearTimeout(poll); if (loggedIn) poll = setTimeout(refreshNodes, 10000); }
+  finally { setBusy(false); schedule(); }
 }
 function requestConfirmation(kind) {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;

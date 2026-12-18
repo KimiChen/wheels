@@ -16,6 +16,14 @@ try {
   page.setDefaultTimeout(10000);
   let errors = 0;
   page.on("pageerror", () => errors++);
+  // The admin page reads the node snapshot on a timer and opens no event stream.
+  let reads = 0,
+    streams = 0;
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path === "/api/admin/v1/nodes" && r.method() === "GET") reads++;
+    if (path.startsWith("/events/")) streams++;
+  });
 
   const visible = (selector) => page.locator(selector).first().waitFor();
   const layout = async () =>
@@ -33,6 +41,13 @@ try {
   assert.match(await page.locator("#frps-dashboard").innerText(), /在线 frpc/);
   await visible("#calendar-days button");
   await layout();
+  report.stage = "live_refresh";
+  // One sample a second reaches the 60-second trace: three joined points need
+  // three reads in a row.
+  await page.waitForFunction(
+    () => (document.querySelector("#frps-dashboard .fp-rx path")?.getAttribute("d").match(/L/g) || []).length >= 2,
+  );
+  assert(reads >= 3);
   report.stage = "registry";
   await page.locator("#frps-dashboard a").click();
   await visible("#frp-client-events li");
@@ -104,6 +119,10 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   report.stage = "node_create";
   await navigate("nodes");
+  // Away from the live figures the page falls back to its ten-second pace.
+  const settled = reads;
+  await page.waitForTimeout(2500);
+  assert(reads - settled <= 1);
   await page.locator(".fa-onboard summary").click();
   assert.match(await page.locator("#agent-endpoint").innerText(), /\/agent\/v1\/ws/);
   await page.locator("#add-node").click();
@@ -148,6 +167,7 @@ try {
   for (const selector of ["#frp-live", "#frp-path", "#frps-dashboard", "#frp-history", "#node-list"])
     assert.equal(await page.locator(selector).textContent(), "");
   assert.equal(errors, 0);
+  assert.equal(streams, 0);
   report.ok = true;
   report.stage = "complete";
 } catch {

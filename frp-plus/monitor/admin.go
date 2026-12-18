@@ -366,41 +366,6 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 	w.WriteHeader(204)
 }
 
-func (s *Service) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
-	publicHeaders(w)
-	if s.admin == nil {
-		http.NotFound(w, r)
-		return
-	}
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w, http.MethodGet)
-		return
-	}
-	if !s.adminSameOrigin(r) {
-		http.Error(w, "same origin required", 403)
-		return
-	}
-	if _, _, ok := s.session(r); !ok {
-		http.Error(w, "unauthorized", 401)
-		return
-	}
-	select {
-	case s.streamsAdmin <- struct{}{}:
-		defer func() { <-s.streamsAdmin }()
-	default:
-		http.Error(w, "try later", 503)
-		return
-	}
-	// The session is checked again before every event, so a logout or an
-	// expired session ends the stream within a second.
-	s.streamSnapshots(w, r, time.Second, func() []byte {
-		if _, _, ok := s.session(r); !ok {
-			return nil
-		}
-		return s.adminSnapshotBytes()
-	})
-}
-
 func (s *Service) serverLoop() {
 	defer s.wg.Done()
 	if s.serverProvider == nil {

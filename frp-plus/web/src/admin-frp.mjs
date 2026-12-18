@@ -163,7 +163,7 @@ function proxyRow(p, now) {
   return row;
 }
 
-export function createFRPView({ request, checkSession }) {
+export function createFRPView({ request }) {
   const dashboard = $("frps-dashboard"),
     live = $("frp-live"),
     path = $("frp-path"),
@@ -173,8 +173,6 @@ export function createFRPView({ request, checkSession }) {
     route = {},
     server = serverView(null),
     samples = [],
-    source = null,
-    retry = null,
     expiry = null,
     page = 0;
   const pageSize = 25;
@@ -299,17 +297,10 @@ export function createFRPView({ request, checkSession }) {
   }
   function update(raw) {
     const next = serverView(raw);
-    if (
-      server.state === "ready" &&
-      next.state === "ready" &&
-      next.server_id === server.server_id &&
-      Date.parse(next.generated_at) < Date.parse(server.generated_at)
-    )
-      return;
     samples = appendSample(samples, next);
     server = next;
     clearTimeout(expiry);
-    // Even if a disconnected tab has no further REST responses, old readings expire.
+    // When the page stops receiving snapshots, old readings expire.
     if (next.state === "ready")
       expiry = setTimeout(() => {
         server = serverView(null);
@@ -317,34 +308,6 @@ export function createFRPView({ request, checkSession }) {
       }, 15000);
     render();
   }
-  function stop() {
-    clearTimeout(retry);
-    source?.close();
-    source = null;
-  }
-  function connect() {
-    stop();
-    if (document.hidden || !["dashboard", "frp"].includes(view) || !globalThis.EventSource) return;
-    const stream = new EventSource("/events/admin");
-    source = stream;
-    stream.addEventListener("snapshot", (event) => {
-      if (source !== stream) return;
-      try {
-        update(JSON.parse(event.data).frp);
-      } catch {
-        update(null);
-      }
-    });
-    stream.onerror = () => {
-      if (source !== stream) return;
-      stop();
-      retry = setTimeout(connect, 5000);
-      void checkSession();
-    };
-  }
-  document.addEventListener("visibilitychange", connect);
-  window.addEventListener("pagehide", stop);
-  window.addEventListener("pageshow", connect);
   return {
     update,
     show(next) {
@@ -359,7 +322,6 @@ export function createFRPView({ request, checkSession }) {
         else history.clear();
       }
       render();
-      if (previous !== view) connect();
     },
     refresh() {
       if (view === "frp") history.refresh();
@@ -367,7 +329,6 @@ export function createFRPView({ request, checkSession }) {
     clear() {
       view = "";
       route = {};
-      stop();
       clearTimeout(expiry);
       samples = [];
       server = serverView(null);

@@ -122,7 +122,7 @@ test("incomplete counters are distinguished from zero while decimal totals remai
   assert.equal(elapsed(1, 1 + 90000000), "1 天 1 小时");
   assert.equal(elapsed(100, 10), "—");
 });
-test("REST and SSE duplicates do not add samples or splice two servers together", () => {
+test("repeated snapshots do not add samples or splice two servers together", () => {
   const samples = appendSample([], server);
   const at = (n) => ({ ...server, generated_at: new Date(Date.parse(generated_at) + n).toISOString() });
   assert.equal(appendSample(samples, server), samples);

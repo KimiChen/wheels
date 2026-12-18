@@ -1,6 +1,6 @@
 # Monitor
 
-主控提供独立 Listener、节点认证、内存实时状态、公开/管理 JSON 与 SSE、当前流量统计、
+主控提供独立 Listener、节点认证、内存实时状态、公开/管理 JSON、公开 SSE、当前流量统计、
 可选指标历史和 FRP 服务端观测。测试与实机验收方法见 [测试说明](../tests/README.md)。
 构建时映射到固定 FRP 源码的 `extension/frpmonitor/monitor`，不依赖上游 `server` 根包。
 入口为 `Start(ctx, shared.MonitorConfig, ...shared.ServerProvider)`、`Service.Address()`、
@@ -153,8 +153,8 @@ TSDB 以浮点数保存曲线指标，不能替代 SQLite 的精确套餐账本�
 
 `GET /api/public/v1/nodes` 返回 `{nodes, generated_at}`；`GET /events/public` 立即及每两秒
 发送同结构 `event: snapshot`。两者复用发布点编码好的同一字节串，不逐请求重新编码。
-API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理 SSE 独立最多 64 并发，
-互不挤占；管理 SSE 每秒重验会话。管理快照每秒统一投影和编码，GET/SSE 共享缓存；
+API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发。管理端没有事件流，管理页定时请求
+`GET /api/admin/v1/nodes`，每次请求都验证会话。管理快照每秒统一投影和编码，各次请求共享缓存；
 配置修改使旧缓存立即失效，JSON 编码及网络读写不占用配置锁。后台配置刷新持配置锁读取
 数据库并应用，与管理写入串行，读到的不会早于已提交的写入，因此不会恢复已撤销的凭据。
 隐藏节点不进入公开列表或公开历史接口。
@@ -182,7 +182,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 
 只接受 github.com OAuth；不提供管理员密码或令牌登录，也没有本地管理员表。
 未配置 OAuth 时 `GET /api/admin/v1/auth` 返回 `{provider:"github",enabled:false}`，
-管理读写和 SSE 不开放。配置四项 OAuth 参数后，使用 state、短期 cookie 和 PKCE
+管理读写不开放。配置四项 OAuth 参数后，使用 state、短期 cookie 和 PKCE
 完成授权码交换；只有 GitHub 返回的数字 ID 属于 `githubAdminIDs` 的个人账号可创建管理会话。
 服务端不保存未完成的授权：state、PKCE 校验值和 10 分钟的过期时间密封在 OAuth 临时
 Cookie 中，密钥在进程启动时随机生成且只在内存，重启后进行中的登录需要重新发起。
@@ -203,7 +203,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes`、`GET /events/admin` | 节点、状态与独立的 frps 登记表 |
+| `GET /api/admin/v1/nodes` | 节点、状态与独立的 frps 登记表 |
 | `POST /api/admin/v1/nodes` | `{name}`，返回数字 ID 字符串及一次性节点 token |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
@@ -219,7 +219,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 
 ## FRP 实时与历史
 
-`Start` 接收本进程 frps 的只读快照。后台每秒取样并发布给已登录的管理会话。`GET /api/admin/v1/nodes` 和 `GET /events/admin` 的顶层 `frp` 独立于节点列表。采样忙、截断或超过新鲜度上限时不展示旧登记表。
+`Start` 接收本进程 frps 的只读快照。后台每秒取样，管理页定时读取。`GET /api/admin/v1/nodes` 的顶层 `frp` 独立于节点列表。采样忙、截断或超过新鲜度上限时不展示旧登记表。
 
 客户端键由 `serverID`、`user`、原生 `clientID` 或临时运行标识、临时标志共同生成。未提供固定标识的客户端重新登录后可能改变身份。聚合前按同一实例及计数 epoch 比较连续样本，间隔要求 250 毫秒至 5 秒。每个实例先做整数差分，汇总用大整数。连接数、流量与速率分别报告覆盖条数。
 

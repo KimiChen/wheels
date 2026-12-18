@@ -73,7 +73,7 @@ func expectStatus(t *testing.T, response *http.Response, want int) {
 func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 	s, agent, admin := testAdmin(t)
 	dial(t, s, agent)
-	for _, path := range []string{"/api/admin/v1/session", "/api/admin/v1/nodes", "/events/admin"} {
+	for _, path := range []string{"/api/admin/v1/session", "/api/admin/v1/nodes"} {
 		expectStatus(t, adminRequest(t, s, "GET", path, "", nil, "", nil), 401)
 	}
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/login", `{"token":"`+admin+`"}`, nil, "", http.Header{"Origin": []string{"https://evil.invalid"}}), 404)
@@ -186,19 +186,6 @@ func TestStrictPrivateJSON(t *testing.T) {
 	}
 }
 
-func TestLogoutEndsAdminSSE(t *testing.T) {
-	s, _, admin := testAdmin(t)
-	cookie, session := login(t, s, admin)
-	response := adminRequest(t, s, "GET", "/events/admin", "", cookie, "", nil)
-	expectStatus(t, response, 200)
-	if response.Header.Get("Cache-Control") != "no-store" || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatal("unsafe SSE headers")
-	}
-	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/logout", "", cookie, session.CSRF, nil), 204)
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatalf("revoked SSE did not terminate: %v", err)
-	}
-}
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	report := fixture(t, "hello").Hello.FRP
@@ -256,22 +243,6 @@ func TestServerCacheExpiryAndFutureTimestampsFailClosed(t *testing.T) {
 	if s.currentServerSnapshot(now).State != "ready" {
 		t.Fatal("fresh snapshot rejected")
 	}
-}
-
-func TestPublicAndAdminSSEQuotasAreIndependent(t *testing.T) {
-	s, _, admin := testAdmin(t)
-	cookie, _ := login(t, s, admin)
-	for i := 0; i < cap(s.streamsPublic); i++ {
-		s.streamsPublic <- struct{}{}
-	}
-	defer func() {
-		for i := 0; i < cap(s.streamsPublic); i++ {
-			<-s.streamsPublic
-		}
-	}()
-	expectStatus(t, adminRequest(t, s, "GET", "/events/public", "", nil, "", nil), 503)
-	// The admin stream keeps its own quota and still revalidates the session.
-	expectStatus(t, adminRequest(t, s, "GET", "/events/admin", "", cookie, "", nil), 200)
 }
 
 func TestAdminJSONContentTypeCaseInsensitive(t *testing.T) {
@@ -440,4 +411,6 @@ func TestAdminAuthorizationFollowsIDAfterRename(t *testing.T) {
 			expectStatus(t, adminRequest(t, s, method, "/api/admin/v1/"+route, "{}", cookie, session.CSRF, nil), 404)
 		}
 	}
+	// The admin page reads the node snapshot on a timer; it has no event stream.
+	expectStatus(t, adminRequest(t, s, "GET", "/events/admin", "", cookie, "", nil), 404)
 }
