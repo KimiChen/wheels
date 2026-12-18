@@ -148,19 +148,16 @@ def control_database(path: Path, *, node_name=None, token=None, tasks=None):
     private(path, "")
     with closing(sqlite3.connect(path)) as database:
         database.executescript((ROOT / "monitor/control/schema.sql").read_text(encoding="utf-8"))
-        node_id = None
         with database:
             if node_name is not None:
                 if not token:
                     raise ValueError("node token is required")
                 now = time.time_ns() // 1_000_000
                 cursor = database.execute("INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?)", (node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
-                node_id = str(cursor.lastrowid)
-                document = {"version": 1, "nodes": [{"agent_id": node_id, "tasks": tasks or []}]}
+                document = {"version": 1, "nodes": [{"agent_id": str(cursor.lastrowid), "tasks": tasks or []}]}
                 database.execute("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps(document, ensure_ascii=False),))
         if database.execute("PRAGMA integrity_check").fetchone() != ("ok",):
             raise ValueError("control database initialization failed")
-    return node_id
 
 
 def toml_value(value):
