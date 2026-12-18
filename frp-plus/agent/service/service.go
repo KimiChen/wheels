@@ -15,7 +15,6 @@ import (
 
 	"github.com/fatedier/frp/extension/frpmonitor/agent/address"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/collect"
-	"github.com/fatedier/frp/extension/frpmonitor/agent/probe"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/pkg/util/log"
 	"github.com/gorilla/websocket"
@@ -321,7 +320,7 @@ func (s *Service) connect() (bool, bool) {
 	}()
 	c.SetReadLimit(shared.MaxFrameBytes)
 	current := s.current()
-	hello := shared.Hello{Schema: shared.SchemaVersion, Probe: s.cfg.ProbeEnabled, Facts: current.facts, FRP: current.frp}
+	hello := shared.Hello{Schema: shared.SchemaVersion, Facts: current.facts, FRP: current.frp}
 	if writeFrame(c, "hello", "hello", hello) != nil {
 		return false, false
 	}
@@ -345,30 +344,14 @@ func (s *Service) connect() (bool, bool) {
 	stable := func() bool { return time.Since(established) >= minStableSession }
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(15 * time.Second)) })
-	var probes *probe.Engine
-	var results <-chan shared.PingResult
-	if s.cfg.ProbeEnabled {
-		probes = probe.New(s.ctx, probe.Config{AllowPrivate: s.cfg.ProbeAllowPrivate})
-		results = probes.Results()
-		defer probes.Close()
-	}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
 		defer c.Close()
-		for {
-			_, data, err := c.ReadMessage()
-			if err != nil {
-				return
-			}
-			// Probe tasks are the only frames a monitor sends after the handshake.
-			frame, err := shared.DecodeFrame(data)
-			if err != nil || frame.PingTasks == nil || probes == nil {
-				return
-			}
-			probes.Replace(*frame.PingTasks)
-			_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
-		}
+		// A monitor sends only pings after the handshake. This read answers
+		// them and returns on a data frame or a closed connection; both end
+		// the session.
+		_, _, _ = c.ReadMessage()
 	}()
 	defer func() { c.Close(); <-readDone }()
 	var lastGeneration, lastNetworkGeneration uint64
@@ -404,10 +387,6 @@ func (s *Service) connect() (bool, bool) {
 			}
 		case <-s.notify:
 			if !send() {
-				return stable(), false
-			}
-		case result := <-results:
-			if writeFrame(c, "ping.result", "", result) != nil {
 				return stable(), false
 			}
 		}

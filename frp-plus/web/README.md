@@ -39,11 +39,11 @@ CPU、内存、存储和套餐的缺失值保持未知，有效零仍显示零�
 
 卡片与表格链接到 `/node/{id}`，支持直接访问和刷新。节点详情标题显式展示在线状态，
 系统摘要、地域和采样新鲜度分开呈现。首屏显示 CPU、内存、存储和双向网络当前值。
-随后展示资源历史和 TCP 探测，底部按系统配置、运行状态、流量与套餐分区。
+随后展示资源历史，底部按系统配置、运行状态、流量与套餐分区。
 今日与系统累计流量分别展示。套餐按服务端已用量、额度、类型和日期范围显示，
 未公开套餐时隐藏整个套餐区域。费用、续费说明及公开备注仅在服务端返回时展示。
 
-资源历史包含 CPU、内存、存储、网络速率和系统负载，TCP 探测单独切换。
+资源历史包含 CPU、内存、存储、网络速率和系统负载。
 节点页显示公开 SSE 的 2 秒刷新周期。历史范围旁显示 30 秒刷新周期，页面不可见时暂停。
 历史关闭、降级、无样本和请求失败有独立状态，不生成虚构图表或将缺样连成零值。
 节点不存在、取消公开或被撤销时清空旧详情并停止历史请求。浏览器断流保留且标注最后快照。
@@ -64,7 +64,6 @@ CPU、内存、存储和套餐的缺失值保持未知，有效零仍显示零�
 | `header.html`、`footer.html` | 三页共用公共栏，按固定页面类型保留各自操作和实时信息 |
 | `admin/dashboard.html` | 工作台统计、关注列表与到期日历 |
 | `admin/nodes.html` | 节点管理、搜索筛选及目录 |
-| `admin/probes.html` | TCP 探测任务 |
 | `admin/frp.html` | FRP 注册表、代理详情、历史与事件 |
 | `admin/login-panel.html`、`admin/sidebar.html` | 登录面板与管理导航 |
 | `admin/create-dialog.html`、`admin/credential-result.html` | 新建节点与一次性凭据展示 |
@@ -102,8 +101,8 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
 ```
 
 首页、节点详情、GitHub 登录和管理工作台统一使用套件的顶栏、卡片、徽章、
-分段切换、进度条、按钮、表格、表单、提示和原生对话框。动态创建的历史卡片、
-探测表单与 FRP 表格也使用相同组件。保留现有字段和操作，页面布局可独立演进。业务样式
+分段切换、进度条、按钮、表格、表单、提示和原生对话框。动态创建的历史卡片
+与 FRP 表格也使用相同组件。保留现有字段和操作，页面布局可独立演进。业务样式
 `assets/app.css`、`assets/node.css`、`assets/admin.css` 只补充布局、图表及监控状态，
 不重新定义全局主题或基础控件外观。
 业务代码使用 `src/` 下的原生 ES Modules。主题使用 `web-standard-kit-theme`
@@ -183,7 +182,7 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 业务时间戳为 UTC 毫秒。快照、到期和周期时间在浏览器按本地时区显示。
 今日统计的日期和时区直接采用主控返回值，套餐重置时区独立显示。
 
-## 可选指标历史与 TCP 探测
+## 可选指标历史
 
 指标历史使用服务进程内嵌的 VictoriaMetrics TSDB，不需要额外进程。原生 FRP 配置的
 `monitor.historyDataPath` 默认为空，表示关闭。配置非空目录即启用，没有独立开关。
@@ -197,12 +196,8 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 ```text
 {node_id, generated_at, window, step_seconds,
  storage: {state: ready|disabled|degraded, dropped},
- probes_state: disabled|waiting|ready|degraded,
  points: [{at, samples, cpu, mem_used, mem_total, disk_used, disk_total,
-   net_rx, net_tx, load}],
- probes: [{id, name, interval_seconds, latest_at, latency_ms,
-   samples, failures, failure_rate,
-   points: [{at, latency_ms, samples, failures}]}]}
+   net_rx, net_tx, load}]}
 ```
 
 关闭历史时保留资源卡片的实时值并提示暂无曲线，今日与套餐仍独立累计。后端降级时标注记录可能
@@ -214,25 +209,20 @@ CPU、内存、存储、负载和收发速率使用 SVG 折线。图表只读取
 辅助技术，与卡片标题的实时值区分。绘图只将归一化后的有界比例转换为 number，
 字节格式化保持整数精度。
 
-公开探测只包含任务 ID 和公开名称，不含目标地址。TCP 建连失败率是所选范围的
-失败次数占比，不是 IP 丢包率。`latency_ms: -1` 表示建连失败，null 表示未知。
-耗时曲线只统计成功建连。未配置、等待节点启用、可执行和配置降级分别提示。
-
 
 ## 管理工作台
 
-四个导航入口使用页内路由。`admin.mjs` 管理会话、视图、节点编辑、凭据和探测。`admin-frp.mjs` 绘制服务端指标和注册表，`admin-tunnels.mjs` 把趋势和事件放在对应详情下。
+三个导航入口使用页内路由。`admin.mjs` 管理会话、视图、节点编辑和凭据。`admin-frp.mjs` 绘制服务端指标和注册表，`admin-tunnels.mjs` 把趋势和事件放在对应详情下。
 
 | 路由 | 内容 |
 |---|---|
 | `#dashboard` | 当前 frps 的速率、累计和连接、在线 frpc 数以及 60 秒趋势，随后为主机状态、到期日历与提醒 |
 | `#frp` | 实际客户端、收发量和速率、在线时长、连接数、登记入口和事件。两级子路径使用客户端键和原生实例 UUID |
 | `#nodes` | 接入说明、新建、IP 与资料、费用和套餐、公开策略、凭据管理 |
-| `#probes` | 独立 TCP 探测任务管理，修改后按版本保存完整文档 |
 
 FRP 页对实时 SSE 和 REST 样本按时间去重。主控和客户端趋势分别请求 `frp/history`。单条代理用 `native_instance_id` 定位对应代次，再按数据库实例 ID 请求历史。计数未知、部分覆盖和有效 0 区别显示。没有可用速率时保留连接历史。趋势和事件每 30 秒刷新，保留所选实例和时段。页面隐藏、翻看更早记录或展开采样表时暂停对应刷新。路由切换、会话失效或退出使迟到响应失效。
 
-节点资料与套餐按 `config_revision` 保存。发生冲突需重新读取。校准及周期重置放在高级设置。创建和轮换时令牌只显示一次，关闭后从 DOM 清除。撤销节点前提示同时删除资料、账本和相关探测。
+节点资料与套餐按 `config_revision` 保存。发生冲突需重新读取。校准及周期重置放在高级设置。创建和轮换时令牌只显示一次，关闭后从 DOM 清除。撤销节点前提示同时删除资料和账本。
 
 管理登录通过 GitHub。数字 ID 允许列表由地域主控验证，用户名只显示。管理员请求使用同源 Cookie，写入带 CSRF。网页不保存转发配置，不提供 Plus 规则写入口。公开 JSON/SSE 经服务端裁剪，Overview 只读取公开数据。详见[主控 API](../monitor/README.md#github-管理登录与-api)。
 

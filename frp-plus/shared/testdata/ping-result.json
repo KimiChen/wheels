@@ -1,9 +1,0 @@
-{
-  "jsonrpc": "2.0",
-  "method": "ping.result",
-  "params": {
-    "task_version": 1,
-    "task_id": "example-probe",
-    "latency_ms": -1
-  }
-}

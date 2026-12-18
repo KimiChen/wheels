@@ -1,7 +1,6 @@
 """Check credential initialization, generated configuration and path confinement."""
 import hashlib
 import importlib.util
-import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -38,10 +37,9 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(server["monitor"]["historyDataPath"], "")
             self.assertNotIn("historyEnabled", server["monitor"])
             self.assertFalse((folder / "history").exists())
-            for old in ("admin.token", "admin.json", "credentials.json", "probes.json"):
+            for old in ("admin.token", "admin.json", "credentials.json"):
                 self.assertFalse((folder / old).exists())
             self.assertTrue(agent["telemetry"]["allowInsecureLoopback"])
-            self.assertFalse(agent["telemetry"]["probeEnabled"])
             self.assertNotIn("configManagement", agent["telemetry"])
             self.assertNotIn("store", agent)
             self.assertFalse((folder / "managed").exists())
@@ -66,20 +64,6 @@ class LocalTests(unittest.TestCase):
             self.assertNotIn("PRIVATE_KEY", config)
             with self.assertRaises(ValueError):
                 local.settings(root, {"FRP_AGENT_NAME": "$(not-executed)"})
-
-    def test_probe_initialization_requires_explicit_opt_in(self):
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            folder = root / "demo"
-            local.initialize(folder, plain_http=True, probes=True, config=local.settings(root, {}))
-            config = tomllib.loads((folder / "agent.toml").read_text())
-            self.assertTrue(config["telemetry"]["probeEnabled"])
-            self.assertTrue(config["telemetry"]["probeAllowPrivate"])
-            with closing(sqlite3.connect(folder / "control.sqlite")) as database:
-                document = json.loads(database.execute("SELECT probe_json FROM settings").fetchone()[0])
-            tasks = document["nodes"][0]["tasks"]
-            self.assertEqual(document["nodes"][0]["agent_id"], "1")
-            self.assertEqual(tasks[0]["target"], "127.0.0.1:17000")
 
     def test_github_ids_are_positive_exact_and_unique(self):
         for invalid in ("example", "0", "-1", "001", "1.0", "1,1", "1,", "1,,2", "1, 1", "９", str(2**63), ",".join(map(str, range(1, 34)))):

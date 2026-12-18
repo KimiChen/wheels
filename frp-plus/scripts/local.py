@@ -143,8 +143,8 @@ def _history_directory(value, destination, *, check_files=True):
     return str(path)
 
 
-def control_database(path: Path, *, node_name=None, token=None, tasks=None):
-    """Create the current schema, with an optional first node and probe document."""
+def control_database(path: Path, *, node_name=None, token=None):
+    """Create the current schema, with an optional first node."""
     private(path, "")
     with closing(sqlite3.connect(path)) as database:
         database.executescript((ROOT / "monitor/control/schema.sql").read_text(encoding="utf-8"))
@@ -153,9 +153,7 @@ def control_database(path: Path, *, node_name=None, token=None, tasks=None):
                 if not token:
                     raise ValueError("node token is required")
                 now = time.time_ns() // 1_000_000
-                cursor = database.execute("INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?)", (node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
-                document = {"version": 1, "nodes": [{"agent_id": str(cursor.lastrowid), "tasks": tasks or []}]}
-                database.execute("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps(document, ensure_ascii=False),))
+                database.execute("INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?)", (node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
         if database.execute("PRAGMA integrity_check").fetchone() != ("ok",):
             raise ValueError("control database initialization failed")
 
@@ -205,17 +203,16 @@ def render_monitor(config, directory, *, bind, server_id, cert_file="", key_file
             f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + oauth)
 
 
-def render_telemetry(config, directory, *, endpoint, ca_file="", probes=False,
-                     allow_private_probes=False, allow_insecure_loopback=False):
+def render_telemetry(config, directory, *, endpoint, ca_file="", allow_insecure_loopback=False):
     q = lambda name: toml_value(str(directory / name))
     return ('\n[telemetry]\nenabled = true\n'
             f'endpoint = {toml_value(endpoint)}\n'
             f'tokenFile = {q("agent.token")}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
-            f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\nprobeEnabled = {str(probes).lower()}\nprobeAllowPrivate = {str(allow_private_probes).lower()}\n'
+            f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\n'
             + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
 
 
-def initialize(destination: Path, *, plain_http=False, probes=False, config=None):
+def initialize(destination: Path, *, plain_http=False, config=None):
     c = settings() if config is None else config
     if destination.exists():
         raise ValueError("demo directory exists; use it or select another --directory")
@@ -226,8 +223,7 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         private(staging / "agent.token", token + "\n")
         private(staging / "frp.token", secrets.token_hex(32) + "\n")
-        tasks = [{"id": "local-frp", "name": "本机 FRP 入口", "target": f'127.0.0.1:{c["FRP_SERVER_PORT"]}', "interval": 5}] if probes else []
-        control_database(staging / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token, tasks=tasks)
+        control_database(staging / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token)
         oauth = github_config(c, staging, destination)
         if not plain_http:
             try:
@@ -247,8 +243,7 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
         scheme = "ws" if plain_http else "wss"
         private(staging / "agent.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n'
             + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
-                ca_file="" if plain_http else "local.crt", probes=probes,
-                allow_private_probes=probes, allow_insecure_loopback=plain_http))
+                ca_file="" if plain_http else "local.crt", allow_insecure_loopback=plain_http))
         private(staging / "installation.json", installation_metadata(["server", "agent"]))
         os.rename(staging, destination)
     finally:
@@ -263,9 +258,8 @@ def main():
     parser.add_argument("action", choices=("init",))
     parser.add_argument("--directory", default="data/local")
     parser.add_argument("--http", action="store_true", help="explicit plaintext loopback demonstration")
-    parser.add_argument("--probes", action="store_true", help="enable a TCP probe to this demonstration's loopback FRP port")
     args = parser.parse_args()
-    path = initialize(directory(args.directory), plain_http=args.http, probes=args.probes)
+    path = initialize(directory(args.directory), plain_http=args.http)
     print(f"Initialized private local configuration: {path}")
 
 

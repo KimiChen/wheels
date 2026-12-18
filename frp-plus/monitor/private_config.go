@@ -30,6 +30,29 @@ func (s *Service) applyCredentials(creds []credential) {
 	// Remove stale cached public rows immediately when authorization is revoked.
 	s.publishSnapshot(time.Now())
 }
+func (s *Service) configLoop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.refreshConfiguration()
+		}
+	}
+}
+
+// The database read and its publication share configMu with management
+// writes. A refresh therefore never holds a read older than a committed write,
+// and cannot restore a revoked credential.
+func (s *Service) refreshConfiguration() {
+	s.reloadAdmin()
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.reloadCredentials()
+}
 func (s *Service) reloadCredentials() {
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel()

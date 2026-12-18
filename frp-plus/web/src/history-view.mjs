@@ -1,11 +1,7 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, el, write} from "./format.mjs";
-import {windows, finite, count, dateText, coverage, failureRate, chart, chartFrame, drawSeries, resourceCharts} from "./history-data.mjs";
+import {windows, count, dateText, coverage, chart, chartFrame, drawSeries, resourceCharts} from "./history-data.mjs";
 import {connectHistory, HISTORY_REFRESH_SECONDS} from "./history-transport.mjs";
 
-function metric(label, className = "") {
-  const node = el("div", null, className), title = el("dt", label), value = el("dd", UNKNOWN);
-  node.append(title, value); return {node, value};
-}
 function createChart(spec) {
   const element = el("figure", null, "wsk-panel fm-history-chart"), heading = el("figcaption", null, "fm-chart-heading");
   if (spec.key) element.dataset.metric = spec.key;
@@ -37,40 +33,16 @@ function createChart(spec) {
     write(to, dateText(result.end)); to.dateTime = result.end;
   }};
 }
-function createProbe(probe) {
-  const element = el("article", null, "fm-probe"), name = el("h5", probe.name), timing = el("p", null, "fm-history-note");
-  const stats = el("dl", null, "fm-probe-stats"), latency = metric("最近 TCP 建连耗时"), failures = metric("TCP 探测失败率"), total = metric("失败 / 总次数");
-  stats.append(latency.node, failures.node, total.node);
-  const graph = createChart({title: "TCP 建连耗时趋势", series: [{name: "建连耗时", read: p => finite(p.latency_ms), format: n => `${n.toFixed(1)} ms`}]});
-  element.append(name, timing, stats, graph.element);
-  return {element, update(next, data) {
-    write(name, next.name);
-    write(timing, `${finite(next.interval_seconds) !== null ? `每 ${next.interval_seconds} 秒` : "间隔未知"} · ${next.latest_at ? `最近执行 ${dateText(next.latest_at)}` : "等待执行结果"}`);
-    write(latency.value, next.latency_ms === -1 ? "建连失败" : finite(next.latency_ms) === null ? UNKNOWN : `${next.latency_ms.toFixed(1)} ms`);
-    write(failures.value, failureRate(next));
-    write(total.value, `${next.failures} / ${next.samples}`);
-    graph.update(next.points, data);
-  }};
-}
 
 export function createHistoryPanel(body, nodeID) {
-  const identifier = body.id;
   const toolbar = el("div", null, "fm-history-toolbar");
   const refreshInfo = el("p", null, "fm-refresh-info");
   refreshInfo.append(el("strong", `${HISTORY_REFRESH_SECONDS} 秒`), "刷新");
   refreshInfo.title = "页面可见期间自动刷新历史数据";
-  const sections = el("div", null, "fm-history-sections"), sectionSwitch = el("div", null, "wsk-view-switch"), rangeSwitch = el("div", null, "wsk-view-switch fm-history-ranges");
-  sections.append(el("h2", "历史趋势", "fm-history-title"));
-  sections.append(sectionSwitch);
-  sectionSwitch.setAttribute("role", "group"); sectionSwitch.setAttribute("aria-label", "历史图表内容");
+  const title = el("h2", "历史趋势", "fm-history-title"), rangeSwitch = el("div", null, "wsk-view-switch fm-history-ranges");
   rangeSwitch.setAttribute("role", "group"); rangeSwitch.setAttribute("aria-label", "历史时间范围");
-  let section = "resources", selected = "1h", last = null, stopped = false;
-  const sectionButtons = new Map(), rangeButtons = new Map();
-  for (const [key, name] of [["resources", "资源趋势"], ["network", "TCP 探测"]]) {
-    const button = el("button", name, "fm-history-tab"); button.type = "button";
-    button.setAttribute("aria-pressed", String(section === key)); sectionSwitch.append(button); sectionButtons.set(key, button);
-    button.addEventListener("click", () => { section = key; applySection(); });
-  }
+  let selected = "1h", last = null, stopped = false;
+  const rangeButtons = new Map();
   for (const [key, name] of Object.entries(windows)) {
     const button = el("button", {"1h": "1 小时", "6h": "6 小时", "24h": "1 天", "7d": "7 天"}[key], "fm-history-range"); button.type = "button";
     button.setAttribute("aria-label", name); button.setAttribute("aria-pressed", String(selected === key)); button.classList.toggle("wsk-is-active", selected === key); rangeSwitch.append(button); rangeButtons.set(key, button);
@@ -81,23 +53,12 @@ export function createHistoryPanel(body, nodeID) {
     });
   }
   const controls = el("div", null, "fm-history-controls"); controls.append(rangeSwitch, refreshInfo);
-  toolbar.append(sections, controls);
+  toolbar.append(title, controls);
   const status = el("p", "正在准备历史记录…", "fm-history-status"); status.setAttribute("role", "status");
   const storage = el("p", null, "wsk-alert wsk-info fm-history-storage"), content = el("div", null, "fm-history-content"); storage.hidden = true;
   const chartNote = el("p", null, "fm-history-note");
   const charts = el("div", null, "fm-history-charts"), graphs = resourceCharts.map(createChart); charts.append(...graphs.map(g => g.element));
-  const probeTitle = el("h4", "TCP 探测"), probeNote = el("p", "失败率是所选范围内 TCP 建连失败次数占比，不表示 IP 丢包率。耗时曲线仅汇总成功建连；全部失败的时间段留白。", "fm-history-note"), probeState = el("p", null, "wsk-alert wsk-info fm-history-storage"), probeEmpty = el("p", "暂无 TCP 探测记录。", "wsk-empty-state fm-history-empty"), probeList = el("div", null, "fm-probe-list");
-  const probes = new Map(), resources = el("div", null, "fm-resource-history"), probeGroup = el("div", null, "fm-network-history");
-  resources.id = `${identifier}-resources`; probeGroup.id = `${identifier}-network`;
-  sectionButtons.get("resources")?.setAttribute("aria-controls", resources.id); sectionButtons.get("network")?.setAttribute("aria-controls", probeGroup.id);
-  resources.append(chartNote, charts); probeGroup.append(probeTitle, probeState, probeNote, probeEmpty, probeList);
-  content.append(resources, probeGroup); body.append(toolbar, storage, content, status);
-  function applySection() {
-    resources.hidden = section !== "resources";
-    probeGroup.hidden = section !== "network";
-    for (const [key, button] of sectionButtons) { button.setAttribute("aria-pressed", String(section === key)); button.classList.toggle("wsk-is-active", section === key); }
-  }
-  applySection();
+  content.append(chartNote, charts); body.append(toolbar, storage, content, status);
   function onState(state) {
     const stamp = last ? `${windows[last.window]} · 更新于 ${dateText(last.generated_at)}` : "";
     status.dataset.state = state;
@@ -110,20 +71,8 @@ export function createHistoryPanel(body, nodeID) {
     storage.dataset.state = state;
     storage.hidden = state === "ready";
     write(storage, state === "disabled" ? "指标历史未启用，暂无历史曲线；今日与套餐流量正常累计。" : state === "degraded" ? `指标历史暂不可用，曲线记录可能不完整${dropped ? `；已丢弃 ${dropped} 条记录` : ""}。缺失数据不会补成 0。` : "历史按分钟归档，最新记录可能延迟约 1 分钟；图表缺口表示没有有效采样。");
-    content.hidden = false; applySection();
     write(chartNote, `${windows[data.window]} · 每个时间段 ${coverage(data.step_seconds)}。数值仅汇总有效采样；缺失时段留白。`);
     for (const graph of graphs) graph.update(data.points, data);
-    probeState.dataset.state = data.probes_state;
-    write(probeState, ({disabled: "未配置 TCP 探测任务。", waiting: "等待节点接入并启用 TCP 探测；已有结果可能不是当前状态。", ready: "节点已启用 TCP 探测，按配置间隔执行。", degraded: "TCP 任务配置不可用；如有记录，以下保留最近有效配置与结果。"})[data.probes_state] ?? "TCP 任务状态未知。");
-    write(probeEmpty, state === "disabled" ? "历史存储未启用，当前没有持久化探测结果。" : "暂无 TCP 探测记录。");
-    const existing = new Set(data.probes.map(p => p.id));
-    for (const [id, panel] of probes) if (!existing.has(id)) { panel.element.remove(); probes.delete(id); }
-    data.probes.forEach((probe, index) => {
-      if (!probes.has(probe.id)) probes.set(probe.id, createProbe(probe));
-      const panel = probes.get(probe.id); panel.update(probe, data);
-      if (probeList.children[index] !== panel.element) probeList.insertBefore(panel.element, probeList.children[index] ?? null);
-    });
-    probeEmpty.hidden = data.probes.length !== 0;
   }
   const connection = connectHistory({nodeID, onData, onState});
   return {

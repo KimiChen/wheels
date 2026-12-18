@@ -24,7 +24,7 @@
 - `0004` 从 frps 注册表和代理生命周期采集连接、字节及事件，保留原生 Dashboard、指标端点和 wire protocol。
 - `0005` 提供离线主控备份与恢复命令。
 
-扩展提供 Linux 主机采集、TCP 探测、节点凭据、独立监听的网页和 API、GitHub OAuth
+扩展提供 Linux 主机采集、节点凭据、独立监听的网页和 API、GitHub OAuth
 管理入口及独立的只读地域汇总服务。
 
 上游使用 [github.com/fatedier/yamux v0.3.1](https://github.com/fatedier/yamux/tree/v0.3.1)
@@ -44,8 +44,7 @@
 独立 Go 实现移植 agent 的 `collect.rs` 算法与过滤/拓扑规则，保守按算法移植保留
 完整 MIT 许可于 `agent/collect/LICENSE.monitor-probe`，二进制发布包同样附带。
 未复制 monitor 的服务端实现。各采集文件保留来源说明。
-Go TCP 探测独立实现，按同一固定 agent `src/main.rs` 对齐 DNS/拨号限时及
-成功/失败/缺样口径；持久化与流量事务为本项目实现，没有复制 monitor 数据库源码。
+持久化与流量事务为本项目实现，没有复制 monitor 数据库源码。
 `tests/fixtures/collect/cases.json` 的样本输入为本项目自行构造；参考函数、
 预期值单位与有意的质量语义差异见同目录 README。
 

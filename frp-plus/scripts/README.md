@@ -2,7 +2,7 @@
 
 `scripts/frp.py` 是 Python 3.11+ 标准库 CLI；运行平台为 macOS/Linux，需要 Git、
 本机 Go 1.26.6+、Node.js 与 npm。输出包含 SQLite 节点存储、可选 TSDB 与 GitHub 管理登录。
-保留原生 frpc/frps 功能和 Dashboard。通过 `[telemetry]` / `[monitor]` 显式启用独立采集、探测、存储与网页。
+保留原生 frpc/frps 功能和 Dashboard。通过 `[telemetry]` / `[monitor]` 显式启用独立采集、存储与网页。
 
 从 `frp-plus/` 运行：
 
@@ -132,14 +132,12 @@ OAuth 四项一起配置；全部留空时管理登录不可用，公开监控�
 
 历史默认关闭；初始化配置将非空历史目录写到 `monitor.historyDataPath`，不再生成单独开关。
 目录不是 SQLite 文件，不需要独立服务。
-`init --probes` 在 `settings.probe_json` 中生成本机 FRP 端口探测，同时明确授权该 agent
-访问私网/回环。后续探测修改由管理 API 写入控制库；目标和 Token 不进入公开网页。
 管理员在 `/admin/` 选择 GitHub 登录。只有配置的数字 ID 可以登录，初始化不生成管理员令牌。
 
 初始化只生成配置，不启动程序。用 `dist/<OS>-<ARCH>/` 的 `frp-plus-server -c <目录>/server.toml` 和
 `frp-plus-agent -c <目录>/agent.toml` 分别启动，启动前可用各自的 `verify -c` 校验配置。
 回环证书 30 天后过期，过期后在新目录重新初始化；HTTP 演示没有证书。已有安装不会随 `.env` 自动更新；
-TOML、OAuth 允许列表与启动密钥修改后重启，节点与探测业务通过管理界面即时更新。
+TOML、OAuth 允许列表与启动密钥修改后重启，节点业务通过管理界面即时更新。
 
 `ops.py` 提供 server/agent 私有配置初始化、控制库在线备份、恢复验证和 systemd 模板。
 控制库快照覆盖当前配置及账本；可选 TSDB 历史的备份范围单独说明，不将活动历史目录

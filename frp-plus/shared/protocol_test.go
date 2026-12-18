@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -41,11 +40,11 @@ func ok[T any](v T) Field[T]            { return Field[T]{Value: &v, Quality: Qu
 func missing[T any](q Quality) Field[T] { return Field[T]{Quality: q} }
 
 func TestGoldenFrames(t *testing.T) {
-	for _, name := range []string{"hello", "report-first", "ping-tasks", "ping-result"} {
+	for _, name := range []string{"hello", "report-first"} {
 		t.Run(name, func(t *testing.T) { fixtureFrame(t, name) })
 	}
 	hello := fixtureFrame(t, "hello")
-	if hello.ID != "hello-1" || !hello.Hello.Probe || hello.Hello.FRP.ProxyTotal != 2 {
+	if hello.ID != "hello-1" || hello.Hello.FRP.ProxyTotal != 2 {
 		t.Fatalf("hello lost a field: %+v", hello.Hello)
 	}
 	report := fixtureFrame(t, "report-first").Report
@@ -143,67 +142,6 @@ func TestValidation(t *testing.T) {
 	}
 }
 
-func TestProbeLimits(t *testing.T) {
-	base := fixtureFrame(t, "ping-tasks").PingTasks
-	tests := []struct {
-		name   string
-		mutate func(*PingTasks)
-		valid  bool
-	}{
-		{"empty_complete_list", func(p *PingTasks) { p.Tasks = []PingTask{} }, true},
-		{"null_list_is_empty", func(p *PingTasks) { p.Tasks = nil }, true},
-		{"64_tasks", func(p *PingTasks) {
-			task := p.Tasks[0]
-			for i := 1; i < 64; i++ {
-				task.ID = strconv.Itoa(i)
-				p.Tasks = append(p.Tasks, task)
-			}
-		}, true},
-		{"65_tasks", func(p *PingTasks) {
-			task := p.Tasks[0]
-			for i := 1; i < 65; i++ {
-				task.ID = strconv.Itoa(i)
-				p.Tasks = append(p.Tasks, task)
-			}
-		}, false},
-		{"duplicate", func(p *PingTasks) { p.Tasks = append(p.Tasks, p.Tasks[0]) }, false},
-		{"interval_4", func(p *PingTasks) { p.Tasks[0].Interval = 4 }, false},
-		{"interval_3600", func(p *PingTasks) { p.Tasks[0].Interval = 3600 }, true},
-		{"interval_3601", func(p *PingTasks) { p.Tasks[0].Interval = 3601 }, false},
-		{"invalid_target", func(p *PingTasks) { p.Tasks[0].Target = "https://example.invalid" }, false},
-		{"whitespace_host", func(p *PingTasks) { p.Tasks[0].Target = "bad host:443" }, false},
-		{"ipv6_target", func(p *PingTasks) { p.Tasks[0].Target = "[2001:db8::1]:443" }, true},
-		{"zero_port", func(p *PingTasks) { p.Tasks[0].Target = "example.invalid:0" }, false},
-		{"large_port", func(p *PingTasks) { p.Tasks[0].Target = "example.invalid:65536" }, false},
-		{"zero_version", func(p *PingTasks) { p.Version = 0 }, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := *base
-			p.Tasks = append([]PingTask{}, base.Tasks...)
-			tt.mutate(&p)
-			_, err := DecodeFrame(encodeFrame(t, "ping.tasks", p))
-			if (err == nil) != tt.valid {
-				t.Fatalf("valid=%v error=%v", tt.valid, err)
-			}
-		})
-	}
-	for _, value := range []float64{-2, -0.5, 900.1, math.NaN(), math.Inf(1)} {
-		p := fixtureFrame(t, "ping-result").PingResult
-		p.LatencyMS = value
-		if p.Validate() == nil {
-			t.Errorf("accepted latency %v", value)
-		}
-	}
-	for _, value := range []float64{-1, 0, 899.9, 900} {
-		p := fixtureFrame(t, "ping-result").PingResult
-		p.LatencyMS = value
-		if err := p.Validate(); err != nil {
-			t.Errorf("rejected latency %v: %v", value, err)
-		}
-	}
-}
-
 func TestHelloLimits(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -251,7 +189,7 @@ func TestPublicPrecision(t *testing.T) {
 }
 
 func FuzzDecodeFrame(f *testing.F) {
-	for _, name := range []string{"hello", "report-first", "ping-tasks", "ping-result"} {
+	for _, name := range []string{"hello", "report-first"} {
 		data, err := os.ReadFile("testdata/" + name + ".json")
 		if err != nil {
 			f.Fatal(err)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback monitor acceptance with current SQLite control and optional history.
 
-Uses real binaries, TLS, TCP probes and forwarding. SQLite changes simulate local
+Uses real binaries, TLS and forwarding. SQLite changes simulate local
 operator edits and exercise production reload; GitHub OAuth authorization remains
 covered by Go tests. No test login endpoint, .env secrets or external host is used.
 """
@@ -17,12 +17,10 @@ from pathlib import Path
 import re
 import secrets
 import signal
-import socket
 import sqlite3
 import ssl
 import sys
 import tempfile
-import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -30,47 +28,6 @@ import local
 from smoke import (Bridge, Child, LOOPBACK, PublicAPI, SmokeFailure, assert_redacted,
                    child, echo_matches, echo_server, interrupted, port_open,
                    positive_timeout, reserve_port, verify, wait_for, write_private)
-
-
-class CountedTarget:
-    """Count actual TCP handshakes to prove task replacement and cancellation."""
-
-    def __init__(self):
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.bind((LOOPBACK, 0))
-        self.listener.listen(16)
-        self.listener.settimeout(.1)
-        self.port = self.listener.getsockname()[1]
-        self.lock = threading.Lock()
-        self.accepted = 0
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-
-    def _run(self):
-        while not self.stopped.is_set():
-            try:
-                connection, _ = self.listener.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            with connection, self.lock:
-                self.accepted += 1
-
-    def count(self):
-        with self.lock:
-            return self.accepted
-
-    def __enter__(self):
-        self.thread.start()
-        return self
-
-    def __exit__(self, *_unused):
-        self.stopped.set()
-        self.listener.close()
-        self.thread.join(timeout=2)
-        if self.thread.is_alive():
-            raise SmokeFailure("probe test target did not stop")
 
 
 def replace_private(path: Path, content: str):
@@ -103,10 +60,9 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         control_socket, monitor_socket, remote_socket, refused_socket = reservations
         control_port, monitor_port, remote_port, refused_port = [sock.getsockname()[1] for sock in reservations]
         echo_port = stack.enter_context(echo_server())
-        target = stack.enter_context(CountedTarget())
         config = local.settings(root, {"FRP_SERVER_PORT": str(control_port), "FRP_MONITOR_PORT": str(monitor_port),
                                       "FRP_MONITOR_HISTORY_DATA_PATH": "history" if history else "", "FRP_AGENT_NAME": "Smoke public node"})
-        folder = local.initialize(root / "runtime", probes=True, config=config)
+        folder = local.initialize(root / "runtime", config=config)
         token_file, database_path = folder / "agent.token", folder / "control.sqlite"
         token = token_file.read_text().strip()
         private_note, private_client_id = "private-smoke-note", "private-smoke-client"
@@ -116,14 +72,8 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             with closing(sqlite3.connect(database_path)) as database, database:
                 database.execute(sql, parameters)
 
-        def tasks(version, port, name="TCP demo"):
-            configured = [] if port is None else [{"id": "smoke-probe", "name": name, "target": f"{LOOPBACK}:{port}", "interval": 5}]
-            document = {"version": version, "nodes": [{"agent_id": "1", "tasks": configured}]}
-            update("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps(document),))
-
         update("UPDATE nodes SET private_note=?,traffic_adjustment_bytes=?,traffic_quota_bytes=?,traffic_reset_mode='manual' WHERE id=1",
                (private_note, "161061273600", "1099511627776"))
-        tasks(1, target.port)
         telemetry_bridge, frp_bridge = Bridge(monitor_port), Bridge(control_port)
         for bridge in (telemetry_bridge, frp_bridge):
             bridge.start()
@@ -209,12 +159,11 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             wait_for("connected FRP without proxies", lambda: online() and api.node()["frp"]["control_state"] == "connected" and api.node()["frp"]["proxy_total"] == 0, (server, empty), timeout)
         remote_socket.close()
         client = launch_agent(server)
-        wait_for("real TCP probes", lambda: target.count() >= 2, (server, client), timeout)
         for payload in (api.snapshot(), api.event(), api.history()):
             assert_redacted(payload, hidden)
         initial = api.history()
-        if initial["storage"]["state"] != ("ready" if history else "disabled") or initial["probes_state"] != "ready":
-            raise SmokeFailure("optional history or probe negotiation state mismatch")
+        if initial["storage"]["state"] != ("ready" if history else "disabled"):
+            raise SmokeFailure("optional history state mismatch")
         if not history and (folder / "history").exists():
             raise SmokeFailure("disabled history created a TSDB directory")
         # Linux automatic-interface samples establish a durable baseline; macOS
@@ -248,35 +197,11 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         server = launch_server()
         if api.node()["session"] != "waiting" or api.node()["metrics"] is not None or int(api.node()["traffic_plan"]["used_bytes"]) < 161061273600:
             raise SmokeFailure("restart fabricated live state or lost persisted quota usage")
-        if history:
-            restored = api.history()
-            probe = restored["probes"][0]
-            if probe["samples"] < 1 or probe["failures"] != 0 or probe["latency_ms"] is None or not any(point["samples"] for point in restored["points"]):
-                raise SmokeFailure("graceful restart lost host or successful probe history")
-            if not any(point["latency_ms"] is not None for point in probe["points"]):
-                raise SmokeFailure("successful probe history has no latency bucket")
-        print("PASS monitor: SQLite calibration and optional host/probe history survive graceful restart", flush=True)
+        if history and not any(point["samples"] for point in api.history()["points"]):
+            raise SmokeFailure("graceful restart lost host history")
+        print("PASS monitor: SQLite calibration and optional host history survive graceful restart", flush=True)
 
         client = launch_agent(server)
-        tasks(2, refused_port, "Refused TCP demo")
-        wait_for("replaced probe target", lambda: api.history()["probes"][0]["name"] == "Refused TCP demo", (server, client), timeout)
-        if history:
-            wait_for("failed probe history", lambda: api.history()["probes"][0]["samples"] > 0, (server, client), max(timeout, 30))
-            probe = api.history()["probes"][0]
-            if probe["samples"] != probe["failures"] or probe["latency_ms"] != -1 or probe["failure_rate"] != 100 or any(point["latency_ms"] is not None for point in probe["points"]):
-                raise SmokeFailure("refused target inherited successful results or fabricated latency")
-        previous = target.count()
-        tasks(3, target.port)
-        wait_for("restored TCP target", lambda: target.count() > previous, (server, client), timeout)
-        tasks(4, None)
-        wait_for("empty probe task list", lambda: api.history()["probes"] == [] and api.history()["probes_state"] == "disabled", (server, client), timeout)
-        exercise_tunnel(2, remote_port, (server, client))
-        after_cancel = target.count()
-        exercise_tunnel(6, remote_port, (server, client))
-        if target.count() != after_cancel:
-            raise SmokeFailure("cleared probe task continued dialing")
-        print("PASS monitor: SQLite task replacement, refused TCP target and full-list cancellation", flush=True)
-
         rotated = secrets.token_urlsafe(32)
         update("UPDATE nodes SET token_sha256=?,config_revision=config_revision+1 WHERE id=1", (hashlib.sha256(rotated.encode()).hexdigest(),))
         wait_for("rotation closes old monitoring session", lambda: api.node()["session"] == "waiting", (server, client), timeout)
@@ -304,7 +229,6 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         if api.get("/api/public/v1/nodes/1/history?window=invalid")[0] != 400:
             raise SmokeFailure("unbounded history window was accepted")
         update("DELETE FROM nodes WHERE id=1")
-        update("UPDATE settings SET probe_json=? WHERE id=1", (json.dumps({"version": 5, "nodes": []}),))
         wait_for("revoked node disappears", lambda: api.snapshot()["nodes"] == [], (server, client), timeout)
         if api.get("/api/public/v1/nodes/1/history?window=1h")[0] != 404:
             raise SmokeFailure("revoked node history remains public")
@@ -322,7 +246,7 @@ def main():
     parser.add_argument("--agent", type=Path, required=True)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--timeout", type=positive_timeout, default=30)
-    parser.add_argument("--history", action="store_true", help="also verify embedded TSDB host/probe persistence")
+    parser.add_argument("--history", action="store_true", help="also verify embedded TSDB host persistence")
     args = parser.parse_args()
     for binary in (args.agent, args.server):
         if not binary.is_file() or not os.access(binary, os.X_OK):

@@ -73,7 +73,7 @@ func expectStatus(t *testing.T, response *http.Response, want int) {
 func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 	s, agent, admin := testAdmin(t)
 	dial(t, s, agent)
-	for _, path := range []string{"/api/admin/v1/session", "/api/admin/v1/nodes", "/api/admin/v1/probes", "/events/admin"} {
+	for _, path := range []string{"/api/admin/v1/session", "/api/admin/v1/nodes", "/events/admin"} {
 		expectStatus(t, adminRequest(t, s, "GET", path, "", nil, "", nil), 401)
 	}
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/login", `{"token":"`+admin+`"}`, nil, "", http.Header{"Origin": []string{"https://evil.invalid"}}), 404)
@@ -177,30 +177,16 @@ func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 		t.Fatal("unavailable configuration allowed authentication")
 	}
 }
-func TestStrictPrivateJSONAndProbeWrites(t *testing.T) {
+func TestStrictPrivateJSON(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
 	// An unknown field, trailing data, invalid UTF-8 and a missing name are refused.
 	for _, body := range []string{`{"name":"A","unknown":1}`, `{"name":"A"}{}`, `{"name":"A"} x`, "{\"name\":\"\xff\"}", `{"name":null}`, `[]`} {
 		expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", body, cookie, session.CSRF, nil), 400)
 	}
-	body := `{"version":2,"nodes":[{"agent_id":"1","tasks":[{"id":"reach","name":"Public","target":"example.invalid:443","interval":30}]}]}`
-	expectStatus(t, adminRequest(t, s, "PUT", "/api/admin/v1/probes", body, cookie, session.CSRF, nil), 200)
-	expectStatus(t, adminRequest(t, s, "PUT", "/api/admin/v1/probes", body, cookie, session.CSRF, nil), 409)
-	expectStatus(t, adminRequest(t, s, "PUT", "/api/admin/v1/probes", `{"version":3,"nodes":[{"agent_id":"unknown-node","tasks":[]}]}`, cookie, session.CSRF, nil), 400)
-	s.configMu.Lock()
-	s.reloadTasks()
-	s.configMu.Unlock()
-	if s.taskError.Load() || s.tasks.Load().Version != 2 {
-		t.Fatal("task write not durable")
-	}
-	expectStatus(t, adminRequest(t, s, "PUT", "/api/admin/v1/probes", `{"version":3,"nodes":[]}`, cookie, session.CSRF, nil), 200)
-	if len(s.tasks.Load().Nodes) != 0 {
-		t.Fatal("tasks not cleared")
-	}
 }
 
-func TestRevokedNodeLateProbeAndAdminSSE(t *testing.T) {
+func TestLogoutEndsAdminSSE(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
 	response := adminRequest(t, s, "GET", "/events/admin", "", cookie, "", nil)
@@ -211,12 +197,6 @@ func TestRevokedNodeLateProbeAndAdminSSE(t *testing.T) {
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/logout", "", cookie, session.CSRF, nil), 204)
 	if _, err := io.Copy(io.Discard, response.Body); err != nil {
 		t.Fatalf("revoked SSE did not terminate: %v", err)
-	}
-	s.configMu.Lock()
-	s.applyCredentials([]credential{})
-	s.configMu.Unlock()
-	if s.acceptProbe("1", nil, time.Now(), shared.PingResult{}) {
-		t.Fatal("late result from revoked node accepted")
 	}
 }
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
@@ -346,39 +326,6 @@ func (w *configUnlockedRecorder) Write(data []byte) (int, error) {
 	return w.ResponseRecorder.Write(data)
 }
 
-type configUnlockedBody struct {
-	io.Reader
-	t *testing.T
-	s *Service
-}
-
-func (b configUnlockedBody) Read(data []byte) (int, error) {
-	assertConfigUnlocked(b.t, b.s)
-	return b.Reader.Read(data)
-}
-
-func TestAdminProbeBodiesStayOutsideConfigLock(t *testing.T) {
-	s, _, _ := testAdmin(t)
-	for _, tc := range []struct {
-		method, body string
-		status       int
-	}{
-		{http.MethodPut, `{"version":2,"nodes":[]}`, 200},
-		{http.MethodPut, `{"version":2,"nodes":[]}`, 409},
-		{http.MethodPut, `{"version":3,"nodes":[{"agent_id":"999","tasks":[]}]}`, 400},
-		{http.MethodPut, `{"version":`, 400},
-		{http.MethodGet, "", 200},
-	} {
-		r := httptest.NewRequest(tc.method, "/api/admin/v1/probes", configUnlockedBody{strings.NewReader(tc.body), t, s})
-		r.Header.Set("Content-Type", "application/json")
-		w := &configUnlockedRecorder{httptest.NewRecorder(), t, s}
-		s.handleAdminProbes(w, r)
-		if w.Code != tc.status {
-			t.Fatalf("%s %s: %d, want %d", tc.method, tc.body, w.Code, tc.status)
-		}
-	}
-}
-
 func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
 	for _, action := range []string{"create", "invalid create", "rotate", "delete", "missing", "storage error"} {
 		t.Run(action, func(t *testing.T) {
@@ -418,7 +365,7 @@ func TestAdminHEADHasAllowAndCannotMutateWithoutCSRF(t *testing.T) {
 	for _, tc := range []struct{ path, allow string }{
 		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET, POST"},
 		{"nodes/1", "DELETE"}, {"nodes/1/rotate", "POST"},
-		{"nodes/1/settings", "PATCH"}, {"nodes/1/reset-traffic", "POST"}, {"probes", "GET, PUT"},
+		{"nodes/1/settings", "PATCH"}, {"nodes/1/reset-traffic", "POST"},
 	} {
 		res := adminRequest(t, s, http.MethodHead, "/api/admin/v1/"+tc.path, "", cookie, "", nil)
 		if res.StatusCode != 405 || res.Header.Get("Allow") != tc.allow {

@@ -17,8 +17,6 @@ type AgentConfig struct {
 	CAFile                string          `json:"caFile,omitempty"`
 	Iface                 string          `json:"iface,omitempty"`
 	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
-	ProbeEnabled          bool            `json:"probeEnabled,omitempty"`
-	ProbeAllowPrivate     bool            `json:"probeAllowPrivate,omitempty"`
 	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
 }
 

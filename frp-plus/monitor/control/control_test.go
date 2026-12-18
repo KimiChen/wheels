@@ -113,14 +113,11 @@ func utc(s string) time.Time {
 	return t
 }
 
-func TestAutoincrementDeletionAndProbeCleanup(t *testing.T) {
+func TestDeletedNodeIDIsNotReused(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	n := f.create(DefaultNodeConfig("one"))
 	if n.ID != "1" {
 		t.Fatal(n.ID)
-	}
-	if err := f.s.WriteProbes(context.Background(), []byte(`{"version":2,"nodes":[{"agent_id":"1","tasks":[]}]}`)); err != nil {
-		t.Fatal(err)
 	}
 	if err := f.s.DeleteNode(context.Background(), n.ID); err != nil {
 		t.Fatal(err)
@@ -128,14 +125,6 @@ func TestAutoincrementDeletionAndProbeCleanup(t *testing.T) {
 	n = f.create(DefaultNodeConfig("two"))
 	if n.ID != "2" {
 		t.Fatal("deleted ID reused", n.ID)
-	}
-	data, err := f.s.ReadProbes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc probeDocument
-	if err = json.Unmarshal(data, &doc); err != nil || doc.Version != 3 || len(doc.Nodes) != 0 {
-		t.Fatal(string(data), err)
 	}
 }
 
@@ -471,7 +460,6 @@ func TestEndedContextNeverStartsATransaction(t *testing.T) {
 	}{
 		{"get", func(ctx context.Context) (bool, error) { v, e := f.s.Get(ctx, n.ID); return v == nil, e }},
 		{"nodes", func(ctx context.Context) (bool, error) { v, e := f.s.Nodes(ctx); return v == nil, e }},
-		{"probes", func(ctx context.Context) (bool, error) { v, e := f.s.ReadProbes(ctx); return v == nil, e }},
 		{"create", func(ctx context.Context) (bool, error) {
 			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("unwanted"), strings.Repeat("c", 64))
 			return v == nil, e

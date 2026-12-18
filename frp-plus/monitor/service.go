@@ -47,7 +47,6 @@ type node struct {
 	connection          connectionAddress
 	metrics             *shared.Metrics
 	frp                 *shared.FRP
-	probeEnabled        bool
 }
 
 type Service struct {
@@ -85,8 +84,6 @@ type Service struct {
 	configs              atomic.Pointer[nodeConfigs]
 	store                *store.Store
 	storeFailed          bool
-	tasks                atomic.Pointer[probeBook]
-	taskError            atomic.Bool
 	queries              chan struct{}
 	configMu             sync.Mutex
 	credentialError      atomic.Bool
@@ -142,8 +139,6 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 		return nil, err
 	}
 	s.queries = make(chan struct{}, 8)
-	s.tasks.Store(&probeBook{Nodes: map[string][]configuredProbe{}})
-	s.reloadTasks()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/agent/v1/ws", s.handleWS)
 	mux.HandleFunc("/api/public/v1/nodes", s.handleNodes)
@@ -189,7 +184,7 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	}()
 	go s.tunnelObserveLoop()
 	go s.serverLoop()
-	go s.taskLoop()
+	go s.configLoop()
 	go func() {
 		defer s.wg.Done()
 		ticker := time.NewTicker(time.Second)
@@ -402,7 +397,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	n.facts = &hello.Facts
 	n.network, n.networkAt = nil, time.Time{}
 	n.connection = observedConnection(r, s.cfg.TrustedProxyCIDRs, time.Now())
-	n.probeEnabled = hello.Probe
 	n.frp = hello.FRP
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
@@ -438,38 +432,12 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}()
 		ticker := time.NewTicker(heartbeat)
 		defer ticker.Stop()
-		updates := time.NewTicker(time.Second)
-		defer updates.Stop()
-		var version uint64
-		pushTasks := func() bool {
-			if !hello.Probe {
-				return true
-			}
-			book := s.tasks.Load()
-			if book.Version == 0 || book.Version == version {
-				return true
-			}
-			if sendTasks(c, book, id) != nil {
-				return false
-			}
-			version = book.Version
-			return true
-		}
-		if !pushTasks() {
-			c.Close()
-			return
-		}
 		for {
 			select {
 			case <-done:
 				return
 			case <-s.ctx.Done():
 				return
-			case <-updates.C:
-				if !pushTasks() {
-					c.Close()
-					return
-				}
 			case <-ticker.C:
 				if c.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
 					c.Close()
@@ -478,13 +446,10 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	// An agent that runs probes sends one result per task and interval on top
-	// of its reports, so its budget is larger.
-	rate, burst, last := float64(6), float64(16), time.Now()
-	if hello.Probe {
-		rate, burst = 40, 80
-	}
-	tokens := burst
+	// An agent sends one report per interval and an address update far less
+	// often, so a small budget is enough to cut off a flood.
+	const rate, burst = 6.0, 16.0
+	tokens, last := burst, time.Now()
 	for {
 		kind, data, err = c.ReadMessage()
 		if err != nil {
@@ -506,19 +471,12 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens--
 		frame, err = shared.DecodeFrame(data)
-		if err != nil || (frame.Network == nil && frame.Report == nil && frame.PingResult == nil) {
+		if err != nil || (frame.Network == nil && frame.Report == nil) {
 			closeProtocol(c)
 			return
 		}
 		if frame.Network != nil {
 			if !s.acceptNetwork(id, c, now, *frame.Network) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
-		if frame.PingResult != nil {
-			if !hello.Probe || !s.acceptProbe(id, c, now, *frame.PingResult) {
 				closeProtocol(c)
 				return
 			}

@@ -1,6 +1,6 @@
 # Agent
 
-由 `collect/` 采样、`address/` 发现公网出口、`service/` 独立上报、`probe/` 执行获准 TCP 任务，上游补丁提供只读 FRP 适配器。
+由 `collect/` 采样、`address/` 发现公网出口、`service/` 独立上报，上游补丁提供只读 FRP 适配器。
 原生 frpc 的 `[telemetry]` 默认为关闭；在现有 TOML 中可加入：
 
 ```toml
@@ -10,8 +10,6 @@ endpoint = "wss://monitor.example.invalid/agent/v1/ws"
 tokenFile = "/path/to/private/agent.token"
 # caFile = "/path/to/private/monitor-ca.pem"
 iface = ""
-# probeEnabled = true
-# probeAllowPrivate = false
 
 # 公网出口发现独立于主机指标，显式启用才会请求外部 HTTPS 服务。
 [telemetry.publicIP]
@@ -28,8 +26,6 @@ roundTimeoutSeconds = 10
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
 Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰为 0600，
 与 FRP token 分离；服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
-探测默认关闭，显式启用后才在握手里声明并接收任务；私网额外授权与 DNS/拨号/队列限额见
-[probe/README.md](probe/README.md)。只有配置的目标会被测量，不执行远程命令。
 
 ## 原生配置与监控
 
@@ -121,4 +117,4 @@ statfs，避免远程存储阻塞；本地内核 I/O 不保证硬超时。服务
 
 生命周期在首次 FRP 登录前启动，每进程仅一个实例，reload 更新配置快照。
 默认每秒采样，经独立 WSS 主动上报；无 Proxy 或 FRP 登录失败也能采集。
-受限 TCP 探测由独立 probe 包实现。协议见 [shared](../shared/README.md)。
+协议见 [shared](../shared/README.md)。

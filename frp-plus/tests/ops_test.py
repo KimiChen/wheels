@@ -231,7 +231,7 @@ class OpsTests(unittest.TestCase):
         args = argparse.Namespace(directory=str(self.root / 'agent🛰'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
               server_addr='frp.example.invalid', client_id='stable-client🛰', user='tenant🛰',
               agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
-              ca=None, probes=False, allow_private_probes=False)
+              ca=None)
         with mock.patch.object(ops, 'settings', return_value=local.settings(self.root, {})):
             ops.agent_init(args)
         folder = Path(args.directory)
@@ -239,9 +239,7 @@ class OpsTests(unittest.TestCase):
         config = tomllib.loads(content)
         self.assertEqual(config['clientID'], 'stable-client🛰')
         self.assertEqual(config['user'], 'tenant🛰')
-        self.assertFalse(config['telemetry']['probeEnabled'])
         self.assertFalse(config['telemetry']['allowInsecureLoopback'])
-        self.assertFalse(config['telemetry']['probeAllowPrivate'])
         self.assertEqual(config['telemetry']['endpoint'], args.monitor_url)
         self.assertNotIn((folder / 'agent.token').read_text().strip(), content)
         self.assertEqual(config['auth']['tokenSource']['file']['path'], str(folder / 'frp.token'))
@@ -340,7 +338,7 @@ class OpsTests(unittest.TestCase):
         args = argparse.Namespace(directory=str(self.root / 'agent-ws'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
               server_addr='frp example.invalid', client_id='stable-client', user='',
               agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
-              ca=None, probes=False, allow_private_probes=False)
+              ca=None)
         config = local.settings(self.root, {})
         with mock.patch.object(ops, 'settings', return_value=config), self.assertRaises(ValueError):
             ops.agent_init(args)

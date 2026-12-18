@@ -18,9 +18,6 @@ export function coverage(raw) {
   if (finite(raw) === null) return UNKNOWN;
   return raw < 60 ? `${Math.floor(raw)} 秒` : raw < 3600 ? `${Math.floor(raw / 60)} 分钟` : `${(raw / 3600).toFixed(1)} 小时`;
 }
-export function failureRate(probe) {
-  return finite(probe.failure_rate) !== null && probe.failure_rate <= 100 && probe.samples > 0 ? `${probe.failure_rate.toFixed(1)}%` : UNKNOWN;
-}
 // BigInt byte counters stay integers. Only a bounded ratio becomes a coordinate.
 function fraction(value, maximum) {
   if (typeof value === "bigint") return maximum === 0n ? 0 : Number(value * 1000000n / maximum) / 1000000;

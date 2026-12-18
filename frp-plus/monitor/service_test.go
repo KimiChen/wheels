@@ -53,7 +53,6 @@ func dial(t *testing.T, s *Service, token string) *websocket.Conn {
 	}
 	t.Cleanup(func() { c.Close() })
 	h := fixture(t, "hello").Hello
-	h.Probe = false
 	send(t, c, "hello", "hello-1", h)
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	var result struct {
@@ -74,8 +73,8 @@ func deliver(t *testing.T, s *Service, c *websocket.Conn, method string, p any) 
 	eventually(t, seenAfter(s, mark))
 }
 
-// seenAfter reports whether the monitor has handled a report or probe result
-// of node 1 since the given instant.
+// seenAfter reports whether the monitor has handled a frame of node 1 since
+// the given instant.
 func seenAfter(s *Service, at time.Time) func() bool {
 	return func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.nodes["1"].lastSeen.After(at) }
 }
@@ -125,7 +124,7 @@ func TestAuthenticationAndHandshake(t *testing.T) {
 	// A first frame from another protocol revision ends the session.
 	hello := fixture(t, "hello").Hello
 	hello.Schema = 2
-	send(t, c, "hello", "probe", hello)
+	send(t, c, "hello", "hello-1", hello)
 	c.SetReadDeadline(time.Now().Add(time.Second))
 	if _, _, err = c.ReadMessage(); err == nil {
 		t.Fatal("unsupported schema accepted")

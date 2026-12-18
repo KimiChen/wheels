@@ -144,8 +144,8 @@ func IsPublicAddress(raw string) bool {
 	return err == nil && IsPublicAddr(ip)
 }
 
-// IsPublicAddr is the one definition of a public address: the exit discovery
-// and the agent's probe targets both use it.
+// IsPublicAddr is the one definition of a public address: exit discovery
+// applies it to its endpoints and to the addresses it reports.
 func IsPublicAddr(ip netip.Addr) bool {
 	if ip.Zone() != "" {
 		return false

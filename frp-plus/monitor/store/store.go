@@ -28,13 +28,12 @@ var settingsOnce sync.Once
 var readMemoryLimit = platformMemoryLimit
 
 type event struct {
-	tunnel     *tunnelSample
-	frps       *frpsSample
-	node, task string
-	at         time.Time
-	values     map[string]float64
-	latency    float64
-	flush      chan error
+	tunnel *tunnelSample
+	frps   *frpsSample
+	node   string
+	at     time.Time
+	values map[string]float64
+	flush  chan error
 }
 
 type Store struct {
@@ -199,9 +198,6 @@ func (s *Store) Accept(nodeID string, at time.Time, m shared.Metrics) bool {
 	}
 	return s.offer(event{node: nodeID, at: at.UTC(), values: values})
 }
-func (s *Store) AcceptProbe(nodeID, taskID string, at time.Time, latencyMS float64) bool {
-	return s.offer(event{node: nodeID, task: taskID, at: at.UTC(), latency: latencyMS})
-}
 func (s *Store) Status() Status {
 	out := Status{Dropped: s.dropped.Load()}
 	if reason := s.failure.Load(); reason != nil {
@@ -321,26 +317,18 @@ func (s *Store) consume(e event) {
 		s.consumeTunnel(*e.tunnel)
 		return
 	}
-	if e.values == nil {
-		// A probe keeps its failure as -1; it is excluded from the mean at query time.
-		s.rows = append(s.rows, metricRow("probe", e.node, e.task, e.at.UnixMilli(), e.latency))
-	} else {
-		// One row per report lets a query count samples even when every field is missing.
-		s.rows = append(s.rows, metricRow("reports", e.node, "", e.at.UnixMilli(), 1))
-		for name, value := range e.values {
-			s.rows = append(s.rows, metricRow(name, e.node, "", e.at.UnixMilli(), value))
-		}
+	// One row per report lets a query count samples even when every field is missing.
+	s.rows = append(s.rows, metricRow("reports", e.node, e.at.UnixMilli(), 1))
+	for name, value := range e.values {
+		s.rows = append(s.rows, metricRow(name, e.node, e.at.UnixMilli(), value))
 	}
 	if len(s.rows) >= 512 {
 		_ = s.persist(false)
 	}
 }
 
-func metricRow(field, node, task string, at int64, value float64) storage.MetricRow {
+func metricRow(field, node string, at int64, value float64) storage.MetricRow {
 	labels := []prompb.Label{{Name: "__name__", Value: "frpmonitor_" + field}, {Name: "node_id", Value: node}}
-	if task != "" {
-		labels = append(labels, prompb.Label{Name: "task_id", Value: task})
-	}
 	return storage.MetricRow{MetricNameRaw: storage.MarshalMetricNameRaw(nil, labels), Timestamp: at, Value: value}
 }
 func (s *Store) persist(flush bool) (err error) {
@@ -400,10 +388,7 @@ func (s *Store) queryError(parent context.Context, err error) error {
 }
 
 // tag selects series by one label; an empty name matches the metric name.
-type tag struct {
-	name, value string
-	exclude     bool
-}
+type tag struct{ name, value string }
 
 // scan streams the samples of the selected series to visit, one at a time, so
 // no raw history array is retained. The field handed to visit is the metric
@@ -433,7 +418,7 @@ func (s *Store) scan(ctx context.Context, prefix string, maxSeries, maxSamples i
 	}
 	tfs := storage.NewTagFilters()
 	for _, t := range tags {
-		if err = tfs.Add([]byte(t.name), []byte(t.value), t.exclude, false); err != nil {
+		if err = tfs.Add([]byte(t.name), []byte(t.value), false, false); err != nil {
 			return err
 		}
 	}
@@ -517,7 +502,7 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		}
 		a.add(v)
 		return nil
-	}, tag{name: "node_id", value: node}, tag{value: "frpmonitor_probe", exclude: true})
+	}, tag{name: "node_id", value: node})
 	if err != nil {
 		return HistoryResult{}, err
 	}
@@ -531,45 +516,6 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 			}
 			f.Value = &v
 			result.Points[i].Fields[name] = f
-		}
-	}
-	return result, nil
-}
-func (s *Store) ProbeHistory(ctx context.Context, node, task string, from, to time.Time, step time.Duration) (ProbeHistoryResult, error) {
-	result := ProbeHistoryResult{Points: []ProbePoint{}}
-	from, to, step = bucketRange(from, to, step)
-	result.StepSeconds = int64(step / time.Second)
-	count := int((to.Sub(from) + step - 1) / step)
-	means := make([]average, count)
-	for i := 0; i < count; i++ {
-		result.Points = append(result.Points, ProbePoint{At: from.Add(time.Duration(i) * step)})
-	}
-	err := s.scan(ctx, "frpmonitor_", 1, 32000000, from, to, func(_ string, at int64, v float64) error {
-		idx := int((at - from.UnixMilli()) / step.Milliseconds())
-		p := &result.Points[idx]
-		p.Samples++
-		result.Samples++
-		if v < 0 {
-			p.Failures++
-			result.Failures++
-		} else {
-			means[idx].add(v)
-		}
-		if result.LatestAt == nil || at >= result.LatestAt.UnixMilli() {
-			t := time.UnixMilli(at).UTC()
-			result.LatestAt = &t
-			value := v
-			result.LatencyMS = &value
-		}
-		return nil
-	}, tag{name: "node_id", value: node}, tag{value: "frpmonitor_probe"}, tag{name: "task_id", value: task})
-	if err != nil {
-		return ProbeHistoryResult{}, err
-	}
-	for i, a := range means {
-		if a.n > 0 {
-			v := a.value
-			result.Points[i].LatencyMS = &v
 		}
 	}
 	return result, nil

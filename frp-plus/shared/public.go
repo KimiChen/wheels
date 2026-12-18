@@ -104,12 +104,6 @@ type PublicNode struct {
 	AccountingState string          `json:"accounting_state"`
 }
 
-type ProbePoint struct {
-	At        time.Time `json:"at"`
-	LatencyMS *float64  `json:"latency_ms"`
-	Samples   int       `json:"samples"`
-	Failures  int       `json:"failures"`
-}
 type HistoryPoint struct {
 	At        time.Time `json:"at"`
 	Samples   int       `json:"samples"`
@@ -126,24 +120,11 @@ type StorageState struct {
 	State   string `json:"state"`
 	Dropped uint64 `json:"dropped"`
 }
-type PublicProbe struct {
-	ID              string       `json:"id"`
-	Name            string       `json:"name"`
-	IntervalSeconds uint32       `json:"interval_seconds"`
-	LatestAt        *time.Time   `json:"latest_at"`
-	LatencyMS       *float64     `json:"latency_ms"`
-	Samples         int          `json:"samples"`
-	Failures        int          `json:"failures"`
-	FailureRate     *float64     `json:"failure_rate"`
-	Points          []ProbePoint `json:"points"`
-}
 type PublicHistory struct {
 	NodeID      string         `json:"node_id"`
 	GeneratedAt time.Time      `json:"generated_at"`
 	Window      string         `json:"window"`
 	StepSeconds int64          `json:"step_seconds"`
 	Storage     StorageState   `json:"storage"`
-	ProbesState string         `json:"probes_state"`
 	Points      []HistoryPoint `json:"points"`
-	Probes      []PublicProbe  `json:"probes"`
 }

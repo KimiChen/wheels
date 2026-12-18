@@ -479,7 +479,7 @@ func TestHistoryIsForwardedToTheOwningMonitor(t *testing.T) {
 	answer := func(nodeID string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			fmt.Fprintf(w, `{"node_id":%q,"generated_at":"2026-01-02T03:04:05Z","window":%q,"step_seconds":60,"storage":{"state":"ready"},"probes_state":"disabled","points":[{"at":"2026-01-02T03:00:00Z","samples":3,"disk_used":"2","fields":{"private":{"value":"secret"}}}],"probes":[],"private_note":"secret"}`, nodeID, r.URL.Query().Get("window"))
+			fmt.Fprintf(w, `{"node_id":%q,"generated_at":"2026-01-02T03:04:05Z","window":%q,"step_seconds":60,"storage":{"state":"ready"},"points":[{"at":"2026-01-02T03:00:00Z","samples":3,"disk_used":"2","fields":{"private":{"value":"secret"}}}],"private_note":"secret"}`, nodeID, r.URL.Query().Get("window"))
 		}
 	}
 	hongkong.set(func(m *fakeMonitor) { m.history = answer("7") })

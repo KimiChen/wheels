@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {adminClient, nextProbeDocument, fieldText, errorText} from "../src/admin-data.mjs";
+import {adminClient, fieldText, errorText} from "../src/admin-data.mjs";
 
 const session = {csrf_token: "memory-only-csrf-value", expires_at: "2026-09-28T00:00:00Z"};
 const ok = (data, status = 200) => ({ok: true, status, json: async () => data});
@@ -57,16 +57,6 @@ test("logout clears memory even when the server cannot be reached", async () => 
   const h = harness(); const restore = h.client.session(); h.requests[0].resolve(ok(session)); await restore;
   const logout = h.client.logout(); h.requests[1].resolve({ok: false, status: 503}); await assert.rejects(logout);
   await assert.rejects(h.client.request("/api/admin/v1/nodes", {method: "POST"}), error => error.status === 401);
-});
-test("probe replacement preserves all rows, increments version and allows empty clearing", () => {
-  const current = {version: 7, nodes: [{agent_id: "1", tasks: [{id: "测试 task", name: "公开标签", target: "[2001:db8::1]:443", interval: 30}]}]};
-  const rows = [{agent_id: "1", ...current.nodes[0].tasks[0]}, {agent_id: "2", id: "tcp", name: "第二项", target: "example.test:80", interval: "5"}];
-  const next = nextProbeDocument(current, rows, new Set(["1", "2"]));
-  assert.equal(next.version, 8); assert.equal(next.nodes.length, 2); assert.equal(next.nodes[1].tasks[0].interval, 5);
-  assert.deepEqual(nextProbeDocument(current, [], new Set()), {version: 8, nodes: []});
-  for (const change of [{interval: "4"}, {interval: "5.5"}, {target: "https://example.test:443"}, {target: "example.test:65536"}, {target: "[::1]"}, {id: "a\nb"}, {name: "字".repeat(43)}, {agent_id: "unknown"}]) assert.throws(() => nextProbeDocument(current, [{...rows[0], ...change}], new Set(["1"])));
-  assert.throws(() => nextProbeDocument(current, [rows[0], rows[0]], new Set(["1"])));
-  assert.throws(() => nextProbeDocument({version: Number.MAX_SAFE_INTEGER, nodes: []}, [], new Set()));
 });
 test("private facts retain unknown versus zero", () => {
   assert.equal(fieldText({quality: "ok", value: 0}), "0"); assert.equal(fieldText({quality: "unsupported", value: null}), "暂不支持");

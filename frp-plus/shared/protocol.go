@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,7 +18,6 @@ const (
 	SchemaVersion  = 1
 	MaxFrameBytes  = 256 * 1024
 	MaxStringBytes = 1024
-	MaxProbeTasks  = 64
 )
 
 // Quality distinguishes a genuine zero from the absence of a usable sample.
@@ -81,11 +79,9 @@ type FRP struct {
 }
 
 // Hello opens a session. One connection is one session, and the node it
-// belongs to comes from the token, so no frame carries an identity. Probe
-// states whether this agent runs probe tasks.
+// belongs to comes from the token, so no frame carries an identity.
 type Hello struct {
 	Schema int   `json:"schema"`
-	Probe  bool  `json:"probe"`
 	Facts  Facts `json:"facts"`
 	FRP    *FRP  `json:"frp,omitempty"`
 }
@@ -101,32 +97,13 @@ type Report struct {
 	FRP     *FRP     `json:"frp,omitempty"`
 }
 
-type PingTask struct {
-	ID       string `json:"id"`
-	Target   string `json:"target"`
-	Interval uint32 `json:"interval"`
-}
-
-type PingTasks struct {
-	Version uint64     `json:"version"`
-	Tasks   []PingTask `json:"tasks"`
-}
-
-type PingResult struct {
-	TaskVersion uint64  `json:"task_version"`
-	TaskID      string  `json:"task_id"`
-	LatencyMS   float64 `json:"latency_ms"`
-}
-
 // Frame contains exactly one message body. ID is the JSON-RPC request id that
 // the answer to hello echoes.
 type Frame struct {
-	ID         string
-	Hello      *Hello
-	Report     *Report
-	Network    *NetworkSnapshot
-	PingTasks  *PingTasks
-	PingResult *PingResult
+	ID      string
+	Hello   *Hello
+	Report  *Report
+	Network *NetworkSnapshot
 }
 
 // StrictJSON decodes exactly one JSON value into target. Unknown fields,
@@ -177,12 +154,6 @@ func DecodeFrame(data []byte) (*Frame, error) {
 	case "network.addresses":
 		f.Network = new(NetworkSnapshot)
 		body = f.Network
-	case "ping.tasks":
-		f.PingTasks = new(PingTasks)
-		body = f.PingTasks
-	case "ping.result":
-		f.PingResult = new(PingResult)
-		body = f.PingResult
 	default:
 		return nil, errors.New("unsupported method")
 	}
@@ -305,31 +276,4 @@ func (r Report) Validate() error {
 		}
 	}
 	return r.FRP.Validate()
-}
-func (p PingTasks) Validate() error {
-	if p.Version == 0 || len(p.Tasks) > MaxProbeTasks {
-		return errors.New("tasks require a positive version and at most 64 items")
-	}
-	seen := map[string]bool{}
-	for _, t := range p.Tasks {
-		if !bounded(t.ID, 128, false) || seen[t.ID] || !bounded(t.Target, 256, false) || t.Interval < 5 || t.Interval > 3600 {
-			return errors.New("invalid or duplicate probe task")
-		}
-		seen[t.ID] = true
-		host, port, err := net.SplitHostPort(t.Target)
-		if err != nil || strings.TrimSpace(host) == "" || strings.ContainsAny(host, " \t\r\n/@\\") {
-			return errors.New("probe target must be host:port")
-		}
-		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || n == 0 {
-			return errors.New("probe target requires port 1..65535")
-		}
-	}
-	return nil
-}
-func (p PingResult) Validate() error {
-	if p.TaskVersion == 0 || !bounded(p.TaskID, 128, false) || (!nonnegative(p.LatencyMS) && p.LatencyMS != -1) || p.LatencyMS > 900 {
-		return errors.New("invalid ping result")
-	}
-	return nil
 }

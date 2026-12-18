@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {memoryPercent, chart, resourceCharts, failureRate, coverage} from "../src/history-data.mjs";
+import {memoryPercent, chart, resourceCharts, coverage} from "../src/history-data.mjs";
 import {connectHistory} from "../src/history-transport.mjs";
 
 const generated_at = "2026-09-27T12:00:00Z";
-const payload = (window = "1h") => ({node_id: "node-test", window, generated_at, step_seconds: 60, storage: {state: "ready", dropped: 0}, points: [], probes: []});
+const payload = (window = "1h") => ({node_id: "node-test", window, generated_at, step_seconds: 60, storage: {state: "ready", dropped: 0}, points: []});
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const point = (at, cpu, extra = {}) => ({at: `2026-09-27T11:${at}:00Z`, cpu, samples: 1, ...extra});
 test("history ratios preserve uint64 precision and zero remains known", () => {
@@ -12,9 +12,6 @@ test("history ratios preserve uint64 precision and zero remains known", () => {
   assert.equal(memoryPercent({mem_used: "0", mem_total: "1"}), 0);
   assert.equal(memoryPercent({mem_used: "0", mem_total: "0"}), null);
   assert.equal(memoryPercent({mem_used: "2", mem_total: "1"}), null);
-  assert.equal(failureRate({failure_rate: 0, samples: 1}), "0.0%");
-  assert.equal(failureRate({failure_rate: 0, samples: 0}), "—");
-  assert.equal(failureRate({failure_rate: 25, samples: 4}), "25.0%");
   assert.equal(coverage(0), "0 秒"); assert.equal(coverage(null), "—");
 });
 test("SVG paths leave explicit and implicit sample gaps without turning zero into a gap", () => {

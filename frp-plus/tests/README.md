@@ -25,7 +25,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
   ./pkg/util/tunnelmonitor ./client/... ./server/... ./extension/frpmonitor/...
 ```
 
-- 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、令牌轮换、探测更新、GitHub ID 允许列表和已退役 API。
+- 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、令牌轮换、GitHub ID 允许列表和已退役 API。
 - FRP 覆盖稳定和临时客户端、原生注册与关闭、计数重置、范围隔离、部分覆盖和事件缺口。历史按主控、客户端和代理实例分别查询。
 - 运维测试覆盖配置、备份、恢复到新目录和归档校验，完整检查点另测历史目录的采集与原路径恢复。
 
@@ -39,7 +39,7 @@ python3 tests/overview_smoke.py --agent "$B/frp-plus-agent" --server "$B/frp-plu
   --overview "$B/frp-plus-overview"
 ```
 
-基础回归验证原生 Dashboard、wire v1/v2、空代理登录、真实 TCP 回显和重连。监控测试验证独立凭据、TLS、公开接口、会话、探测新增与撤销、历史关闭和降级、精确账本及重启。三地测试启动三套独立 TLS 主控、三个 Agent 和一个 Overview，核对相同节点编号的隔离、地域筛选、账单可见范围、SSE、历史归属、单区故障、恢复与转私有。
+基础回归验证原生 Dashboard、wire v1/v2、空代理登录、真实 TCP 回显和重连。监控测试验证独立凭据、TLS、公开接口、会话、历史关闭和降级、精确账本及重启。三地测试启动三套独立 TLS 主控、三个 Agent 和一个 Overview，核对相同节点编号的隔离、地域筛选、账单可见范围、SSE、历史归属、单区故障、恢复与转私有。
 
 ## 实际浏览器
 
@@ -56,7 +56,7 @@ python3 tests/overview_smoke.py --agent "$B/frp-plus-agent" --server "$B/frp-plu
   --overview "$B/frp-plus-overview" --browser "$FRP_BROWSER_NODE"
 ```
 
-管理页用例检查四个菜单、注册表下钻、时段与实例切换、会话事件、节点资料与一次性令牌、公共地址隐藏、草稿焦点、探测保存、移动布局和退出清理。总览用例检查地域主控不出现本地分组，Overview 可筛选和保留地域，节点链接与历史使用相同的全局 ID。
+管理页用例检查三个菜单、注册表下钻、时段与实例切换、会话事件、节点资料与一次性令牌、公共地址隐藏、草稿焦点、移动布局和退出清理。总览用例检查地域主控不出现本地分组，Overview 可筛选和保留地域，节点链接与历史使用相同的全局 ID。
 
 ## 原版 FRP 互通矩阵
 

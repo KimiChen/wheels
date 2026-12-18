@@ -152,5 +152,5 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	if runErr != nil || !report.OK {
 		t.Fatalf("tunnel browser failed at safe stage %q", report.Stage)
 	}
-	t.Log("FRP registry, instance trends, probes, credentials and session cleanup passed")
+	t.Log("FRP registry, instance trends, credentials and session cleanup passed")
 }

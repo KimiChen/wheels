@@ -15,7 +15,6 @@ import (
 
 type historyPoint = shared.HistoryPoint
 type storageState = shared.StorageState
-type publicProbe = shared.PublicProbe
 type publicHistory = shared.PublicHistory
 
 func (s *Service) storageStatus() storageState {
@@ -65,8 +64,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	id := parts[0]
 	s.mu.Lock()
-	n, exists := s.nodes[id]
-	probeEnabled := exists && n.probeEnabled && n.conn != nil
+	_, exists := s.nodes[id]
 	s.mu.Unlock()
 	configs := s.configs.Load()
 	if !exists || configs == nil || (*configs)[id] == nil || !(*configs)[id].IsPublic {
@@ -95,54 +93,19 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	out := publicHistory{NodeID: id, GeneratedAt: now, Window: window, StepSeconds: int64(b.step / time.Second), Storage: s.storageStatus(), Points: []historyPoint{}, Probes: []publicProbe{}, ProbesState: "disabled"}
-	book := s.tasks.Load()
-	if len(book.Nodes[id]) > 0 {
-		out.ProbesState = "waiting"
-		if probeEnabled {
-			out.ProbesState = "ready"
-		}
-	}
-	if s.taskError.Load() {
-		out.ProbesState = "degraded"
-	}
+	out := publicHistory{NodeID: id, GeneratedAt: now, Window: window, StepSeconds: int64(b.step / time.Second), Storage: s.storageStatus(), Points: []historyPoint{}}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	queryFailed := false
 	if s.store != nil {
 		h, err := s.store.History(ctx, id, now.Add(-b.span), now, b.step)
 		if err != nil {
-			queryFailed = true
+			out.Storage.State = "degraded"
 		} else {
 			out.StepSeconds = h.StepSeconds
 			for _, p := range h.Points {
 				out.Points = append(out.Points, projectPoint(p))
 			}
 		}
-
-	}
-	for _, task := range book.Nodes[id] {
-		p := publicProbe{ID: task.ID, Name: task.Name, IntervalSeconds: task.Interval, Points: []store.ProbePoint{}}
-		if s.store != nil {
-			h, err := s.store.ProbeHistory(ctx, id, probeKey(task), now.Add(-b.span), now, b.step)
-			if err != nil {
-				queryFailed = true
-			} else {
-				p.Points = h.Points
-				p.LatestAt = h.LatestAt
-				p.LatencyMS = h.LatencyMS
-				p.Samples = h.Samples
-				p.Failures = h.Failures
-				if h.Samples > 0 {
-					rate := 100 * float64(h.Failures) / float64(h.Samples)
-					p.FailureRate = &rate
-				}
-			}
-		}
-		out.Probes = append(out.Probes, p)
-	}
-	if queryFailed {
-		out.Storage.State = "degraded"
 	}
 	// A credential may be revoked while the bounded database queries run.
 	s.mu.Lock()

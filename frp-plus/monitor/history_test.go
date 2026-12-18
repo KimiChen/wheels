@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
-	"github.com/gorilla/websocket"
 )
 
 func p2Config(t *testing.T) (shared.MonitorConfig, string) {
@@ -22,41 +21,6 @@ func p2Config(t *testing.T) (shared.MonitorConfig, string) {
 	cfg.HistoryDataPath = filepath.Join(filepath.Dir(cfg.DatabaseFile), "history")
 	cfg.RetentionDays = 7
 	return cfg, token
-}
-func putTasks(t *testing.T, s *Service, version uint64, target string) {
-	t.Helper()
-	tasks := []configuredProbe{}
-	if target != "" {
-		tasks = append(tasks, configuredProbe{ID: "probe-one", Name: "公开标签", Target: target, Interval: 5})
-	}
-	data, _ := json.Marshal(map[string]any{"version": version, "nodes": []any{map[string]any{"agent_id": "1", "tasks": tasks}}})
-	if err := s.control.WriteProbes(context.Background(), data); err != nil {
-		t.Fatal(err)
-	}
-	s.reloadTasks()
-}
-
-func dialProbes(t *testing.T, s *Service, token string) *websocket.Conn {
-	t.Helper()
-	c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", http.Header{"Authorization": []string{"Bearer " + token}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.Close() })
-	send(t, c, "hello", "hello-1", fixture(t, "hello").Hello)
-	c.SetReadDeadline(time.Now().Add(time.Second))
-	if _, _, err := c.ReadMessage(); err != nil {
-		t.Fatal(err)
-	}
-	_, data, err := c.ReadMessage()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f, err := shared.DecodeFrame(data)
-	if err != nil || f.PingTasks == nil || f.PingTasks.Version != 2 || len(f.PingTasks.Tasks) != 1 {
-		t.Fatalf("missing tasks: %v %s", err, data)
-	}
-	return c
 }
 func historyResponse(t *testing.T, s *Service) publicHistory {
 	t.Helper()
@@ -82,17 +46,23 @@ func flushStore(t *testing.T, s *Service) {
 		t.Fatal(err)
 	}
 }
-func TestP2TasksHistoryAndRestart(t *testing.T) {
+
+// reportSamples counts the reports a history response covers.
+func reportSamples(h publicHistory) int {
+	total := 0
+	for _, p := range h.Points {
+		total += p.Samples
+	}
+	return total
+}
+func TestHistoryTrafficPrecisionAndRestart(t *testing.T) {
 	cfg, token := p2Config(t)
 	s, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	putTasks(t, s, 2, "192.0.2.21:443")
-	c := dialProbes(t, s, token)
-	p := shared.PingResult{TaskVersion: 2, TaskID: "probe-one", LatencyMS: 12}
-	deliver(t, s, c, "ping.result", p)
+	c := dial(t, s, token)
 	r := fixture(t, "report-first").Report
 	rx, tx := uint64(9007199254741000), uint64(9007199254742000)
 	r.Metrics.NetRXTotal = shared.Field[uint64]{Value: &rx, Quality: shared.QualityOK}
@@ -104,8 +74,8 @@ func TestP2TasksHistoryAndRestart(t *testing.T) {
 	deliver(t, s, c, "report", r)
 	flushStore(t, s)
 	h := historyResponse(t, s)
-	if h.Storage.State != "ready" || len(h.Probes) != 1 || h.Probes[0].Samples != 1 || *h.Probes[0].FailureRate != 0 {
-		t.Fatalf("probe summary: %+v", h)
+	if h.Storage.State != "ready" || reportSamples(h) != 2 {
+		t.Fatalf("history summary: %+v", h)
 	}
 	if err := s.control.Flush(context.Background()); err != nil {
 		t.Fatal(err)
@@ -117,24 +87,10 @@ func TestP2TasksHistoryAndRestart(t *testing.T) {
 		t.Fatalf("traffic precision: %+v", n.TrafficToday)
 	}
 	encoded, _ := json.Marshal(h)
-	for _, secret := range []string{"192.0.2.21", "target", "hostname", "boot_id", "iface", "raw_client_id", "token", "local_target"} {
+	for _, secret := range []string{"hostname", "boot_id", "iface", "raw_client_id", "token", "local_target"} {
 		if strings.Contains(string(encoded), secret) {
 			t.Errorf("public history leaks %s", secret)
 		}
-	}
-	putTasks(t, s, 3, "192.0.2.22:443")
-	s.reloadTasks()
-	deliver(t, s, c, "ping.result", p) // Old in-flight result must not contaminate the replacement.
-	flushStore(t, s)
-	if historyResponse(t, s).Probes[0].Samples != 0 {
-		t.Fatal("new target inherited old result")
-	}
-	p.TaskVersion = 3
-	p.LatencyMS = -1
-	deliver(t, s, c, "ping.result", p)
-	flushStore(t, s)
-	if got := historyResponse(t, s).Probes[0]; got.Samples != 1 || got.Failures != 1 || *got.FailureRate != 100 {
-		t.Fatalf("failure summary: %+v", got)
 	}
 	c.Close()
 	s.Close()
@@ -146,19 +102,9 @@ func TestP2TasksHistoryAndRestart(t *testing.T) {
 	if restarted.snapshot(time.Now()).Nodes[0].Session != "waiting" {
 		t.Fatal("persisted history became online")
 	}
-	if got := historyResponse(t, restarted); got.Probes[0].Samples != 1 || restarted.snapshot(time.Now()).Nodes[0].TrafficToday.RXBytes != "17" {
+	if got := historyResponse(t, restarted); reportSamples(got) != 2 || restarted.snapshot(time.Now()).Nodes[0].TrafficToday.RXBytes != "17" {
 		t.Fatal("history did not survive restart")
 	}
-	putTasks(t, restarted, 4, "")
-	restarted.reloadTasks()
-	if len(historyResponse(t, restarted).Probes) != 0 {
-		t.Fatal("empty full list did not clear tasks")
-	}
-	data := []byte(`{"version":3,"nodes":[]}`)
-	if restarted.control.WriteProbes(context.Background(), data) == nil || restarted.tasks.Load().Version != 4 {
-		t.Fatal("version rollback accepted")
-	}
-
 }
 func TestHistoryRoutesAndStoreFailureIsolation(t *testing.T) {
 	cfg, _ := p2Config(t)
@@ -203,36 +149,5 @@ func TestHistoryRoutesAndStoreFailureIsolation(t *testing.T) {
 	}
 	for i := 0; i < cap(s.queries); i++ {
 		<-s.queries
-	}
-}
-
-// Exercise the real long-lived writer. A newly authenticated connection also
-// receives the initial list, which alone would hide a missing refresh branch.
-func TestLiveProbeTaskReplacementAndCancellation(t *testing.T) {
-	cfg, token := p2Config(t)
-	cfg.HistoryDataPath = ""
-	s, err := Start(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	putTasks(t, s, 2, "127.0.0.1:8080")
-	c := dialProbes(t, s, token)
-	for i, want := range []string{"127.0.0.1:8081", ""} {
-		version := uint64(i + 3)
-		putTasks(t, s, version, want)
-		c.SetReadDeadline(time.Now().Add(4 * time.Second))
-		_, data, err := c.ReadMessage()
-		if err != nil {
-			t.Fatalf("probe revision %d not delivered: %v", version, err)
-		}
-		frame, err := shared.DecodeFrame(data)
-		if err != nil || frame.PingTasks == nil || frame.PingTasks.Version != version {
-			t.Fatalf("incorrect task revision %d", version)
-		}
-		tasks := frame.PingTasks.Tasks
-		if want == "" && len(tasks) != 0 || want != "" && (len(tasks) != 1 || tasks[0].Target != want) {
-			t.Fatalf("wrong tasks for revision %d", version)
-		}
 	}
 }

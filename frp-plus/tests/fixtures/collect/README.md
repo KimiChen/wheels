@@ -23,5 +23,5 @@
 
 消费 fixture 时应实际调用生产采集函数；不能另写一份同样公式仅验证 JSON 自洽。
 `agent/collect` 已另有 `/sys` 拓扑、Facts、地址优先级、读取错误恢复和并发用例。
-TCP 探测由 `agent/probe` 测试验证。本文件是唯一采集向量数据源，Overlay 测试通过
+本文件是唯一采集向量数据源，Overlay 测试通过
 `FRP_MONITOR_COLLECT_FIXTURES` 指定 `cases.json` 的绝对路径。

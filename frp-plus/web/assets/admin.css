@@ -118,8 +118,6 @@
 .fa-detail-list dt { font-size: var(--type-xs); color: var(--muted-soft); margin-bottom: var(--space-6); }
 .fa-detail-list dd { margin: 0; font-size: var(--type-sm); color: var(--text); overflow-wrap: anywhere; line-height: 1.6; }
 .fa-detail-note { padding: var(--space-12); background: var(--surface-soft); border-radius: var(--radius-sm); }
-.fa-probe-rows { display: grid; gap: var(--space-16); margin-bottom: var(--space-20); }
-.fa-probe-row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--space-12); align-items: end; padding: var(--space-16); }
 .fa-form-note { margin: var(--space-20) 0 0; }
 .fa-overview-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: var(--space-16); margin-bottom: var(--space-16); }
 .fa-stat { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); text-align: left; padding: var(--space-20); font: inherit; color: var(--muted); cursor: pointer; }
@@ -278,7 +276,6 @@
   .fa-editor-actions { margin-left: auto; }
   .fa-settings-grid { grid-template-columns: minmax(0,1fr); }
   .fa-detail-list { gap: var(--space-14); }
-  .fa-probe-row { grid-template-columns: minmax(0,1fr); }
   .fa-panel { padding: var(--space-16); }
   .fa-login { margin: var(--space-48) auto 80px; }
 }

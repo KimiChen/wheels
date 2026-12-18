@@ -423,7 +423,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	var document shared.PublicHistory
 	if json.Unmarshal(body, &document) != nil || document.NodeID != local || document.Window != window ||
-		document.GeneratedAt.IsZero() || document.StepSeconds < 1 || document.Points == nil || document.Probes == nil {
+		document.GeneratedAt.IsZero() || document.StepSeconds < 1 || document.Points == nil {
 		http.Error(w, "history unavailable", http.StatusBadGateway)
 		return
 	}

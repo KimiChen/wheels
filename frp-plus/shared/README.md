@@ -4,16 +4,16 @@
 在 Overlay 中映射为 `github.com/fatedier/frp/extension/frpmonitor/shared`，共享
 固定上游 Go module，不单独创建 `go.mod`。
 
-运行时由 agent/service、agent/probe、monitor、monitor/control 和 monitor/store 分别负责
-握手凭据、连接归属、重连、采样、探测、SQLite 当前业务与可选 TSDB 历史。验证器不做 DNS、
-网络请求或节点身份绑定，也不负责限速和探测目标授权。
+运行时由 agent/service、monitor、monitor/control 和 monitor/store 分别负责
+握手凭据、连接归属、重连、采样、SQLite 当前业务与可选 TSDB 历史。验证器不做 DNS、
+网络请求或节点身份绑定，也不负责限速。
 
 ## 启动配置与存储身份
 
 `MonitorConfig` 对应 frps 的 `[monitor]`，启用后必须设置 SQLite `databaseFile`。
 节点主键是 SQLite 自增整数，API 中使用十进制字符串；它与 JSON-RPC 的请求 id
 是不同概念。认证只认数据库中当前节点令牌摘要。
-节点费用、套餐、今日统计及计数器基线保存到同一节点行，探测文档保存到 settings 单行。
+节点费用、套餐、今日统计及计数器基线保存到同一节点行。
 实时 Facts/Metrics 与在线状态不进入业务表。
 
 `historyDataPath` 默认空，即关闭；填入目录即启用。保留期 `retentionDays`
@@ -38,11 +38,9 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 
 | 方法 | 方向 | params | 行为 |
 |---|---|---|---|
-| `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema`、是否执行探测 `probe`、Facts，可带 FRP 摘要 |
+| `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema`、Facts，可带 FRP 摘要 |
 | `report` | agent → monitor | `Report` | Facts、Metrics、FRP 摘要，三者都可省略 |
 | `network.addresses` | agent → monitor | `NetworkSnapshot` | 公网出口观察，见下文 |
-| `ping.tasks` | monitor → agent | `PingTasks` | 完整任务列表和它的版本；空列表表示清空 |
-| `ping.result` | agent → monitor | `PingResult` | 标明任务列表版本和 task_id |
 
 `hello` 带字符串请求 `id`，主控在成功响应里原样返回，并给出采样周期：
 
@@ -54,8 +52,8 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 握手后改用这个周期，所以 Agent 一侧没有采样周期配置。`schema` 不是 1、首帧不是 `hello`
 或帧无法通过校验时，主控以策略违规关闭连接，Agent 按退避重连。
 
-Agent 和主控由同一次构建产出，协议不做能力协商。Agent 是否执行探测由 `hello.probe`
-说明，主控只向 `probe` 为 true 的连接下发任务。帧里没有采集时间：在线、新鲜度和累计
+Agent 和主控由同一次构建产出，协议不做能力协商。握手之后只有 Agent 发送数据帧，
+主控只发心跳。帧里没有采集时间：在线、新鲜度和累计
 日期都以主控的接收时间为准，差分 CPU 和网速使用采集器本地的单调时间。
 
 ## 字段、单位和质量
@@ -102,7 +100,7 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 本目录只验证表示与范围，不实现 CPU、内存、磁盘、网卡算法。算法与覆盖范围以
 根 README 及 `tests/fixtures/collect/` 为准。
 
-## FRP 摘要与 TCP 探测
+## FRP 摘要
 
 `frp` 可附在 hello/report 上，只有三个值：
 
@@ -113,21 +111,13 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 代理的名称、类型和本地目标留在 Agent 本机，不上报。摘要不声明主机对应哪个 frps 客户端；
 原生注册表与代理计数由主控在本机 frps 上独立采集。公开数据里的 `frp` 就是这三个值。
 
-`ping.tasks` 附 `version`（正 uint64）和完整 `tasks` 列表，每项 `id/target/interval`。
-`target` 是 `host:port`（IPv6 用方括号），port=1–65535，interval=5–3600 秒。
-验证器只校验文本形状；目标是否可探测由 Agent 的探测引擎按本机策略决定。
-`ping.result` 附 `task_version/task_id/latency_ms`；主控丢弃旧版本列表的结果。
-成功 latency 为有限 0–900 毫秒，失败为 -1；DNS 超时不发送结果，普通
-解析错误发送失败。调度器每地址最多 900ms、最多三个地址，延迟不包含 DNS 及此前
-地址失败耗时。指标应命名“TCP 探测失败率”，不是 IP 丢包率。
-
 ## JSON、大小限制与浏览器边界
 
 ### 主控本地观测和公开数据
 
 `ServerSnapshot` 使用服务端实际登记的客户端与代理，`ClientKey` 对地域主控标识、用户、客户端标识及临时标志编码。临时运行标识和同名稳定标识互不合并。`TunnelSnapshot` 只在主控内部传递代理实例、计数和状态事件。这些类型不用于向 Agent 发送转发配置。
 
-`shared/public.go` 定义地域主控和 Overview 共用的公开节点、账单、套餐、历史和探测结果。主控在编码前应用可见性设置。总览重新解码允许的字段并改写地域及节点编号。未知字段、私有 FRP 观察、令牌、地址和内部探测目标均不会被转发。
+`shared/public.go` 定义地域主控和 Overview 共用的公开节点、账单、套餐和历史。主控在编码前应用可见性设置。总览重新解码允许的字段并改写地域及节点编号。未知字段、私有 FRP 观察、令牌和地址均不会被转发。
 
 ### 公网地址
 
@@ -150,9 +140,6 @@ unavailable、disabled、warming_up。fresh/stale 只能带匹配地址族的规
 | 单帧字节数 | 256 KiB，由连接的读限制执行 |
 | Facts/Metrics 的文本值 | 最多 1024 UTF-8 字节，不含换行和 NUL |
 | hello 请求 id | 最多 64 字节 |
-| task id | 最多 128 字节 |
-| probe target | 最多 256 字节 |
-| probe tasks | 最多 64 项，id 不重复 |
 
 解码使用标准库 `encoding/json`，由 `StrictJSON` 附加三条规则：拒绝未知字段、拒绝尾随的
 第二个 JSON 值、拒绝非法 UTF-8。主控的管理请求体和 Overview 的配置文件用同一个函数。

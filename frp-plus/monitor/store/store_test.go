@@ -104,22 +104,6 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 		t.Fatal("missing TSDB data directory", err)
 	}
 }
-func TestProbeFailureMeanTargetIsolationAndLatest(t *testing.T) {
-	s := openTest(t)
-	at := minute()
-	s.AcceptProbe("1", "task-a", at, 10)
-	s.AcceptProbe("1", "task-a", at.Add(time.Second), 30)
-	s.AcceptProbe("1", "task-a", at.Add(2*time.Second), -1)
-	s.AcceptProbe("1", "task-b", at, 800)
-	flush(t, s)
-	h, err := s.ProbeHistory(context.Background(), "1", "task-a", at, at.Add(2*time.Minute), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.Samples != 3 || h.Failures != 1 || h.LatencyMS == nil || *h.LatencyMS != -1 || *h.Points[0].LatencyMS != 20 || h.Points[1].LatencyMS != nil {
-		t.Fatal(h)
-	}
-}
 func TestReopenKeepsHistoryAndOneActiveInstance(t *testing.T) {
 	path := privateDir(t)
 	s := openPath(t, path, 30)
@@ -206,7 +190,7 @@ func TestQueryCancellationDoesNotChangeStorageHealth(t *testing.T) {
 	}
 	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	if _, err := s.ProbeHistory(ctx, "1", "task", at, at.Add(time.Minute), time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := s.History(ctx, "1", at, at.Add(time.Minute), time.Minute); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	if s.Status().Degraded {

@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -300,91 +299,12 @@ func (s *Store) RotateToken(ctx context.Context, id, hash string) error {
 	})
 }
 
-type probeDocument struct {
-	Version uint64            `json:"version"`
-	Nodes   []json.RawMessage `json:"nodes"`
-}
-
-func readProbes(tx *sql.Tx) ([]byte, error) {
-	var data []byte
-	err := tx.QueryRow("SELECT probe_json FROM settings WHERE id=1").Scan(&data)
-	return data, err
-}
-
-func (s *Store) ReadProbes(ctx context.Context) ([]byte, error) {
-	var data []byte
-	err := s.call(ctx, func(tx *sql.Tx) error { var err error; data, err = readProbes(tx); return err })
-	if err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-// WriteProbes stores a task document the admin API has already validated
-// against the current nodes. Only the version comparison is repeated, inside
-// the transaction, so the stored version grows even when the service's
-// in-memory copy failed to load.
-func (s *Store) WriteProbes(ctx context.Context, data []byte) error {
-	var doc, previous probeDocument
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("%w: invalid probe document", ErrInvalid)
-	}
-	return s.call(ctx, func(tx *sql.Tx) error {
-		old, err := readProbes(tx)
-		if err != nil {
-			return err
-		}
-		if err = json.Unmarshal(old, &previous); err != nil {
-			return err
-		}
-		if doc.Version <= previous.Version {
-			return ErrConflict
-		}
-		_, err = tx.Exec("UPDATE settings SET probe_json=? WHERE id=1", string(data))
-		return err
-	})
-}
-
 func (s *Store) DeleteNode(ctx context.Context, id string) error {
 	return s.call(ctx, func(tx *sql.Tx) error {
 		if _, err := readNode(tx, id); err != nil {
 			return err
 		}
-		data, err := readProbes(tx)
-		if err != nil {
-			return err
-		}
-		var doc probeDocument
-		if err = json.Unmarshal(data, &doc); err != nil {
-			return err
-		}
-		kept := make([]json.RawMessage, 0, len(doc.Nodes))
-		for _, entry := range doc.Nodes {
-			var ref struct {
-				AgentID string `json:"agent_id"`
-			}
-			if err = json.Unmarshal(entry, &ref); err != nil {
-				return err
-			}
-			if ref.AgentID != id {
-				kept = append(kept, entry)
-			}
-		}
-		if len(kept) != len(doc.Nodes) {
-			if doc.Version == ^uint64(0) {
-				return errors.New("probe version exhausted")
-			}
-			doc.Version++
-			doc.Nodes = kept
-			data, err = json.Marshal(doc)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.Exec("UPDATE settings SET probe_json=? WHERE id=1", string(data)); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec("DELETE FROM nodes WHERE id=?", id)
+		_, err := tx.Exec("DELETE FROM nodes WHERE id=?", id)
 		return err
 	})
 }

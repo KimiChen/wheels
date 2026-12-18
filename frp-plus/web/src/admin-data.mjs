@@ -1,29 +1,8 @@
 import {value, quality} from "./format.mjs";
 export function fieldText(field) { const v = value(field); return typeof v === "string" || typeof v === "number" ? String(v) : quality(field); }
-const bounded = (text, max) => typeof text === "string" && text.trim() !== "" && new TextEncoder().encode(text).length <= max && !/[\0\r\n]/.test(text);
-function validTask(task) {
-  if (!task || !bounded(task.id, 128) || !bounded(task.name, 128) || !bounded(task.target, 256) || !Number.isSafeInteger(task.interval) || task.interval < 5 || task.interval > 3600) return false;
-  const target = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(task.target);
-  return Boolean(target && !/[\s/@\\]/.test(target[1] ?? target[2]) && Number(target[3]) >= 1 && Number(target[3]) <= 65535);
-}
-export function nextProbeDocument(current, rows, nodeIDs) {
-  if (current.version >= Number.MAX_SAFE_INTEGER) throw new Error("任务版本超出浏览器安全范围，请使用服务端配置工具处理。");
-  const nodes = new Map();
-  for (const row of rows) {
-    const task = {id: row.id.trim(), name: row.name.trim(), target: row.target.trim(), interval: Number(row.interval)};
-    if (!nodeIDs.has(row.agent_id)) throw new Error("请选择有效节点。");
-    if (!validTask(task)) throw new Error("检查任务：ID 与名称最多 128 字节，目标为 host:port（IPv6 加方括号），间隔为 5–3600 秒整数。");
-    if (!nodes.has(row.agent_id)) nodes.set(row.agent_id, []);
-    const tasks = nodes.get(row.agent_id);
-    if (tasks.some(item => item.id === task.id)) throw new Error("同一节点不能使用重复任务 ID。");
-    if (tasks.length >= 64) throw new Error("单节点最多配置 64 个探测任务。");
-    tasks.push(task);
-  }
-  return {version: current.version + 1, nodes: [...nodes].map(([agent_id, tasks]) => ({agent_id, tasks}))};
-}
 export function errorText(error) {
   if (error?.name === "AbortError") return "请求已取消，请重试。";
-  return ({400: "输入内容无效，请检查后重试。", 401: "管理会话已失效，请重新登录。", 403: "请求校验未通过，请重新登录后重试。", 404: "所选节点或功能不可用，请刷新。", 409: "配置已变更或存在冲突，请重新读取后再保存。", 413: "内容超过允许大小，请减少任务数量。", 429: "请求过于频繁，请稍后重试。", 503: "服务暂不可用或配置写入失败，请稍后重试。"})[error?.status] ?? "请求失败，请检查连接后重试。";
+  return ({400: "输入内容无效，请检查后重试。", 401: "管理会话已失效，请重新登录。", 403: "请求校验未通过，请重新登录后重试。", 404: "所选节点或功能不可用，请刷新。", 409: "配置已变更或存在冲突，请重新读取后再保存。", 413: "内容超过允许大小，请精简后重试。", 429: "请求过于频繁，请稍后重试。", 503: "服务暂不可用或配置写入失败，请稍后重试。"})[error?.status] ?? "请求失败，请检查连接后重试。";
 }
 
 // The CSRF token lives only in this instance; GitHub OAuth credentials stay on the server.

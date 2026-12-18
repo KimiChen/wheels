@@ -160,8 +160,6 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		methodNotAllowed(w, http.MethodGet, http.MethodPost)
-	case "probes":
-		s.handleAdminProbes(w, r)
 	default:
 		if strings.HasPrefix(path, "nodes/") {
 			s.mutateNode(w, r, strings.TrimPrefix(path, "nodes/"))
@@ -192,7 +190,6 @@ type adminSnapshot struct {
 	GeneratedAt      time.Time             `json:"generated_at"`
 	Nodes            []adminNode           `json:"nodes"`
 	CredentialsState string                `json:"credentials_state"`
-	ProbesState      string                `json:"probes_state"`
 	FRP              shared.ServerSnapshot `json:"frp"`
 }
 
@@ -255,10 +252,7 @@ func (s *Service) adminSnapshot() adminSnapshot {
 func (s *Service) adminSnapshotLocked() adminSnapshot {
 	now := time.Now()
 	public := s.snapshotFor(now, true)
-	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready", ProbesState: "ready"}
-	if s.taskError.Load() {
-		out.ProbesState = "degraded"
-	}
+	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready"}
 	if s.credentialError.Load() {
 		out.CredentialsState = "degraded"
 	}
@@ -360,9 +354,6 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 			return err
 		}
 		s.refreshCommitted()
-		if action == "" {
-			s.reloadTasks()
-		}
 		return nil
 	}()
 	if err != nil {
@@ -376,50 +367,6 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 	w.WriteHeader(204)
 }
 
-func (s *Service) handleAdminProbes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut {
-		methodNotAllowed(w, http.MethodGet, http.MethodPut)
-		return
-	}
-	if r.Method == http.MethodGet {
-		// Published probe books are immutable; copying one needs no config lock.
-		adminJSON(w, 200, probeDocument(s.tasks.Load()))
-		return
-	}
-	var input probeFile
-	if !decodeAdmin(w, r, &input) {
-		return
-	}
-	data, err := json.Marshal(input)
-	if err != nil {
-		http.Error(w, "probe configuration unavailable", 503)
-		return
-	}
-	// Hold the lock only for validation against the current nodes/version,
-	// durable mutation and publication; slow request/response bodies stay outside.
-	s.configMu.Lock()
-	next, err := s.validateTasks(input)
-	if err != nil {
-		s.configMu.Unlock()
-		http.Error(w, "invalid probes", 400)
-		return
-	}
-	if next.Version <= s.tasks.Load().Version {
-		s.configMu.Unlock()
-		http.Error(w, "increase version", 409)
-		return
-	}
-	if err := s.control.WriteProbes(s.ctx, data); err != nil {
-		s.configMu.Unlock()
-		controlError(w, r, err)
-		return
-	}
-	s.tasks.Store(next)
-	s.taskError.Store(false)
-	s.invalidateAdminSnapshot()
-	s.configMu.Unlock()
-	adminJSON(w, 200, probeDocument(next))
-}
 func (s *Service) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 	publicHeaders(w)
 	if s.admin == nil {

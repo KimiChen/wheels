@@ -167,13 +167,10 @@ def agent_init(args):
         private(stage / 'agent.toml', f'serverAddr = {toml_value(args.server_addr)}\nserverPort = {config["FRP_SERVER_PORT"]}\n'
                 f'clientID = {toml_value(args.client_id)}\nuser = {toml_value(args.user)}\nloginFailExit = false\n'
                 + render_auth(final) + render_telemetry(config, final, endpoint=args.monitor_url,
-                    ca_file="ca.crt" if ca else "", probes=args.probes,
-                    allow_private_probes=args.allow_private_probes))
+                    ca_file="ca.crt" if ca else ""))
         if ca:
             private(stage / 'ca.crt', ca.decode('utf-8'))
         private(stage / 'installation.json', installation_metadata(['agent']))
-    if args.allow_private_probes and not args.probes:
-        raise ValueError('--allow-private-probes requires --probes')
     return new_directory(args.directory, write)
 
 
@@ -512,8 +509,6 @@ def main():
     agent.add_argument('--client-id', required=True)
     agent.add_argument('--user', default='')
     agent.add_argument('--ca')
-    agent.add_argument('--probes', action='store_true')
-    agent.add_argument('--allow-private-probes', action='store_true')
     save = commands.add_parser('backup')
     save.add_argument('--directory', required=True)
     save.add_argument('--output', required=True)

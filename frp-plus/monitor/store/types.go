@@ -2,11 +2,7 @@
 // It never owns business traffic counters, connection state or online state.
 package store
 
-import (
-	"time"
-
-	"github.com/fatedier/frp/extension/frpmonitor/shared"
-)
+import "time"
 
 type Config struct {
 	// Path is a dedicated private directory, not a SQLite database file.
@@ -31,15 +27,6 @@ type Point struct {
 type HistoryResult struct {
 	StepSeconds int64   `json:"step_seconds"`
 	Points      []Point `json:"points"`
-}
-type ProbePoint = shared.ProbePoint
-type ProbeHistoryResult struct {
-	StepSeconds int64        `json:"step_seconds"`
-	Points      []ProbePoint `json:"points"`
-	LatestAt    *time.Time   `json:"latest_at"`
-	LatencyMS   *float64     `json:"latency_ms"`
-	Samples     int          `json:"samples"`
-	Failures    int          `json:"failures"`
 }
 type Status struct {
 	Degraded  bool   `json:"degraded"`

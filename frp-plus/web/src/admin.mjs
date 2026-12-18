@@ -1,4 +1,4 @@
-import {adminClient, nextProbeDocument, errorText, fieldText} from "./admin-data.mjs";
+import {adminClient, errorText, fieldText} from "./admin-data.mjs";
 import {settingsRequest, priceInput, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
@@ -9,7 +9,7 @@ import {createFRPView} from "./admin-frp.mjs";
 
 const $ = id => document.getElementById(id);
 const client = adminClient({onExpired: () => locked("管理会话已失效，请重新登录。")});
-let loggedIn = false, busy = false, snapshot = null, selectedID = null, poll = null, probes = null, probeEpoch = 0, pendingAction = null, refreshing = false, snapshotEpoch = 0, settingsRevision = null, settingsDirty = false;
+let loggedIn = false, busy = false, snapshot = null, selectedID = null, poll = null, pendingAction = null, refreshing = false, snapshotEpoch = 0, settingsRevision = null, settingsDirty = false;
 const cards = new Map();
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1), calendarDay = null;
 let settingsNeedsReload = false;
@@ -31,12 +31,12 @@ function showSecret(data) {
 }
 function locked(message = "请使用 GitHub 登录。", disabled = false) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
-  client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll); probeEpoch++;
-  snapshotEpoch++; snapshot = null; selectedID = null; probes = null; pendingAction = null;
+  client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll);
+  snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null;
   frp.clear();
   $("admin-login").textContent = "GitHub";
   $("agent-endpoint").textContent = "";
-  clearSecret(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren(); $("probe-rows").replaceChildren();
+  clearSecret(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren();
   $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("create-form").reset(); $("node-search").value = "";
   settingsNeedsReload = false; acknowledgedSettings.clear(); $("node-filter").value = "all";
   syncDirectoryFilters();
@@ -53,7 +53,7 @@ function locked(message = "请使用 GitHub 登录。", disabled = false) {
 async function unlocked() {
   loggedIn = true; $("login-panel").hidden = true; $("workspace").hidden = false; $("logout").hidden = false;
   notice("已登录，正在获取私有快照…");
-  await refreshNodes(); if (loggedIn) await loadProbes();
+  await refreshNodes();
   if (loggedIn) showView();
 }
 async function refreshNodes(force = false) {
@@ -67,7 +67,6 @@ async function refreshNodes(force = false) {
     renderNodes();
     frp.update(next.frp);
     $("agent-endpoint").textContent = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/agent/v1/ws`;
-    $("probe-health").hidden = next.probes_state !== "degraded";
     if (next.credentials_state === "degraded") notice("节点配置暂不可用，请检查服务端后再操作。", "error");
     else if (!document.querySelector("dialog[open]")) notice("");
     return next;
@@ -228,7 +227,7 @@ function showEditorPane(pane) {
 }
 function showView() {
   const view = location.hash.slice(1).split("/")[0];
-  const key = ["dashboard", "nodes", "probes", "frp"].includes(view) ? view : "dashboard";
+  const key = ["dashboard", "nodes", "frp"].includes(view) ? view : "dashboard";
   for (const panel of document.querySelectorAll("[data-admin-panel]")) panel.hidden = panel.dataset.adminPanel !== key;
   for (const link of document.querySelectorAll("[data-admin-view]")) {
     const selected = link.dataset.adminView === key;
@@ -276,45 +275,10 @@ async function mutation(action, success) {
   catch (error) { if (loggedIn) notice(error.userMessage || errorText(error), "error"); }
   finally { setBusy(false); clearTimeout(poll); if (loggedIn) poll = setTimeout(refreshNodes, 10000); }
 }
-async function loadProbes() {
-  if (!loggedIn) return;
-  const generation = ++probeEpoch;
-  $("probe-status").textContent = "正在读取任务配置…";
-  try {
-    const next = await client.request("/api/admin/v1/probes");
-    if (!loggedIn || generation !== probeEpoch) return;
-    probes = next; $("probe-rows").replaceChildren();
-    for (const node of next.nodes) for (const task of node.tasks) addProbe({...task, agent_id: node.agent_id});
-    $("probes-form").hidden = false; $("probe-status").textContent = "已读取任务清单。保存前请确认所有节点的任务。并发变更会拒绝覆盖。";
-  } catch (error) {
-    if (!loggedIn || generation !== probeEpoch) return;
-    if (error.status === 404) { probes = null; $("probes-form").hidden = true; $("probe-status").textContent = "探测任务暂不可用，请检查服务端配置后重新读取。"; }
-    else $("probe-status").textContent = `${errorText(error)}${probes ? " 保留未保存的编辑内容。" : " 尚未载入任务。"}`;
-  }
-}
-function addProbe(task = {}) {
-  const row = el("div", undefined, "wsk-panel fa-probe-row");
-  const field = (title, control) => {
-    const label = el("label", undefined, "wsk-field"); control.classList.add("wsk-control");
-    label.append(el("span", title, "wsk-label"), control); row.append(label); return control;
-  };
-  const node = el("select"); node.name = "agent_id"; node.required = true;
-  const empty = el("option", "选择节点"); empty.value = ""; node.append(empty);
-  for (const item of snapshot?.nodes ?? []) { const option = el("option", item.name); option.value = item.id; node.append(option); }
-  if (task.agent_id && !snapshot?.nodes.some(item => item.id === task.agent_id)) { const option = el("option", `已撤销节点 ${task.agent_id}`); option.value = task.agent_id; node.append(option); }
-  node.value = task.agent_id ?? selectedID ?? ""; field("执行节点", node);
-  for (const [key, label, max, placeholder] of [["id", "任务 ID", 128, "稳定任务标识"], ["name", "公开名称", 128, "公开标签"], ["target", "私有目标", 256, "host:port"], ["interval", "间隔 / 秒", 4, "5–3600"]]) {
-    const input = el("input"); input.name = key; input.required = true; input.autocomplete = "off"; input.maxLength = max; input.placeholder = placeholder;
-    input.value = task[key] ?? (key === "interval" ? "30" : "");
-    if (key === "interval") { input.type = "number"; input.min = "5"; input.max = "3600"; input.step = "1"; }
-    field(label, input);
-  }
-  const remove = el("button", "移除", "wsk-button wsk-secondary"); remove.type = "button"; remove.addEventListener("click", () => { row.remove(); $("probe-add").focus(); }); row.append(remove); $("probe-rows").append(row); return row;
-}
 function requestConfirmation(kind) {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;
   pendingAction = {kind, id: node.id, name: node.name}; $("confirm-action").hidden = false;
-  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需在节点更新令牌文件并重新连接监控。` : `确认撤销「${node.name}」？将删除该节点的资料、账本和探测任务，重新接入需新建节点。`;
+  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需在节点更新令牌文件并重新连接监控。` : `确认撤销「${node.name}」？将删除该节点的资料和账本，重新接入需新建节点。`;
   $("confirm-yes").textContent = kind === "rotate" ? "确认轮换" : "确认撤销"; $("confirm-yes").focus();
 }
 function loadSettings(node) {
@@ -451,15 +415,6 @@ for (const button of document.querySelectorAll("[data-editor-pane]")) button.add
 window.addEventListener("hashchange", showView); showView();
 $("node-search").addEventListener("input", filterNodes);
 $("node-filter").addEventListener("change", filterNodes);
-$("probes-reload").addEventListener("click", () => mutation(loadProbes));
-$("probe-add").addEventListener("click", () => { const row = addProbe(); row.querySelector("input").focus(); });
-$("probes-form").addEventListener("submit", event => {
-  event.preventDefault(); if (!probes) return;
-  let next;
-  try { const rows = [...$("probe-rows").children].map(row => Object.fromEntries([...row.querySelectorAll("input,select")].map(input => [input.name, input.value]))); next = nextProbeDocument(probes, rows, new Set((snapshot?.nodes ?? []).map(node => node.id))); }
-  catch (error) { $("probe-status").textContent = error.message; return; }
-  mutation(async () => { probes = await client.request("/api/admin/v1/probes", {method: "PUT", body: next}); $("probe-status").textContent = "任务清单已保存。已接入且开启探测的节点将接收新清单。"; }, "探测任务已保存。");
-});
 window.addEventListener("pagehide", () => locked());
 window.addEventListener("pageshow", event => { if (event.persisted) boot(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && loggedIn) refreshNodes(); });

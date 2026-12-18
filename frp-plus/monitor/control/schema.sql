@@ -37,11 +37,6 @@ CREATE TABLE nodes (
  updated_at_ms INTEGER NOT NULL,
  token_sha256 TEXT NOT NULL UNIQUE CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*')
 );
-CREATE TABLE settings (
- id INTEGER PRIMARY KEY CHECK (id=1),
- probe_json TEXT NOT NULL CHECK (json_valid(probe_json) AND json_type(probe_json)='object')
-);
-INSERT INTO settings(id,probe_json) VALUES (1,'{"version":1,"nodes":[]}');
 -- Tunnel history.
 CREATE TABLE tunnels (
  tunnel_id INTEGER PRIMARY KEY AUTOINCREMENT,

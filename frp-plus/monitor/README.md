@@ -73,7 +73,7 @@ monitor:
 
 `.env` 只供 `local.py` / `ops.py` 初始化和构建工具使用；这些工具读取顺序是默认值 →
 子项目 `.env` → 进程环境变量，生成 TOML 后不会继续联动。已有安装修改实际运行配置并
-重启。节点、套餐与探测属于 SQLite 业务数据，通过管理界面即时修改，不回写启动配置。
+重启。节点与套餐属于 SQLite 业务数据，通过管理界面即时修改，不回写启动配置。
 
 参考：[哪吒配置加载源码](https://github.com/nezhahq/nezha/blob/master/model/config.go)、
 [哪吒 TSDB 目录开关](https://nezha.wiki/guide/q15.html)。哪吒的 `NZ_` 环境变量映射和配置
@@ -86,7 +86,6 @@ monitor:
 | 表 | 内容 |
 |---|---|
 | `nodes` | 主机资料、公开策略、费用、套餐、今日及周期用量、计数器基线、令牌摘要和修订号 |
-| `settings` | 探测任务及版本 |
 | `frps_client_events` | 服务端客户端上下线、原生事件序号、缺失事件数和临时身份标记 |
 | `tunnels` 及 `tunnel_*` | 服务端代理身份、实例、代际、采集源、事件及清理位置 |
 
@@ -102,13 +101,13 @@ monitor:
 节点令牌由至少 32 个随机字节进行无填充 base64url 编码；`token_sha256` 只保存该
 编码文本的 SHA256 小写摘要。创建和轮换响应仅返回一次明文，读取接口不返回令牌或摘要。
 不复用 FRP/OIDC/Dashboard 凭据。轮换关闭旧监控连接，包括尚未完成 hello 的连接；
-删除节点同时清理其探测配置，公开列表和历史入口立即不再提供该节点。
+删除节点后，公开列表和历史入口立即不再提供该节点。
 原生 FRP 连接与凭据不随监控凭据操作改变。
 
 客户端连接 `/agent/v1/ws`，通过 `Authorization: Bearer <token>` 握手，禁止浏览器 Origin。
 节点归属由数据库凭据确定，正文不允许注册或指定节点。先完成 `hello`，再发送 `report`；
-同一节点的新连接顶替旧连接。Agent 在 `hello` 里说明是否执行探测，主控只向执行探测的连接下发任务。
-每条连接按消息数限速：普通连接每秒 6 条、突发 16 条，执行探测的连接每秒 40 条、突发 80 条。
+同一节点的新连接顶替旧连接。握手之后主控只发送心跳，不再下发任何数据帧。
+每条连接按消息数限速：每秒 6 条、突发 16 条。
 
 ## 节点地址来源
 
@@ -153,7 +152,7 @@ SQLite 只保留当前日和当前套餐周期；跨边界覆盖旧值，不保�
 下一次成功的计数器批次可以从持久基线恢复。重启恢复累计，不恢复在线状态。
 流量使用精确整数和十进制字符串，不能把未知数据当成零或服务商账单。
 
-## 可选历史与探测
+## 可选历史
 
 `historyDataPath` 默认空，历史关闭；填写目录后在主控进程内运行
 VictoriaMetrics `lib/storage`，不启动额外服务或端口。主控配置 `retentionDays` 默认 7，
@@ -162,23 +161,6 @@ VictoriaMetrics `lib/storage`，不启动额外服务或端口。主控配置 `r
 TSDB 以浮点数保存曲线指标，不能替代 SQLite 的精确套餐账本。实现细节见
 [store/README.md](store/README.md)。
 
-探测完整文档通过管理接口读写，保存到 `settings.probe_json`：
-
-```json
-{
-  "version": 1,
-  "nodes": [{
-    "agent_id": "1",
-    "tasks": [{"id": "public-service", "name": "服务连通性", "target": "probe.example.invalid:443", "interval": 5}]
-  }]
-}
-```
-
-示例目标不可直接运行。只允许已知节点；每节点最多 64 项，间隔 5–3600 秒。
-修改时递增版本并提交完整列表，空列表清空。旧版本在途结果丢弃，未知任务和未来版本
-拒绝。目标变化使用新的内部任务摘要，避免串接不同目标的历史。
-agent 仍会校验解析后的 IP；主控任务配置不能绕过 agent 的目标授权策略。
-
 ## 实时与历史 API
 
 `GET /api/public/v1/nodes` 返回 `{nodes, generated_at}`；`GET /events/public` 立即及每两秒
@@ -186,7 +168,7 @@ agent 仍会校验解析后的 IP；主控任务配置不能绕过 agent 的目�
 API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理 SSE 独立最多 64 并发，
 互不挤占；管理 SSE 每秒重验会话。管理快照每秒统一投影和编码，GET/SSE 共享缓存；
 配置修改使旧缓存立即失效，JSON 编码及网络读写不占用配置锁。后台配置刷新持配置锁读取
-数据库并应用，与管理写入串行，读到的不会早于已提交的写入，因此不会恢复已撤销的凭据或旧探测任务。
+数据库并应用，与管理写入串行，读到的不会早于已提交的写入，因此不会恢复已撤销的凭据。
 隐藏节点不进入公开列表或公开历史接口。
 
 公网部署的来源限额由 nginx 执行，见 [反代模板](../packaging/nginx.conf.example) 与
@@ -204,8 +186,8 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发，管理
 实时 uint64 与费用最小单位、流量字节值使用十进制字符串，缺样为 null。
 
 `GET /api/public/v1/nodes/{id}/history?window=1h` 的窗口支持 `1h/6h/24h/7d`，`window` 是唯一参数，其他参数或重复的 `window` 返回 400；
-对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数、字段均值，
-以及探测公开标签、延迟、失败率和最新结果；不再从历史接口提供今日流量。
+对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数和字段均值；
+不从历史接口提供今日流量。
 历史查询最多 8 个并发、请求预算 2 秒，匿名访问仍受节点公开策略约束。
 
 ## GitHub 管理登录与 API
@@ -238,9 +220,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
 | `POST /api/admin/v1/nodes/{id}/rotate` | 返回新的一次性节点 token |
-| `DELETE /api/admin/v1/nodes/{id}` | 删除节点及其探测配置 |
-| `GET /api/admin/v1/probes` | 当前完整探测文档 |
-| `PUT /api/admin/v1/probes` | 提交版本递增的完整探测文档 |
+| `DELETE /api/admin/v1/nodes/{id}` | 删除节点 |
 
 配置和计费修改写入 SQLite，不改外部 JSON 文件。修订冲突返回 409，未知节点 404，
 未登录 401，同源/CSRF 拒绝 403，非法输入 400，存储不可用 503。

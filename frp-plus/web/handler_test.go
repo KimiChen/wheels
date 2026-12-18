@@ -173,7 +173,7 @@ func TestComposedPageDOM(t *testing.T) {
 	}{
 		{"/", []string{"main", "search-toggle", "node-search-dialog", "node-search", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
 		{"/node/1", []string{"main", "node-empty", "node-detail", "node-history", "connection-notice"}},
-		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "probes-form", "frp-live", "create-form", "settings-form", "secret-token", "admin-node-row"}},
+		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "frp-live", "create-form", "settings-form", "secret-token", "admin-node-row"}},
 	}
 	idAttribute := regexp.MustCompile(`\s+id="([^"]+)"`)
 	h := Handler()
@@ -230,7 +230,7 @@ func TestComposedAdminInitialState(t *testing.T) {
 			t.Errorf("%s is exposed before authentication resolves", id)
 		}
 	}
-	for _, panel := range []string{"dashboard", "nodes", "probes", "frp"} {
+	for _, panel := range []string{"dashboard", "nodes", "frp"} {
 		opening := htmlElement(t, body, "section", "data-admin-panel", panel)
 		if hidden.MatchString(opening) != (panel != "dashboard") {
 			t.Errorf("unexpected initial visibility of admin panel %s", panel)

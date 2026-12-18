@@ -158,7 +158,6 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 	}{
 		{http.MethodPost, "nodes", `{"name":"Second"}`, 201, false},
 		{http.MethodPost, "nodes/1/reset-traffic", `{"config_revision":1}`, 200, false},
-		{http.MethodPut, "probes", `{"version":2,"nodes":[]}`, 200, false},
 		{http.MethodPost, "nodes/1/rotate", "", 200, true},
 		{http.MethodDelete, "nodes/1", "", 204, true},
 	} {
@@ -173,8 +172,6 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 			switch tc.path {
 			case "nodes":
 				s.createNode(w, r)
-			case "probes":
-				s.handleAdminProbes(w, r)
 			default:
 				s.mutateNode(w, r, strings.TrimPrefix(tc.path, "nodes/"))
 			}

@@ -29,7 +29,7 @@ python3 scripts/ops.py server-init \
 ```
 
 目标目录必须不存在，父目录必须存在。工具生成0700目录和0600文件，
-独立随机生成 FRP token，初始化空节点列表和探测配置到 `control.sqlite`。它默认绑定
+独立随机生成 FRP token，初始化空节点列表到 `control.sqlite`。它默认绑定
 `0.0.0.0`，可用 `--bind` 改为其他IP。FRP端口和监控TLS端口各自配置防火墙。
 原生 Dashboard 和独立的 `metricsServer` 默认关闭。Plus 主机采集和 FRP 连接页均可独立工作。
 如果需要原生 Prometheus 采集，建议将 `metricsServer.addr` 保持为回环地址，设置独立的端口和凭据。
@@ -100,8 +100,7 @@ python3 scripts/ops.py agent-init \
 ```
 
 上例域名是占位符。端口默认来自解压目录的 `.env`。私有CA增加 `--ca /secure/input/ca.crt`。
-不指定则使用系统CA。工具不跳过证书验证。TCP探测通过 `--probes` 启用，确需探测私网时再
-增加 `--allow-private-probes`。链路本地/元数据等保留地址仍拒绝。代理和visitor配置按原生FRP
+不指定则使用系统CA。工具不跳过证书验证。代理和visitor配置按原生FRP
 语法追加到 `agent.toml`。接入配置使用文件引用，不在TOML写明文token。
 
 ## systemd

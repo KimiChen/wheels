@@ -29,7 +29,6 @@ try {
     "dashboard",
     "frp",
     "nodes",
-    "probes",
   ]);
   assert.match(await page.locator("#frps-dashboard").innerText(), /在线 frpc/);
   await visible("#calendar-days button");
@@ -111,26 +110,6 @@ try {
   await visible("#frps-dashboard");
   await layout();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  report.stage = "probes";
-  await navigate("probes");
-  await page.locator("#probe-add").click();
-  await page.locator("#probe-rows select").selectOption("1");
-  for (const [field, value] of Object.entries({
-    id: "probe",
-    name: "example",
-    target: "example.invalid:443",
-  }))
-    await page.locator(`#probe-rows [name=${field}]`).fill(value);
-  async function saveProbes() {
-    const response = page.waitForResponse(
-      (r) => r.url().endsWith("/probes") && r.request().method() === "PUT",
-    );
-    await page.locator("#probes-form [type=submit]").click();
-    assert.equal((await response).status(), 200);
-  }
-  await saveProbes();
-  await page.locator("#probe-rows button").click();
-  await saveProbes();
   report.stage = "node_create";
   await navigate("nodes");
   await page.locator(".fa-onboard summary").click();
