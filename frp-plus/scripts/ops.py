@@ -541,8 +541,10 @@ def main():
             else:
                 print(f'Created private {args.action} output.')
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as exc:
-        # Never echo paths/configuration details from parser/SQLite errors containing credentials.
-        print(f'frp-plus operations failed ({type(exc).__name__}); check input format, permissions and destination.', file=sys.stderr)
+        # Print the reason. Errors raised here carry fixed text; operating-system,
+        # parser and SQLite errors name a path, a position or a field. Credentials
+        # live in separate files and never reach these messages.
+        print(f'frp-plus operations failed: {type(exc).__name__}: {exc}', file=sys.stderr)
         return 1
     return 0
 

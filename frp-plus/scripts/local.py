@@ -275,5 +275,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, sqlite3.Error) as exc:
-        print(f"frp-plus local initialization failed ({type(exc).__name__}); check configuration and private file permissions.", file=sys.stderr)
+        # Print the reason: the messages hold fixed text, paths or a port value, never a credential.
+        print(f"frp-plus local initialization failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         raise SystemExit(1)
