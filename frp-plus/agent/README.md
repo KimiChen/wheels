@@ -14,9 +14,6 @@ iface = ""
 # 出口地址查询独立于主机指标，显式启用才会请求外部 HTTPS 服务。
 [telemetry.publicIP]
 enabled = true
-intervalSeconds = 1800
-timeoutSeconds = 5
-roundTimeoutSeconds = 10
 # endpoints = ["https://address.example.invalid/ip"]
 ```
 
@@ -43,11 +40,10 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 后改用所列候选源，支持纯 IP 文本及含唯一 `ip=` 行的 trace 文本。最多 8 个 HTTPS 源，
 每次响应最多 4 KiB；拒绝地址族不符、私网、CGNAT、回环、链路本地、文档及保留地址。
 
-正常刷新默认为 1800 秒，各族独立调度并加入约 ±10% 抖动。失败后从 30 秒指数退避至最多
-10 分钟，且不会超过配置的正常间隔；单族故障不会令另一族额外频繁查询或延迟成功结果的上报。
-`intervalSeconds` 可设为 30–86400，`timeoutSeconds` 为 1–30，`roundTimeoutSeconds` 为
-1–60；请求超时不能超过整轮预算。默认单请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和
-全部候选重试均受可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
+这一段只有 `enabled` 和 `endpoints` 两个配置项，查询节奏固定：每 30 分钟刷新一次，各族独立调度
+并加入约 ±10% 抖动；失败后从 30 秒指数退避至最多 10 分钟。单族故障不会令另一族额外频繁查询
+或延迟成功结果的上报。单次请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和全部候选重试均受
+可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
 
 每个地址族只保留最近一次查到的地址，通过 `network.addresses` 消息发送：查到新地址时发送，
 每条新连接开始时再发送一次。还没有查到任何地址时不发送，未启用查询的 Agent 因此从不发送。

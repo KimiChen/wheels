@@ -19,6 +19,14 @@ import (
 
 const responseLimit = 4096
 
+// The schedule is fixed. An egress address rarely changes, and a query that
+// needs longer than this has failed for every practical purpose.
+const (
+	refreshInterval = 30 * time.Minute
+	requestTimeout  = 5 * time.Second
+	roundBudget     = 10 * time.Second
+)
+
 var defaultEndpoints = []string{
 	"https://www.cloudflare.com/cdn-cgi/trace",
 	"https://api64.ipify.org",
@@ -32,22 +40,23 @@ type Engine struct {
 	clients   [2]*http.Client
 	mu        sync.Mutex
 	latest    shared.NetworkSnapshot
-	clock     func() time.Time
-	jitter    func(time.Duration) time.Duration
+	// timeout bounds one request and budget one round over every endpoint.
+	timeout, budget time.Duration
+	clock           func() time.Time
+	jitter          func(time.Duration) time.Duration
 }
 
-// New expects a completed configuration. Nil and disabled ones never query.
+// New never queries for a nil or disabled configuration.
 func New(cfg *shared.PublicIPConfig) *Engine {
-	e := &Engine{endpoints: defaultEndpoints, clock: time.Now, jitter: jitter}
+	e := &Engine{endpoints: defaultEndpoints, timeout: requestTimeout, budget: roundBudget, clock: time.Now, jitter: jitter}
 	if cfg != nil {
 		e.cfg = *cfg
 	}
 	if len(e.cfg.Endpoints) != 0 {
 		e.endpoints = e.cfg.Endpoints
 	}
-	timeout := time.Duration(e.cfg.TimeoutSeconds) * time.Second
 	for i, network := range []string{"tcp4", "tcp6"} {
-		dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Resolver: &net.Resolver{PreferGo: true}}
+		dialer := &net.Dialer{Timeout: requestTimeout, KeepAlive: 30 * time.Second, Resolver: &net.Resolver{PreferGo: true}}
 		transport := &http.Transport{
 			// Proxy deliberately remains nil: the service observes this host's
 			// direct egress even if HTTP_PROXY/HTTPS_PROXY is set.
@@ -55,14 +64,14 @@ func New(cfg *shared.PublicIPConfig) *Engine {
 				return dialer.DialContext(ctx, network, addr)
 			},
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout:    timeout,
-			ResponseHeaderTimeout:  timeout,
+			TLSHandshakeTimeout:    requestTimeout,
+			ResponseHeaderTimeout:  requestTimeout,
 			MaxResponseHeaderBytes: 8192,
 			DisableCompression:     true,
 			MaxIdleConnsPerHost:    1,
 			IdleConnTimeout:        30 * time.Second,
 		}
-		e.clients[i] = &http.Client{Transport: transport, Timeout: timeout,
+		e.clients[i] = &http.Client{Transport: transport, Timeout: requestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return e
@@ -107,7 +116,7 @@ func (e *Engine) Run(ctx context.Context, notify func()) {
 			} else if failures[family] < 6 {
 				failures[family]++
 			}
-			next[family] = now.Add(e.jitter(retryDelay(time.Duration(e.cfg.IntervalSeconds)*time.Second, failures[family])))
+			next[family] = now.Add(e.jitter(retryDelay(failures[family])))
 		}
 		// A healthy IPv4 keeps its 30-minute cadence even when a missing
 		// IPv6 route is using the shorter retry schedule, and vice versa.
@@ -125,9 +134,11 @@ func (e *Engine) Run(ctx context.Context, notify func()) {
 	}
 }
 
-func retryDelay(interval time.Duration, failures uint) time.Duration {
+// retryDelay is the wait before a family's next query: the ordinary refresh
+// after a success, otherwise 30 seconds doubling up to 10 minutes.
+func retryDelay(failures uint) time.Duration {
 	if failures == 0 {
-		return interval
+		return refreshInterval
 	}
 	if failures > 6 {
 		failures = 6
@@ -136,17 +147,14 @@ func retryDelay(interval time.Duration, failures uint) time.Duration {
 	if retry > 10*time.Minute {
 		retry = 10 * time.Minute
 	}
-	if retry < interval {
-		return retry
-	}
-	return interval
+	return retry
 }
 
 // round queries the wanted families side by side and reports which of them
 // answered. A family publishes as soon as it has an address; one that fails
 // keeps the address it found earlier.
 func (e *Engine) round(ctx context.Context, notify func(), wanted [2]bool) [2]bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.cfg.RoundTimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, e.budget)
 	defer cancel()
 	type outcome struct {
 		family  int
@@ -191,7 +199,7 @@ func (e *Engine) query(ctx context.Context, family int) (string, bool) {
 		if ctx.Err() != nil {
 			break
 		}
-		attempt, cancel := context.WithTimeout(ctx, time.Duration(e.cfg.TimeoutSeconds)*time.Second)
+		attempt, cancel := context.WithTimeout(ctx, e.timeout)
 		value, ok := request(attempt, e.clients[family], endpoint, family)
 		cancel()
 		if ok {
@@ -255,7 +263,7 @@ func parse(data []byte, family int) (string, bool) {
 func jitter(base time.Duration) time.Duration {
 	var b [1]byte
 	_, _ = rand.Read(b[:])
-	// 90–110% spreads startup-aligned nodes without shortening the ordinary
-	// 30-second minimum by more than its documented scheduling jitter.
+	// 90–110% spreads startup-aligned nodes without shortening the 30-second
+	// first retry by more than a tenth.
 	return base*9/10 + time.Duration(b[0])*base/1275
 }

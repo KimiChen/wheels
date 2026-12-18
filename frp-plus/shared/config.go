@@ -20,12 +20,9 @@ type AgentConfig struct {
 	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
 }
 
-func (c *AgentConfig) Complete() error {
-	if err := c.PublicIP.Complete(); err != nil {
-		return err
-	}
-	return c.Validate()
-}
+// Complete has no defaults to fill. The native loader completes every section
+// of the frpc configuration the same way, so telemetry answers the same call.
+func (c *AgentConfig) Complete() error { return c.Validate() }
 
 func (c AgentConfig) Validate() error {
 	if err := c.PublicIP.Validate(); err != nil {

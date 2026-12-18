@@ -125,8 +125,8 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 IPv4 映射地址都不合法，收到后连接关闭。地址消息不更新资源指标时间。Agent 还没有
 查到地址时不发送此消息。
 
-`AgentConfig.publicIP` 是显式本地启动配置，缺省/关闭不查询；默认 1800 秒、单次 5 秒、
-一轮 10 秒，最多八个无凭据/查询/片段的 HTTPS 服务地址。出口地址表示出站观察，不证明 FRP
+`AgentConfig.publicIP` 是显式本地启动配置，只有 `enabled` 和 `endpoints` 两项，缺省/关闭不查询；
+`endpoints` 最多八个无凭据/查询/片段的 HTTPS 服务地址，查询间隔和超时是固定值。出口地址表示出站观察，不证明 FRP
 入站可达。此 DTO 只投影到管理员 API/SSE，不进入公开 DTO。
 
 ### 通用边界

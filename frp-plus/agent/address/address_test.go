@@ -26,11 +26,10 @@ func answer(body string) roundTrip {
 	return func(*http.Request) (*http.Response, error) { return reply(body), nil }
 }
 
-// enabled is the section as the agent holds it once its configuration is complete.
 func enabled(t *testing.T) *shared.PublicIPConfig {
 	t.Helper()
 	cfg := &shared.PublicIPConfig{Enabled: true}
-	if err := cfg.Complete(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	return cfg
@@ -141,7 +140,7 @@ func TestFirstFailureLeavesAddressUnknown(t *testing.T) {
 
 func TestFastFamilyPublishesBeforeSlowFamilyAndRoundBudget(t *testing.T) {
 	e := fakeEngine(t)
-	e.cfg.RoundTimeoutSeconds, e.cfg.TimeoutSeconds = 1, 1
+	e.budget, e.timeout = time.Second, time.Second
 	e.endpoints = []string{"https://one.example.invalid/", "https://two.example.invalid/"}
 	e.clients[1].Transport = roundTrip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })
 	changes := make(chan shared.NetworkSnapshot, 8)
@@ -211,7 +210,7 @@ func TestFailedFamilyRetriesWithoutRefreshingHealthyFamily(t *testing.T) {
 		return reply("2606:4700:4700::1111"), nil
 	})
 	e.jitter = func(base time.Duration) time.Duration {
-		if base == 1800*time.Second {
+		if base == refreshInterval {
 			return time.Hour
 		}
 		return 5 * time.Millisecond
@@ -338,11 +337,8 @@ func TestDialAddressFamiliesAndRetrySchedule(t *testing.T) {
 		t.Fatal("IPv6 query silently used IPv4")
 	}
 	for failures, want := range []time.Duration{1800 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second, 480 * time.Second, 600 * time.Second, 600 * time.Second} {
-		if got := retryDelay(1800*time.Second, uint(failures)); got != want {
+		if got := retryDelay(uint(failures)); got != want {
 			t.Fatalf("retry %d got %v want %v", failures, got, want)
 		}
-	}
-	if retryDelay(30*time.Second, 6) != 30*time.Second {
-		t.Fatal("retry exceeded configured refresh")
 	}
 }

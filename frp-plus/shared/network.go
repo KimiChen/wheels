@@ -8,36 +8,18 @@ import (
 
 // PublicIPConfig is an explicit local startup option. Nil and disabled configs
 // perform no outbound discovery. Queries do not reuse monitor credentials/CA.
+// Endpoints replaces the built-in query services; the schedule is fixed.
 type PublicIPConfig struct {
-	Enabled             bool     `json:"enabled,omitempty"`
-	IntervalSeconds     int      `json:"intervalSeconds,omitempty"`
-	TimeoutSeconds      int      `json:"timeoutSeconds,omitempty"`
-	RoundTimeoutSeconds int      `json:"roundTimeoutSeconds,omitempty"`
-	Endpoints           []string `json:"endpoints,omitempty"`
-}
-
-func (c *PublicIPConfig) Complete() error {
-	if c == nil {
-		return nil
-	}
-	if c.IntervalSeconds == 0 {
-		c.IntervalSeconds = 1800
-	}
-	if c.TimeoutSeconds == 0 {
-		c.TimeoutSeconds = 5
-	}
-	if c.RoundTimeoutSeconds == 0 {
-		c.RoundTimeoutSeconds = 10
-	}
-	return c.Validate()
+	Enabled   bool     `json:"enabled,omitempty"`
+	Endpoints []string `json:"endpoints,omitempty"`
 }
 
 func (c *PublicIPConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
-	if c.IntervalSeconds < 30 || c.IntervalSeconds > 86400 || c.TimeoutSeconds < 1 || c.TimeoutSeconds > 30 || c.RoundTimeoutSeconds < 1 || c.RoundTimeoutSeconds > 60 || c.TimeoutSeconds > c.RoundTimeoutSeconds || len(c.Endpoints) > 8 {
-		return errors.New("invalid public IP discovery limits")
+	if len(c.Endpoints) > 8 {
+		return errors.New("at most 8 public IP endpoints")
 	}
 	seen := map[string]bool{}
 	for _, raw := range c.Endpoints {

@@ -62,8 +62,19 @@ func TestNetworkFrameStrictContract(t *testing.T) {
 
 func TestPublicIPStartupOptions(t *testing.T) {
 	c := &PublicIPConfig{Enabled: true}
-	if err := c.Complete(); err != nil || c.IntervalSeconds != 1800 || c.TimeoutSeconds != 5 || c.RoundTimeoutSeconds != 10 {
-		t.Fatal("invalid defaults", err)
+	if (*PublicIPConfig)(nil).Validate() != nil || c.Validate() != nil {
+		t.Fatal("an absent or bare section was rejected")
+	}
+	many := PublicIPConfig{Enabled: true}
+	for i := 0; i < 9; i++ {
+		many.Endpoints = append(many.Endpoints, "https://example.invalid/ip/"+string(rune('a'+i)))
+	}
+	if many.Validate() == nil {
+		t.Fatal("more than eight endpoints accepted")
+	}
+	many.Endpoints = many.Endpoints[:8]
+	if many.Validate() != nil {
+		t.Fatal("eight endpoints rejected")
 	}
 	for _, raw := range []string{"http://example.invalid/ip", "https://user:secret@example.invalid/ip", "https://example.invalid/ip?token=secret", "https://example.invalid/ip?", "https://example.invalid/ip#fragment", "https://127.0.0.1/ip", "https://example.invalid:0/ip", "https://example.invalid:65536/ip", "https://example.invalid:/ip"} {
 		bad := *c
