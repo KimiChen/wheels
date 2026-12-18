@@ -33,7 +33,7 @@ CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_U
 PACKAGE_FILES = (
     "scripts/ops.py", "scripts/ops_checkpoint.py", "scripts/ops_history.py",
     "scripts/local.py", "monitor/control/schema.sql",
-    "packaging/README.md", "packaging/backup-set.example.json", "packaging/overview.example.json",
+    "packaging/README.md", "packaging/overview.example.json",
     "packaging/nginx.conf.example", "packaging/nginx-overview.conf.example",
     "packaging/nginx-vhost.conf.example", ".env.example",
 )

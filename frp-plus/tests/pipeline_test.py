@@ -268,7 +268,7 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn(".env", members)
             self.assertIn("scripts/ops.py", members)
             for name in ("scripts/ops_checkpoint.py", "scripts/ops_history.py",
-                         "packaging/overview.example.json", "packaging/backup-set.example.json", "monitor/control/schema.sql",
+                         "packaging/overview.example.json", "monitor/control/schema.sql",
                          "packaging/nginx-overview.conf.example", "packaging/nginx-vhost.conf.example"):
                 self.assertEqual(members[name], b"public operations fixture\n")
             self.assertIn("packaging/README.md", members)
