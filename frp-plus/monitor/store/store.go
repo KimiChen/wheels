@@ -28,7 +28,6 @@ var settingsOnce sync.Once
 var readMemoryLimit = platformMemoryLimit
 
 type event struct {
-	tunnel *tunnelSample
 	frps   *frpsSample
 	node   string
 	at     time.Time
@@ -47,9 +46,8 @@ type Store struct {
 	queryMu    sync.RWMutex
 	dropped    atomic.Uint64
 	failure    atomic.Pointer[string]
-	// Only the worker accesses the tunnel baselines and its bounded write batch.
-	tunnelBaselines map[string]tunnelBaseline
-	rows            []storage.MetricRow
+	// Only the worker accesses its bounded write batch.
+	rows []storage.MetricRow
 }
 
 func memoryBudget(limit uint64) (int, error) {
@@ -311,10 +309,6 @@ func (s *Store) consume(e event) {
 	}
 	if e.frps != nil {
 		s.consumeFRPS(*e.frps)
-		return
-	}
-	if e.tunnel != nil {
-		s.consumeTunnel(*e.tunnel)
 		return
 	}
 	// One row per report lets a query count samples even when every field is missing.

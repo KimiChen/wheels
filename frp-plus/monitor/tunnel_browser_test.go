@@ -12,12 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-// Actual Handler/authentication, SQLite and VictoriaMetrics. Native lifecycle
-// and counter samples are seeded; this test does not claim native forwarding.
+// Actual Handler/authentication, SQLite and VictoriaMetrics. The registry and
+// its counters are seeded; this test does not claim native forwarding.
 func TestTunnelBrowserEndToEnd(t *testing.T) {
 	helper, node := os.Getenv("FRP_TUNNEL_BROWSER_HELPER"), os.Getenv("FRP_BROWSER_NODE")
 	if helper == "" || node == "" {
@@ -42,19 +41,13 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	cfg.RetentionDays = 7
 	value := func(v string) *string { return &v }
 	now := time.Now()
-	epoch := "11111111-1111-4111-8111-111111111111"
-	old := shared.TunnelObject{InstanceID: "22222222-2222-4222-8222-222222222222", Identity: shared.TunnelIdentity{ServerID: "example", User: "demo", RawClientID: value("fixture-client"), RawName: "browser-tcp", Protocol: "tcp", Quality: "stable"}, State: shared.TunnelState{Status: "registered"}, Counters: shared.TunnelCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: epoch, Accounting: "stream_io", ByteScope: "forwarded_stream", Connections: value("1"), RXBytes: value("100"), TXBytes: value("50")}, CreatedAtMS: now.Add(-25 * time.Minute).UnixMilli()}
-	closed := old
-	closed.State.Status, closed.Counters.Connections = "closed", value("0")
-	closedAt := now.Add(-13 * time.Minute).UnixMilli()
-	closed.ClosedAtMS = &closedAt
-	current := old
-	current.InstanceID, current.CreatedAtMS = "33333333-3333-4333-8333-333333333333", now.Add(-12*time.Minute).UnixMilli()
+	counters := shared.ProxyCounters{Quality: "ok", ConnectionsQuality: "ok", Epoch: "11111111-1111-4111-8111-111111111111", Connections: value("1")}
+	registered := now.Add(-12 * time.Minute).UnixMilli()
 
 	port := uint16(18080)
 	provider := func() shared.ServerSnapshot {
 		at := time.Now()
-		c := current.Counters
+		c := counters
 		c.RXBytes = value(strconv.FormatInt(2840000+at.Sub(now).Milliseconds()*5, 10))
 		c.TXBytes = value(strconv.FormatInt(950000+at.Sub(now).Milliseconds(), 10))
 		return shared.ServerSnapshot{
@@ -64,7 +57,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 				{ClientID: "temporary-client", ConnectedAtMS: now.Add(-5 * time.Minute).UnixMilli(), DisconnectedAtMS: now.Add(-4 * time.Minute).UnixMilli()},
 			},
 			Proxies: []shared.ServerProxy{
-				{User: "demo", ClientID: "fixture-client", Name: "browser-tcp", Type: "tcp", InstanceID: current.InstanceID, CreatedAtMS: current.CreatedAtMS, Counters: c, Endpoints: []shared.FRPEndpoint{{Kind: "tcp", Source: "observed", Host: "127.0.0.1", Port: &port}}},
+				{User: "demo", ClientID: "fixture-client", Name: "browser-tcp", Type: "tcp", InstanceID: "33333333-3333-4333-8333-333333333333", CreatedAtMS: registered, Counters: c, Endpoints: []shared.FRPEndpoint{{Kind: "tcp", Source: "observed", Host: "127.0.0.1", Port: &port}}},
 			},
 			Events: []shared.ClientEvent{
 				{Sequence: 1, ClientID: "temporary-client", Temporary: true, Online: true, OccurredAtMS: now.Add(-5 * time.Minute).UnixMilli()},
@@ -73,26 +66,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 			},
 		}
 	}
-	initial := shared.TunnelSnapshot{
-		State: "ready", ProcessEpoch: epoch, CollectedAtMS: now.UnixMilli(),
-		FirstSequence: "1", LastSequence: "3", DroppedEvents: "0",
-		Objects: []shared.TunnelObject{closed, current},
-		Events: []shared.TunnelEvent{
-			{Sequence: "1", OccurredAtMS: old.CreatedAtMS, Code: "registered", Object: old},
-			{Sequence: "2", OccurredAtMS: closedAt, Code: "closed", Object: closed},
-			{Sequence: "3", OccurredAtMS: current.CreatedAtMS, Code: "registered", Object: current},
-		},
-	}
-	instanceProvider := func() shared.TunnelSnapshot {
-		v := initial
-		sample := provider()
-		active := current
-		active.Counters = sample.Proxies[0].Counters
-		v.CollectedAtMS = sample.GeneratedAt.UnixMilli()
-		v.Objects = []shared.TunnelObject{closed, active}
-		return v
-	}
-	s, err := StartWithTunnelProvider(context.Background(), cfg, provider, instanceProvider)
+	s, err := Start(context.Background(), cfg, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,31 +76,17 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	cookie, _ := login(t, s, "github-test")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	batch := control.TunnelBatch{CollectorEpoch: s.tunnelHistory.collector, ReceivedAtMS: now.UnixMilli(), Snapshot: initial}
-	mappings, err := s.control.IngestTunnels(ctx, batch)
-	if err != nil || len(mappings) != 2 || s.store == nil {
-		t.Fatal("cannot seed real tunnel stores", err)
+	if s.store == nil {
+		t.Fatal("cannot seed real trend store")
 	}
-	for _, mapping := range mappings {
-		for index := 0; index < 300; index++ {
-			c := old.Counters
-			c.RXBytes, c.TXBytes = value(strconv.Itoa(100+index*index*30+index*100)), value(strconv.Itoa(50+index*index*10+index*50))
-			at := now.Add(time.Duration(-660+index*2) * time.Second)
-			if mapping.NativeInstanceID == old.InstanceID {
-				at = at.Add(-13 * time.Minute)
-			}
-			if !s.store.AcceptTunnel(mapping.InstanceID, at, c) {
-				t.Fatal("history fixture was rejected")
-			}
-		}
-	}
+	key := shared.ClientKey(cfg.ServerID, "demo", "fixture-client", false)
 	for i := 0; i < 6; i++ {
 		at := now.Add(-time.Duration(6-i) * time.Minute)
 		rx, tx := float64(240+i*45), float64(100+i*20)
 		t0 := shared.ServerTotals{Connections: value(strconv.Itoa(i)), Proxies: 1, Counted: 1, Rated: 1, RXRate: &rx, TXRate: &tx}
-		for _, key := range []string{"", shared.ClientKey(cfg.ServerID, "demo", "fixture-client", false)} {
-			if !s.store.AcceptFRPSTotals(cfg.ServerID, key, at, time.Second, t0, 1) {
-				t.Fatal("cannot seed aggregate trends")
+		for _, scope := range [][2]string{{"", ""}, {key, ""}, {key, "browser-tcp"}} {
+			if !s.store.AcceptFRPSTotals(cfg.ServerID, scope[0], scope[1], at, time.Second, t0, 1) {
+				t.Fatal("cannot seed trends")
 			}
 		}
 	}
@@ -152,5 +112,5 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	if runErr != nil || !report.OK {
 		t.Fatalf("tunnel browser failed at safe stage %q", report.Stage)
 	}
-	t.Log("FRP registry, instance trends, credentials and session cleanup passed")
+	t.Log("FRP registry, three levels of trends, credentials and session cleanup passed")
 }

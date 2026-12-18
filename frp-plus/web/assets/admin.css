@@ -308,8 +308,7 @@
 .fp-events li { display: grid; grid-template-columns: minmax(4.5rem,auto) 1fr auto; align-items: center; gap: var(--space-8); padding: var(--space-12) 0; border-top: 1px solid var(--border); }
 .fp-events [data-online=true] { color: var(--success); }
 .fp-events [data-online=false] { color: var(--muted); }
-.fp-options { margin: var(--space-12) 0; }
-.fp-options select, #frp-aggregate-window { width: auto; max-width: 100%; text-overflow: ellipsis; }
+#frp-aggregate-window { width: auto; max-width: 100%; text-overflow: ellipsis; }
 .fp-plots { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-12); }
 .fa-tunnel-chart { margin: var(--space-16) 0; padding: var(--space-12); }
 .fa-tunnel-chart svg { display: block; width: 100%; height: 130px; fill: none; stroke: currentColor; stroke-width: 1.8; }

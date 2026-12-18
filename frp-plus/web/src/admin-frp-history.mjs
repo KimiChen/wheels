@@ -1,23 +1,21 @@
+import { chart, chartFrame, drawSeries, windows } from "./history-data.mjs";
 import {
-  createTunnelController,
+  volume as recorded,
+  rate,
+  clientTitle,
   storageLabels,
   qualityLabels,
-  stateLabels,
-  eventLabels,
-  accountingLabels,
-  scopeLabels,
-  tunnelChartRows,
-} from "./admin-tunnels-data.mjs";
-import { chart, chartFrame, drawSeries, windows } from "./history-data.mjs";
-import { volume as recorded, rate, clientTitle } from "./admin-frp-data.mjs";
+  trendRows,
+} from "./admin-frp-data.mjs";
 import { dateTimeText, el } from "./format.mjs";
 
 const when = (value) => dateTimeText(value, "未知");
-// A partly covered bucket still carries a usable mean; unknown and unsupported ones do not.
+// A partly covered bucket still carries a usable mean; an unknown one does not.
 const counted = (quality) => ["ok", "partial"].includes(quality);
 
-export function createTunnelPanel(root, { request }) {
-  const controller = createTunnelController({ request, onChange: render });
+// The stored side of the FRP page: the trend of the level on screen (the frps,
+// one frpc or one proxy) and, above the proxy level, frpc sign-ins and sign-outs.
+export function createHistoryPanel(root, { request }) {
   const button = (label, action) => {
     const node = el("button", label, "wsk-button wsk-secondary fa-small-button");
     node.type = "button";
@@ -27,7 +25,7 @@ export function createTunnelPanel(root, { request }) {
   function plot(title, series, history, window) {
     const figure = el("figure", undefined, "wsk-panel fa-tunnel-chart"),
       caption = el("figcaption", title);
-    const rows = tunnelChartRows(history, series);
+    const rows = trendRows(history, series);
     const result = chart(rows, series, {
       window,
       generatedAt: new Date(history.generated_at_ms).toISOString(),
@@ -52,18 +50,13 @@ export function createTunnelPanel(root, { request }) {
     for (const summary of result.summaries) figure.append(el("p", summary, "fa-muted"));
     return figure;
   }
-  function renderHistory(box, s = controller.state) {
-    if (!s.history) {
-      box.append(el("p", s.historyPending ? "正在读取趋势…" : "选择实例后读取趋势。", "fa-muted"));
-      return;
-    }
-    const h = s.history;
+  function renderHistory(box, h, window) {
     if (h.metric_storage.state === "disabled") {
       box.append(el("p", "本地域未启用时序存储。实时数据和上下线记录仍可查看。", "fa-muted"));
       return;
     }
-    const scope = h.accounting
-      ? `${accountingLabels[h.accounting]}，${scopeLabels[h.byte_scope]}。`
+    const scope = route.proxy
+      ? "按代理名称记录，重新登记后接续同一条曲线。"
       : "按当时登记的代理汇总，速率只统计有连续计数的实例。";
     box.append(
       el(
@@ -89,7 +82,7 @@ export function createTunnelPanel(root, { request }) {
           },
         ],
         h,
-        s.window,
+        window,
       ),
       plot(
         "平均连接数",
@@ -101,7 +94,7 @@ export function createTunnelPanel(root, { request }) {
           },
         ],
         h,
-        s.window,
+        window,
       ),
     );
     box.append(plots);
@@ -110,7 +103,7 @@ export function createTunnelPanel(root, { request }) {
     box.append(
       el(
         "p",
-        `本窗口 ${h.points.length} 个时间格，字节量部分覆盖 ${partial} 格，未知 ${unknown} 格。缺口字节量单列，不分摊到最后一个时间格。`,
+        `本窗口 ${h.points.length} 个时间格，字节量部分覆盖 ${partial} 格，未知 ${unknown} 格。`,
         "fa-muted",
       ),
     );
@@ -139,24 +132,6 @@ export function createTunnelPanel(root, { request }) {
     table.append(body);
     samples.append(table);
     box.append(samples);
-    if (h.gap_intervals.length) {
-      const gaps = el("details");
-      gaps.append(el("summary", `缺失与重置区间（${h.gap_intervals.length}）`));
-      const labels = {
-        collection_gap: "采样间隔缺失",
-        counter_reset: "计数重置",
-        collector_gap: "采集器缺失",
-        invalid_sample: "无效样本",
-      };
-      for (const gap of h.gap_intervals)
-        gaps.append(
-          el(
-            "p",
-            `${when(gap.from_ms)} — ${when(gap.to_ms)} · ${labels[gap.reason]} · ${qualityLabels[gap.quality]} · 期间已记账 ${recorded(gap.rx_recorded_bytes)} / ${recorded(gap.tx_recorded_bytes)}`,
-          ),
-        );
-      box.append(gaps);
-    }
   }
 
   let route = null,
@@ -165,11 +140,9 @@ export function createTunnelPanel(root, { request }) {
     timer;
   const sessions = el("section", null, "wsk-panel fp-section");
   sessions.id = "frp-client-events";
-  const trends = el("section", null, "wsk-panel fp-section");
-  trends.id = "frp-trends";
 
   async function loadSessions(cursor = "", background = false) {
-    if (!route || route.instance) return;
+    if (!route || route.proxy) return;
     const current = ++epoch;
     const { key } = route;
     const q = new URLSearchParams({ limit: "10" });
@@ -224,133 +197,27 @@ export function createTunnelPanel(root, { request }) {
     field.addEventListener("change", () => action(field.value));
     return field;
   }
-  function render() {
-    if (!route) return;
-    const active = trends.contains(document.activeElement) ? document.activeElement.id : null;
-    const s = controller.state;
-    const title = el("div", null, "fa-panel-heading");
-    title.append(el("h2", route.instance ? "代理流量与连接趋势" : "按代理查询历史"));
-    if (s.list)
-      title.append(
-        el("small", `更新于 ${when(s.history?.generated_at_ms ?? s.list.generated_at_ms)}`, "fp-caption"),
-      );
-    const body = el("div");
-    if (s.message) body.append(el("p", s.message, "fp-coverage"));
-    if (!s.list) {
-      if (s.pending) body.append(el("p", "正在读取代理记录…", "fa-muted"));
-    } else if (!s.list.items.length) {
-      body.append(el("p", "还没有匹配的历史实例，请在下次采样后刷新。", "fa-muted"));
-    } else {
-      if (!route.instance) {
-        const bar = el("div", null, "fa-actions fp-options");
-        const options = [
-          ["", "选择代理查看趋势与事件"],
-          ...s.list.items.map((t) => [
-            t.tunnel_id,
-            [t.raw_name, t.user, t.raw_client_id || "临时标识", `#${t.tunnel_id}`]
-              .filter(Boolean)
-              .join(" · "),
-          ]),
-        ];
-        const field = select("tunnel-choice", "历史代理", options, s.selected?.tunnel_id, (value) =>
-          controller.select(value),
-        );
-        field.options[0].disabled = true;
-        bar.append(field);
-        if (s.pageIndex > 0) bar.append(button("上一页", controller.previous));
-        if (s.list.next_cursor) bar.append(button("下一页", controller.next));
-        body.append(bar);
-      }
-      if (s.selected) {
-        const controls = el("div", null, "fa-actions fp-options");
-        if (s.instances.length) {
-          const instance = select(
-            "tunnel-instance",
-            "代理实例",
-            s.instances.map((i) => [
-              i.instance_id,
-              `第 ${i.generation} 代 · ${i.protocol.toUpperCase()} · ${stateLabels[i.state.status]}${i.freshness === "stale" && !i.closed_at_ms ? "（已过时）" : ""} · ${when(i.created_at_ms)}`,
-            ]),
-            s.instanceID,
-            controller.selectInstance,
-          );
-          controls.append(instance);
-          if (s.instanceCursor) controls.append(button("更早的实例", controller.moreInstances));
-          controls.append(
-            select(
-              "tunnel-window",
-              "趋势时段",
-              Object.entries(windows),
-              s.window,
-              controller.setWindow,
-            ),
-          );
-        }
-        body.append(controls);
-        if (!s.instanceID)
-          body.append(el("p", s.detailPending ? "正在读取代理实例…" : "请选择要查询的实例。", "fa-muted"));
-        else {
-          const history = el("div");
-          history.id = "tunnel-history";
-          renderHistory(history);
-          body.append(history, el("h3", "代理登记与关闭事件"));
-          if (s.events) {
-            const events = s.events;
-            body.append(
-              el(
-                "p",
-                `事件存储${storageLabels[events.event_storage.state]} · 保留 ${events.event_storage.retention_days} 天${events.events_pruned ? " · 部分旧记录已清理" : ""}`,
-                "fa-muted",
-              ),
-            );
-            const list = el("ol", null, "fp-events");
-            list.id = "tunnel-events";
-            for (const event of events.items) {
-              const li = el("li");
-              li.append(
-                el("strong", eventLabels[event.code]),
-                el("span", event.state ? stateLabels[event.state.status] : "—"),
-                el(
-                  "time",
-                  event.time_basis === "native"
-                    ? when(event.occurred_at_ms)
-                    : `观察于 ${when(event.received_at_ms)}`,
-                  "fp-caption",
-                ),
-              );
-              list.append(li);
-            }
-            body.append(list);
-            if (!events.items.length) body.append(el("p", "此实例暂无保留事件。", "fa-muted"));
-            if (events.next_cursor) body.append(button("更早的代理事件", controller.moreEvents));
-          } else if (s.detailPending) body.append(el("p", "正在读取事件…", "fa-muted"));
-        }
-      }
-    }
-    trends.replaceChildren(title, body);
-    if (active) trends.querySelector(`#${active}`)?.focus({ preventScroll: true });
-  }
   const aggregate = el("section", null, "wsk-panel fp-section");
   aggregate.id = "frp-aggregate";
   const metrics = el("div");
   let range = "1h",
     serial = 0;
-  async function aggregateHistory(window, background = false) {
-    if (!route || route.instance) return;
+  async function loadTrend(window, background = false) {
+    if (!route) return;
     const current = ++serial;
     range = window;
-    const { key } = route;
+    const { key, proxy } = route;
     const query = new URLSearchParams({ window });
     if (key) query.set("client_key", key);
-    if (!background) metrics.replaceChildren(el("p", "正在读取汇总趋势…", "fa-muted"));
+    if (proxy) query.set("proxy", proxy);
+    if (!background) metrics.replaceChildren(el("p", "正在读取趋势…", "fa-muted"));
     try {
       const history = await request(`/api/admin/v1/frp/history?${query}`);
       if (current !== serial) return;
       metrics.replaceChildren();
-      renderHistory(metrics, { history, window });
+      renderHistory(metrics, history, window);
     } catch {
-      if (current === serial)
-        metrics.replaceChildren(el("p", "汇总趋势暂不可用，请刷新重试。", "fp-coverage"));
+      if (current === serial) metrics.replaceChildren(el("p", "趋势暂不可用，请刷新重试。", "fp-coverage"));
     }
   }
   function clear() {
@@ -361,33 +228,30 @@ export function createTunnelPanel(root, { request }) {
     route = null;
     epoch++;
     sessionEvents = null;
-    controller.clear();
     sessions.replaceChildren();
-    trends.replaceChildren();
     root.replaceChildren();
   }
   function open(next) {
     clear();
     route = next;
     timer = setInterval(() => refresh(true), 30000);
-    if (!route.instance) {
-      const head = el("div", null, "fa-panel-heading");
-      head.append(
-        el("h2", route.key ? "frpc 汇总趋势" : "frps 汇总趋势"),
-        select("frp-aggregate-window", "汇总时段", Object.entries(windows), "1h", aggregateHistory),
-      );
-      aggregate.append(head, metrics);
-      root.append(aggregate, sessions);
-      void aggregateHistory("1h");
+    const head = el("div", null, "fa-panel-heading");
+    head.append(
+      el("h2", route.proxy ? "代理趋势" : route.key ? "frpc 汇总趋势" : "frps 汇总趋势"),
+      select("frp-aggregate-window", "趋势时段", Object.entries(windows), "1h", loadTrend),
+    );
+    aggregate.append(head, metrics);
+    root.append(aggregate);
+    void loadTrend("1h");
+    if (!route.proxy) {
+      root.append(sessions);
       void loadSessions();
     }
-    root.append(trends);
-    void controller.search({ client_key: route.key, native_instance_id: route.instance });
   }
   function refresh(background = false) {
     if (!route || (background && document.hidden)) return;
     // Avoid collapsing an expanded samples table or resetting a paged list.
-    if (!background || !metrics.querySelector("details[open]")) void aggregateHistory(range, background);
+    if (!background || !metrics.querySelector("details[open]")) void loadTrend(range, background);
     if (
       !background ||
       ((sessionEvents?.items.length ?? 0) <= 10 &&
@@ -395,7 +259,6 @@ export function createTunnelPanel(root, { request }) {
         !sessions.querySelector("button:disabled"))
     )
       void loadSessions("", background);
-    if (!background || !trends.querySelector("details[open]")) void controller.refresh(background);
   }
   return { open, clear, refresh };
 }

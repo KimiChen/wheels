@@ -1,4 +1,5 @@
 import {
+  frpHash,
   frpRoute,
   serverView,
   clientTitle,
@@ -11,7 +12,7 @@ import {
   coverage,
   appendSample,
 } from "./admin-frp-data.mjs";
-import { createTunnelPanel } from "./admin-tunnels.mjs";
+import { createHistoryPanel } from "./admin-frp-history.mjs";
 import { dateTimeText, el, svg } from "./format.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -26,7 +27,6 @@ function metric(label, value, note, cls = "") {
   if (note) div.append(el("dd", note, "fp-caption"));
   return div;
 }
-const hashFor = (key, id) => "#frp" + (key ? "/" + key : "") + (id ? "/" + id : "");
 function replace(root, ...children) {
   const active = root.contains(document.activeElement) ? document.activeElement : null;
   root.replaceChildren(...children);
@@ -142,7 +142,7 @@ function clientRow(c, now) {
     ]
       .filter(Boolean)
       .join(" · "),
-    href: hashFor(c.key),
+    href: frpHash(c.key),
     status: c.online ? "在线时长" : "上次在线",
     duration: elapsed(c.connected_at_ms, c.online ? now : c.disconnected_at_ms),
     totals: c.totals,
@@ -155,7 +155,7 @@ function proxyRow(p, now) {
   statsRow(row, {
     title: p.name,
     description: `${p.type.toUpperCase()} · ${endpoints[0]}${endpoints.length > 1 ? " 等 " + endpoints.length + " 个入口" : ""}`,
-    href: p.instance_id ? hashFor(p.client_key, p.instance_id) : null,
+    href: frpHash(p.client_key, p.name),
     status: "在线时长",
     duration: elapsed(p.created_at_ms, now),
     totals: proxyTotals(p),
@@ -168,7 +168,7 @@ export function createFRPView({ request, checkSession }) {
     live = $("frp-live"),
     path = $("frp-path"),
     context = $("frp-context");
-  const history = createTunnelPanel($("frp-history"), { request });
+  const history = createHistoryPanel($("frp-history"), { request });
   let view = "",
     route = {},
     server = serverView(null),
@@ -239,22 +239,22 @@ export function createFRPView({ request, checkSession }) {
       replace(dashboard, ready ? serverSummary(server, samples, true) : unavailable);
       return;
     }
-    const { key, instance } = route;
+    const { key, proxy: name } = route;
     const client = server.clients.find((c) => c.key === key);
     const proxies = key ? server.proxies.filter((p) => p.client_key === key) : [];
-    const proxy = instance ? proxies.find((p) => p.instance_id === instance) : null;
+    const proxy = name ? proxies.find((p) => p.name === name) : null;
     const crumbs = [link("frps", "#frp")];
-    if (key) crumbs.push(" / ", link(clientTitle(client), hashFor(key)));
-    if (instance) crumbs.push(" / ", el("span", proxy?.name ?? "历史代理"));
+    if (key) crumbs.push(" / ", link(clientTitle(client), frpHash(key)));
+    if (name) crumbs.push(" / ", el("span", name));
     replace(path, ...crumbs);
     context.textContent = ready ? `本地域 frps 实际登记 · ${dateTimeText(now)}` : "保留的历史记录仍可查询";
     if (!ready) {
       replace(live, unavailable);
       return;
     }
-    if (instance) {
+    if (name) {
       if (!proxy) {
-        replace(live, el("p", "本次登记已结束或暂未采集到，历史按实例保留。", "fp-section wsk-panel"));
+        replace(live, el("p", "此代理当前没有登记，趋势按代理名称保留。", "fp-section wsk-panel"));
         return;
       }
       const card = summary(proxy.name, proxyTotals(proxy), {

@@ -12,7 +12,7 @@ func TestServerSummaryOnlyCountsActualRegistrationsAndMonotonicInstances(t *test
 	at := time.Now()
 	id := "same"
 	clients := []shared.ServerClient{{User: "one", ClientID: id, RawClientID: &id, Online: true}, {User: "two", ClientID: id, RawClientID: &id, Online: true}, {User: "none", ClientID: id, Online: true}}
-	proxy := shared.ServerProxy{User: "one", ClientID: id, Name: "tcp", Type: "tcp", InstanceID: "first", Counters: shared.TunnelCounters{Quality: "ok", Epoch: "counter", ConnectionsQuality: "ok", Connections: str("2"), RXBytes: str("18446744073709551610"), TXBytes: str("12")}}
+	proxy := shared.ServerProxy{User: "one", ClientID: id, Name: "tcp", Type: "tcp", InstanceID: "first", Counters: shared.ProxyCounters{Quality: "ok", Epoch: "counter", ConnectionsQuality: "ok", Connections: str("2"), RXBytes: str("18446744073709551610"), TXBytes: str("12")}}
 	extra := proxy
 	extra.Name = "udp"
 	extra.Type = "udp"
@@ -68,7 +68,7 @@ func TestIdleRegistrationsDistinguishZeroFromMissingRates(t *testing.T) {
 	if got := summarizeServer(input, &second); got.Clients[0].Totals.RXRate != nil {
 		t.Fatal("reconnect reused previous session")
 	}
-	input.Proxies = []shared.ServerProxy{{ClientID: "idle", Temporary: true, Counters: shared.TunnelCounters{Quality: "unsupported"}}}
+	input.Proxies = []shared.ServerProxy{{ClientID: "idle", Temporary: true, Counters: shared.ProxyCounters{Quality: "unsupported"}}}
 	third := summarizeServer(input, &second)
 	if third.Totals.RXRate != nil || third.Clients[0].Totals.TXRate != nil {
 		t.Fatal("unsupported measurements became zero")

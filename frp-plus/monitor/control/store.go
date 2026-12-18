@@ -53,9 +53,6 @@ type Store struct {
 // has the current schema. There is no migration: a database written by another
 // release is refused, and that installation is set up again from scratch.
 func Open(cfg Config) (*Store, error) {
-	if cfg.TunnelRetentionDays < 0 || cfg.TunnelRetentionDays > 365 {
-		return nil, ErrInvalid
-	}
 	if cfg.ReportInterval == 0 {
 		cfg.ReportInterval = time.Second
 	}

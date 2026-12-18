@@ -1,9 +1,11 @@
 package shared
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -43,19 +45,51 @@ type ServerClient struct {
 }
 
 type ServerProxy struct {
-	ClientKey        string         `json:"client_key"`
-	Temporary        bool           `json:"temporary"`
-	EndpointsPartial bool           `json:"endpoints_partial,omitempty"`
-	Name             string         `json:"name"`
-	Type             string         `json:"type"`
-	User             string         `json:"user"`
-	ClientID         string         `json:"client_id"`
-	InstanceID       string         `json:"instance_id,omitempty"`
-	CreatedAtMS      int64          `json:"created_at_ms,omitempty"`
-	Counters         TunnelCounters `json:"counters"`
-	RXRate           *float64       `json:"rx_bytes_per_second"`
-	TXRate           *float64       `json:"tx_bytes_per_second"`
-	Endpoints        []FRPEndpoint  `json:"endpoints,omitempty"`
+	ClientKey        string        `json:"client_key"`
+	Temporary        bool          `json:"temporary"`
+	EndpointsPartial bool          `json:"endpoints_partial,omitempty"`
+	Name             string        `json:"name"`
+	Type             string        `json:"type"`
+	User             string        `json:"user"`
+	ClientID         string        `json:"client_id"`
+	InstanceID       string        `json:"instance_id,omitempty"`
+	CreatedAtMS      int64         `json:"created_at_ms,omitempty"`
+	Counters         ProxyCounters `json:"counters"`
+	RXRate           *float64      `json:"rx_bytes_per_second"`
+	TXRate           *float64      `json:"tx_bytes_per_second"`
+	Endpoints        []FRPEndpoint `json:"endpoints,omitempty"`
+}
+
+// ProxyCounters are the totals of one proxy registration since it was made.
+// RX is bytes recorded from the server toward frpc; TX is the reverse. Stream
+// counters advance as data flows through frps. A quality is "ok", "unsupported"
+// or, when the counter was busy at sampling time, "unknown". SUDP bytes are
+// unsupported: matching codecs count framed streams while mixed codecs count
+// decoded datagrams, and one proxy may use both at once. The epoch changes
+// with every registration, so two samples are only compared within one.
+type ProxyCounters struct {
+	Quality            string  `json:"quality"` // Byte quality; connection quality is independent.
+	ConnectionsQuality string  `json:"connections_quality"`
+	Epoch              string  `json:"epoch"`
+	Connections        *string `json:"connections"`
+	RXBytes            *string `json:"rx_bytes"`
+	TXBytes            *string `json:"tx_bytes"`
+}
+
+// MaxProxyTrends bounds the proxies whose own trend is recorded on each tick.
+const MaxProxyTrends = 1024
+
+// ValidProxyName tells whether a proxy can have its own trend. The name is
+// chosen by frpc and only ever hashed into a trend ID, so only its length is
+// bounded.
+func ValidProxyName(name string) bool { return name != "" && len(name) <= 256 }
+
+// NewInstanceID returns a random UUIDv4. crypto/rand never returns an error.
+func NewInstanceID() string {
+	var value [16]byte
+	rand.Read(value[:])
+	value[6], value[8] = value[6]&0x0f|0x40, value[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", value[0:4], value[4:6], value[6:8], value[8:10], value[10:16])
 }
 
 // ClientKey uses the same fields as the native registry. Explicit client IDs

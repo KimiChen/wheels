@@ -124,7 +124,7 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "CSRF token required", http.StatusForbidden)
 		return
 	}
-	if s.handleTunnelAdmin(w, r, path) {
+	if s.handleFRPAdmin(w, r, path) {
 		return
 	}
 	switch path {
@@ -407,7 +407,6 @@ func (s *Service) serverLoop() {
 		return
 	}
 	update := func() {
-		s.sampleServerTunnels()
 		defer func() {
 			if recover() != nil {
 				s.serverSnapshot.Store(&shared.ServerSnapshot{})

@@ -1,14 +1,23 @@
 import { bytes, cumulative } from "./format.mjs";
 
 const keyPattern = /^[a-f0-9]{64}$/;
-const instancePattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
+// A proxy page is addressed by client key and proxy name, so it stays valid
+// when the proxy registers again. frpc chooses the name: it is percent-encoded
+// in the hash and therefore holds no "/".
+export const frpHash = (key, proxy) =>
+  "#frp" + (key ? "/" + key : "") + (proxy ? "/" + encodeURIComponent(proxy) : "");
 export function frpRoute(hash) {
   if (typeof hash !== "string") return {};
-  const [root, key, instance, extra] = hash.split("/");
+  const [root, key, name, extra] = hash.split("/");
   if (root !== "#frp" || !keyPattern.test(key ?? "") || extra !== undefined) return {};
-  if (instance !== undefined && !instancePattern.test(instance)) return {};
-  return { key, instance };
+  if (name === undefined) return { key };
+  try {
+    const proxy = decodeURIComponent(name);
+    return proxy ? { key, proxy } : {};
+  } catch {
+    return {};
+  }
 }
 
 // Outside the ready state the server sends no registry, and before the first
@@ -75,6 +84,19 @@ export function coverage(totals) {
   if (totals.metered < n) parts.push(`流量覆盖 ${totals.metered}/${n} 条`);
   if (totals.rated < totals.metered) parts.push(`速率覆盖 ${totals.rated}/${n} 条`);
   return parts.join(" · ");
+}
+
+export const storageLabels = { ready: "可用", disabled: "未启用", degraded: "降级" };
+export const qualityLabels = { ok: "有效", partial: "部分覆盖", unknown: "未知" };
+// The shared plot's samples field is only its draw/no-draw gate. Byte sample
+// counts cannot hide a valid connection mean (for example SUDP). The actual
+// sample/coverage numbers remain unchanged in the response and detail table.
+export function trendRows(history, series) {
+  return history.points.map((p) => ({
+    ...p,
+    at: new Date(p.at_ms).toISOString(),
+    samples: series.some((s) => s.read(p) !== null) ? 1 : 0,
+  }));
 }
 
 // Samples are keyed by server time. A REST refresh and an SSE event can carry

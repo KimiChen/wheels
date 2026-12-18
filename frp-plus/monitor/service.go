@@ -58,50 +58,45 @@ type Service struct {
 	listener net.Listener
 	// location is the accounting calendar timezone shared with the control
 	// store, used by the today-traffic DTO for day boundaries.
-	location             *time.Location
-	mu                   sync.Mutex
-	nodes                map[string]*node
-	connections          map[*websocket.Conn]credential
-	stopped              bool
-	wg                   sync.WaitGroup
-	closeOnce            sync.Once
-	done                 chan struct{}
-	handshakes           chan struct{}
-	streamsPublic        chan struct{}
-	streamsAdmin         chan struct{}
-	rateMu               sync.Mutex
-	rateTokens           float64
-	rateAt               time.Time
-	public               atomic.Pointer[PublicSnapshot]
-	publicJSON           atomic.Pointer[[]byte]
-	publishMu            sync.Mutex
-	adminPublishMu       sync.Mutex
-	adminGeneration      atomic.Uint64
-	adminJSON            atomic.Pointer[adminEncodedSnapshot]
-	control              *control.Store
-	configs              atomic.Pointer[nodeConfigs]
-	store                *store.Store
-	storeFailed          bool
-	queries              chan struct{}
-	configMu             sync.Mutex
-	credentialError      atomic.Bool
-	admin                *adminState
-	serverProvider       shared.ServerProvider
-	serverSnapshot       atomic.Pointer[shared.ServerSnapshot]
-	tunnelProvider       shared.TunnelProvider
-	serverTunnelSnapshot atomic.Pointer[shared.TunnelSnapshot]
-	tunnelHistory        *tunnelObserver
+	location        *time.Location
+	mu              sync.Mutex
+	nodes           map[string]*node
+	connections     map[*websocket.Conn]credential
+	stopped         bool
+	wg              sync.WaitGroup
+	closeOnce       sync.Once
+	done            chan struct{}
+	handshakes      chan struct{}
+	streamsPublic   chan struct{}
+	streamsAdmin    chan struct{}
+	rateMu          sync.Mutex
+	rateTokens      float64
+	rateAt          time.Time
+	public          atomic.Pointer[PublicSnapshot]
+	publicJSON      atomic.Pointer[[]byte]
+	publishMu       sync.Mutex
+	adminPublishMu  sync.Mutex
+	adminGeneration atomic.Uint64
+	adminJSON       atomic.Pointer[adminEncodedSnapshot]
+	control         *control.Store
+	configs         atomic.Pointer[nodeConfigs]
+	store           *store.Store
+	storeFailed     bool
+	queries         chan struct{}
+	configMu        sync.Mutex
+	credentialError atomic.Bool
+	admin           *adminState
+	serverProvider  shared.ServerProvider
+	serverSnapshot  atomic.Pointer[shared.ServerSnapshot]
 }
 
+// Start takes the read-only snapshot provider of the frps in this process.
+// Without one the FRP pages stay empty.
 func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.ServerProvider) (*Service, error) {
 	var server shared.ServerProvider
 	if len(providers) > 0 {
 		server = providers[0]
 	}
-	return StartWithTunnelProvider(ctx, cfg, server, nil)
-}
-
-func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, server shared.ServerProvider, tunnel shared.TunnelProvider) (*Service, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -110,7 +105,7 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	}
 	// Pass the accounting timezone explicitly so the control store and the
 	// today-traffic DTO below can never disagree on day boundaries.
-	db, err := control.Open(control.Config{TunnelRetentionDays: cfg.RetentionDays, Path: cfg.DatabaseFile, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second, Location: time.Local})
+	db, err := control.Open(control.Config{Path: cfg.DatabaseFile, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second, Location: time.Local})
 	if err != nil {
 		return nil, errors.New("control database unavailable")
 	}
@@ -123,7 +118,7 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 
 	child, cancel := context.WithCancel(ctx)
 	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), streamsAdmin: make(chan struct{}, 64), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
-	s.serverProvider, s.tunnelProvider = server, tunnel
+	s.serverProvider = server
 	s.admin, err = newAdmin(cfg)
 	if err != nil {
 		cancel()
@@ -168,7 +163,6 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 	}
 	s.publishSnapshot(time.Now())
 	s.publishAdminSnapshot()
-	s.tunnelHistory = newTunnelObserver()
 	s.wg.Add(6)
 	// Agent handlers join wg for as long as they run. This reference keeps the
 	// counter above zero until admission is closed under s.mu, so a handler's
@@ -180,7 +174,7 @@ func StartWithTunnelProvider(ctx context.Context, cfg shared.MonitorConfig, serv
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
-	go s.tunnelObserveLoop()
+	go s.clientEventLoop()
 	go s.serverLoop()
 	go s.configLoop()
 	go func() {

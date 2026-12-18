@@ -469,7 +469,7 @@ func TestEndedContextNeverStartsATransaction(t *testing.T) {
 			return v == nil, e
 		}},
 		{"delete", func(ctx context.Context) (bool, error) { return true, f.s.DeleteNode(ctx, n.ID) }},
-		{"prune", func(ctx context.Context) (bool, error) { return true, f.s.PruneTunnels(ctx) }},
+		{"prune", func(ctx context.Context) (bool, error) { return true, f.s.PruneClientEvents(ctx) }},
 		{"flush", func(ctx context.Context) (bool, error) { return true, f.s.Flush(ctx) }},
 	}
 	for _, tc := range tests {

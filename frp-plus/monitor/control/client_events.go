@@ -3,9 +3,13 @@ package control
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
+
+// MaxClientEvents bounds the stored frpc sign-in and sign-out records.
+const MaxClientEvents = 100000
 
 type ClientEventPage struct {
 	Items      []shared.ClientEvent `json:"items"`
@@ -37,7 +41,7 @@ func (s *Store) SaveClientEvents(ctx context.Context, server, collector string, 
 		}
 		// Busy clients can reconnect faster than the age-based janitor runs.
 		// Keep the row bound in the same transaction as the new batch.
-		return trimClientEvents(tx, MaxTunnelEvents)
+		return trimClientEvents(tx, MaxClientEvents)
 	})
 	if err != nil {
 		return after, err
@@ -52,6 +56,19 @@ func trimClientEvents(tx *sql.Tx, limit int) error {
 	return err
 }
 
+// PruneClientEvents deletes a bounded batch of records older than 30 days.
+func (s *Store) PruneClientEvents(ctx context.Context) error {
+	return s.call(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM frps_client_events WHERE event_id IN(
+    SELECT event_id FROM frps_client_events WHERE occurred_at_ms<? ORDER BY event_id LIMIT 512)`, s.cfg.Now().Add(-30*24*time.Hour).UnixMilli())
+		return err
+	})
+}
+
+// ClientEvents returns one page ordered by descending primary key. The cursor
+// is the last key of the previous page: rows written later have larger keys,
+// so they cannot appear on a following page. The admin API validates the
+// parameters before they reach the store.
 func (s *Store) ClientEvents(ctx context.Context, server, key, cursor string, limit int) (*ClientEventPage, error) {
 	p := &ClientEventPage{}
 	err := s.call(ctx, func(tx *sql.Tx) (err error) {
@@ -64,11 +81,25 @@ func (s *Store) ClientEvents(ctx context.Context, server, key, cursor string, li
 			query += " AND event_id<?"
 			args = append(args, cursor)
 		}
-		p.Items, p.NextCursor, err = queryPage(tx, limit, func(row tunnelScanner) (v shared.ClientEvent, e error) {
-			e = row.Scan(&v.ID, &v.ClientKey, &v.User, &v.ClientID, &v.Temporary, &v.Online, &v.OccurredAtMS, &v.Missing)
-			return v, e
-		}, func(v shared.ClientEvent) string { return v.ID }, query+" ORDER BY event_id DESC LIMIT ?", args...)
-		return err
+		// One extra row tells whether another page exists.
+		rows, err := tx.Query(query+" ORDER BY event_id DESC LIMIT ?", append(args, limit+1)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		p.Items = []shared.ClientEvent{}
+		for rows.Next() {
+			var v shared.ClientEvent
+			if err = rows.Scan(&v.ID, &v.ClientKey, &v.User, &v.ClientID, &v.Temporary, &v.Online, &v.OccurredAtMS, &v.Missing); err != nil {
+				return err
+			}
+			p.Items = append(p.Items, v)
+		}
+		if len(p.Items) > limit {
+			p.Items = p.Items[:limit]
+			p.NextCursor = p.Items[limit-1].ID
+		}
+		return rows.Err()
 	})
 	return p, err
 }

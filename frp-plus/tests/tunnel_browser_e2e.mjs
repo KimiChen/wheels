@@ -55,53 +55,45 @@ try {
   report.stage = "proxy";
   await visible("#frp-live .fp-entries code");
   assert.match(await page.locator("#frp-live .fp-entries").innerText(), /tcp:\/\/127\.0\.0\.1:18080/);
-  await page.waitForFunction(() => document.querySelectorAll("#tunnel-instance option").length === 2);
-  assert.doesNotMatch(await page.locator("#tunnel-instance option:checked").innerText(), /过时|已关闭/);
+  assert.match(page.url(), /#frp\/[a-f0-9]{64}\/browser-tcp$/);
   report.stage = "history";
-  await page.waitForFunction(() => document.querySelectorAll("#tunnel-history svg").length === 2);
-  assert.match(await page.locator("#tunnel-history").innerText(), /近似值/);
-  await visible("#tunnel-events li");
-  assert.match(await page.locator("#tunnel-events").innerText(), /代理登记/);
-  await page.locator("#tunnel-history details").first().locator("summary").click();
-  assert((await page.locator("#tunnel-history tbody tr").count()) > 0);
-  await page.locator("#tunnel-history details").first().locator("summary").click();
+  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
+  assert.match(await page.locator("#frp-aggregate h2").innerText(), /代理趋势/);
+  assert.match(await page.locator("#frp-aggregate").innerText(), /近似值/);
+  assert.equal(await page.locator("#frp-client-events").count(), 0);
+  await page.locator("#frp-aggregate details").first().locator("summary").click();
+  assert((await page.locator("#frp-aggregate tbody tr").count()) > 0);
+  await page.locator("#frp-aggregate details").first().locator("summary").click();
   report.stage = "mobile";
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 390, height: 900 });
   await layout();
-  report.stage = "switch_instance";
-  const old = await page
-    .locator("#tunnel-instance option")
-    .evaluateAll((options) => options.find((o) => o.textContent.includes("已关闭")).value);
-  await page.locator("#tunnel-instance").selectOption(old);
-  await page.waitForFunction(() =>
-    document.querySelector("#tunnel-events")?.textContent.includes("实例关闭"),
-  );
   report.stage = "window";
-  const request = page.waitForResponse((r) => r.url().includes("/history?") && r.url().includes("window=7d"));
-  await page.locator("#tunnel-window").selectOption("7d");
+  const trend = (r) =>
+    r.url().includes("/frp/history?") && r.url().includes("window=7d") && r.url().includes("proxy=browser-tcp");
+  const request = page.waitForResponse(trend);
+  await page.locator("#frp-aggregate-window").selectOption("7d");
   assert.equal((await request).status(), 200);
-  await page.waitForFunction(() => document.querySelectorAll("#tunnel-history svg").length === 2);
+  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
   report.stage = "history_refresh";
-  // Let the actual 30 s timer refresh a previous generation. The user must
-  // stay on that instance even though the current registration is different.
-  const stamp = await page.locator("#frp-trends .fa-panel-heading small").innerText();
-  const refreshed = await page.waitForResponse(
-    (r) => r.url().includes(`/history?instance_id=${old}&window=7d`),
-    { timeout: 40000 },
-  );
-  assert.equal(refreshed.status(), 200);
-  await page.waitForFunction(
-    (before) => document.querySelector("#frp-trends .fa-panel-heading small")?.innerText !== before,
-    stamp,
-  );
-  assert.equal(await page.locator("#tunnel-instance").inputValue(), old);
-  assert.equal(await page.locator("#tunnel-window").inputValue(), "7d");
-  assert.match(await page.locator("#tunnel-events").innerText(), /实例关闭/);
+  // Let the actual 30 s timer refresh the trend. The proxy and the chosen
+  // window must stay as they are.
+  assert.equal((await page.waitForResponse(trend, { timeout: 40000 })).status(), 200);
+  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
+  assert.equal(await page.locator("#frp-aggregate-window").inputValue(), "7d");
+  report.stage = "absent_proxy";
+  // A name without a current registration still has its page and its trend.
+  await page.evaluate(() => {
+    location.hash = location.hash.replace(/[^/]+$/, "retired-proxy");
+  });
+  await page.getByText("此代理当前没有登记").waitFor();
+  await page.getByText("本时段还没有可用样本").first().waitFor();
+  await page.goBack();
+  await visible("#frp-live .fp-entries code");
   report.stage = "back";
   await page.goBack();
   await visible("#frp-client-events li");
-  assert.equal(await page.locator("#tunnel-history").count(), 0);
+  assert.match(await page.locator("#frp-aggregate h2").innerText(), /frpc/);
   await layout();
   await navigate("frp");
   await page.getByRole("link", { name: "temporary-client", exact: true }).first().waitFor();

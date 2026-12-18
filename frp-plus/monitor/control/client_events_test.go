@@ -9,13 +9,15 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
+const testCollector = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
 func TestClientEventIdentityReplayAndPagination(t *testing.T) {
 	f := setup(t, time.Now(), time.UTC)
 	ctx := context.Background()
 	at := time.Now().UnixMilli()
 	events := []shared.ClientEvent{{Sequence: 2, User: "u", ClientID: "id", Online: true, OccurredAtMS: at}, {Sequence: 3, User: "u", ClientID: "id", Online: false, OccurredAtMS: at + 1}, {Sequence: 4, User: "u", ClientID: "id", Temporary: true, Online: true, OccurredAtMS: at + 2}}
 	for range 2 {
-		last, err := f.s.SaveClientEvents(ctx, "s", tunnelTestCollector, 0, events)
+		last, err := f.s.SaveClientEvents(ctx, "s", testCollector, 0, events)
 		if err != nil || last != 4 {
 			t.Fatal("save", last, err)
 		}
@@ -43,13 +45,13 @@ func TestClientEventRetentionKeepsNewestEvenWithGaps(t *testing.T) {
 	ctx := context.Background()
 	event := shared.ClientEvent{Sequence: 1, ClientID: "first", OccurredAtMS: now.Add(-31 * 24 * time.Hour).UnixMilli()}
 	for range 3 {
-		if _, err := f.s.SaveClientEvents(ctx, "s", tunnelTestCollector, 0, []shared.ClientEvent{event}); err != nil {
+		if _, err := f.s.SaveClientEvents(ctx, "s", testCollector, 0, []shared.ClientEvent{event}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	event.Sequence, event.ClientID, event.OccurredAtMS = 2, "second", now.Add(-31*24*time.Hour).UnixMilli()
 	next := shared.ClientEvent{Sequence: 3, ClientID: "newest", OccurredAtMS: now.UnixMilli()}
-	if _, err := f.s.SaveClientEvents(ctx, "s", tunnelTestCollector, 1, []shared.ClientEvent{event, next}); err != nil {
+	if _, err := f.s.SaveClientEvents(ctx, "s", testCollector, 1, []shared.ClientEvent{event, next}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.call(ctx, func(tx *sql.Tx) error { return trimClientEvents(tx, 2) }); err != nil {
@@ -59,7 +61,7 @@ func TestClientEventRetentionKeepsNewestEvenWithGaps(t *testing.T) {
 	if err != nil || len(page.Items) != 2 || page.Items[0].ClientID != "newest" || page.Items[1].ClientID != "second" {
 		t.Fatal(page, err)
 	}
-	if err := f.s.PruneTunnels(ctx); err != nil {
+	if err := f.s.PruneClientEvents(ctx); err != nil {
 		t.Fatal(err)
 	}
 	page, err = f.s.ClientEvents(ctx, "s", "", "", 10)

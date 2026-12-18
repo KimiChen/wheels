@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  frpHash,
   frpRoute,
   serverView,
   clientTitle,
@@ -12,7 +13,9 @@ import {
   proxyTotals,
   coverage,
   appendSample,
+  trendRows,
 } from "../src/admin-frp-data.mjs";
+import { chart } from "../src/history-data.mjs";
 
 const key = "a".repeat(64),
   instance = "33333333-3333-4333-8333-333333333333";
@@ -53,15 +56,21 @@ const server = {
   proxies: [proxy],
 };
 
-test("the private route accepts only an exact client digest and optional native UUID", () => {
-  assert.deepEqual(frpRoute("#frp/" + key), { key, instance: undefined });
-  assert.deepEqual(frpRoute("#frp/" + key + "/" + instance), { key, instance });
+test("the private route accepts only an exact client digest and an optional proxy name", () => {
+  assert.equal(frpHash(), "#frp");
+  assert.equal(frpHash(key), "#frp/" + key);
+  assert.deepEqual(frpRoute("#frp/" + key), { key });
+  assert.deepEqual(frpRoute("#frp/" + key + "/forward"), { key, proxy: "forward" });
+  // frpc chooses the name: separators and non-ASCII text survive the hash.
+  for (const name of ["team.web/v2", "代理 #1", "50%", "..", "a?b&c"])
+    assert.deepEqual(frpRoute(frpHash(key, name)), { key, proxy: name });
   for (const bad of [
     "#frp",
     "#frp/007",
+    "#frp/" + key + "/",
     "#frp/" + key + "/../x",
-    "#frp/" + key + "/%2F",
-    "#frp/" + key + "/" + instance + "/extra",
+    "#frp/" + key + "/%E0%A4%A",
+    "#frp/" + key + "/forward/extra",
     "#nodes/" + key,
     null,
   ])
@@ -125,4 +134,47 @@ test("REST and SSE duplicates do not add samples or splice two servers together"
   let points = [];
   for (let i = 0; i < 140; i++) points = appendSample(points, at(i * 250));
   assert.equal(points.length, 60);
+});
+
+const measured = {
+  at_ms: 1791000000000,
+  quality: "partial",
+  connections_quality: "ok",
+  samples: 30,
+  coverage_seconds: 30,
+  connections: 1,
+  rx_recorded_bytes: "4096",
+  tx_recorded_bytes: "2048",
+  rx_estimated_bytes_per_second: 136.5,
+  tx_estimated_bytes_per_second: 68.25,
+};
+const missing = {
+  at_ms: measured.at_ms + 60000,
+  quality: "unknown",
+  connections_quality: "unknown",
+  samples: 0,
+  coverage_seconds: 0,
+  connections: null,
+  rx_recorded_bytes: null,
+  tx_recorded_bytes: null,
+  rx_estimated_bytes_per_second: null,
+  tx_estimated_bytes_per_second: null,
+};
+test("a trend does not connect across a missing bucket", () => {
+  const points = [measured, missing, { ...measured, at_ms: missing.at_ms + 60000 }];
+  const series = [{ name: "RX", read: (p) => p.rx_estimated_bytes_per_second, format: String }];
+  const result = chart(trendRows({ points }, series), series, {
+    window: "1h",
+    generatedAt: new Date(points.at(-1).at_ms).toISOString(),
+    step: 60,
+  });
+  assert.equal((result.paths[0].path.match(/M/g) || []).length, 2);
+  assert(!result.paths[0].path.includes("L"));
+});
+test("connection-only history remains visible", () => {
+  const points = [{ ...measured, samples: 0, quality: "unknown" }, missing];
+  const rows = trendRows({ points }, [{ read: (p) => p.connections }]);
+  assert.equal(rows[0].samples, 1);
+  assert.equal(points[0].samples, 0);
+  assert.equal(rows[1].samples, 0);
 });

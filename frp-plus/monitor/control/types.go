@@ -16,12 +16,11 @@ var (
 )
 
 type Config struct {
-	TunnelRetentionDays int
-	Path                string
-	ReportInterval      time.Duration
-	Location            *time.Location
-	QueueCapacity       int
-	Now                 func() time.Time
+	Path           string
+	ReportInterval time.Duration
+	Location       *time.Location
+	QueueCapacity  int
+	Now            func() time.Time
 }
 
 // NodeConfig contains only administrator-editable values. Call DefaultNodeConfig

@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"math/big"
 	"sort"
 	"strconv"
@@ -153,6 +154,8 @@ func summarizeServer(v shared.ServerSnapshot, prev *shared.ServerSnapshot) share
 	return v
 }
 
+// recordFRPSTotals stores one sample per trend: the whole frps, each online
+// frpc and each proxy.
 func (s *Service) recordFRPSTotals(v shared.ServerSnapshot, prev *shared.ServerSnapshot) {
 	if s.store == nil || v.State != "ready" || v.ServerID != s.cfg.ServerID {
 		return
@@ -160,6 +163,7 @@ func (s *Service) recordFRPSTotals(v shared.ServerSnapshot, prev *shared.ServerS
 	var elapsed time.Duration
 	previous := -1
 	counts := map[string]int{}
+	had := map[[2]string]bool{}
 	if prev != nil && prev.State == "ready" && prev.ServerID == v.ServerID {
 		elapsed = v.GeneratedAt.Sub(prev.GeneratedAt)
 		if elapsed <= 0 {
@@ -169,12 +173,68 @@ func (s *Service) recordFRPSTotals(v shared.ServerSnapshot, prev *shared.ServerS
 		for _, c := range prev.Clients {
 			counts[c.Key] = c.Totals.Proxies
 		}
+		for _, p := range prev.Proxies {
+			had[[2]string{p.ClientKey, p.Name}] = true
+		}
 	}
-	s.store.AcceptFRPSTotals(v.ServerID, "", v.GeneratedAt, elapsed, v.Totals, previous)
+	s.store.AcceptFRPSTotals(v.ServerID, "", "", v.GeneratedAt, elapsed, v.Totals, previous)
 	for _, c := range v.Clients {
 		if !c.Online {
 			continue
 		}
-		s.store.AcceptFRPSTotals(v.ServerID, c.Key, v.GeneratedAt, elapsed, c.Totals, counts[c.Key])
+		s.store.AcceptFRPSTotals(v.ServerID, c.Key, "", v.GeneratedAt, elapsed, c.Totals, counts[c.Key])
+	}
+	// A proxy trend is keyed by client and proxy name, so it continues across
+	// re-registrations. The number recorded per tick is bounded; the list is
+	// sorted by name, so the same proxies keep their trend from tick to tick.
+	recorded := 0
+	for _, p := range v.Proxies {
+		if recorded == shared.MaxProxyTrends {
+			break
+		}
+		if !shared.ValidProxyName(p.Name) {
+			continue
+		}
+		recorded++
+		var one serverSum
+		one.add(p)
+		before := 0
+		if had[[2]string{p.ClientKey, p.Name}] {
+			before = 1
+		}
+		s.store.AcceptFRPSTotals(v.ServerID, p.ClientKey, p.Name, v.GeneratedAt, elapsed, one.totals(false), before)
+	}
+}
+
+// clientEventLoop copies frpc sign-ins and sign-outs from the native registry
+// window into the control database and prunes old records. It runs apart from
+// the sampler and the native socket handling, so neither waits on SQLite.
+func (s *Service) clientEventLoop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	// Sequences restart with the process; the collector ID keeps runs apart.
+	collector := shared.NewInstanceID()
+	var last uint64
+	for tick := 1; ; tick++ {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if v := s.serverSnapshot.Load(); v != nil && len(v.Events) > 0 && v.Events[len(v.Events)-1].Sequence > last {
+			ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+			next, err := s.control.SaveClientEvents(ctx, v.ServerID, collector, last, v.Events)
+			cancel()
+			if err == nil {
+				last = next
+			}
+			s.clientEventsFailed.Store(err != nil)
+		}
+		if tick%30 == 0 {
+			ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+			_ = s.control.PruneClientEvents(ctx)
+			cancel()
+		}
 	}
 }
