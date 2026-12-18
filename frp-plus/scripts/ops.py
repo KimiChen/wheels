@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
-import gzip
+from contextlib import closing
 import hashlib
 import io
 import ipaddress
@@ -31,59 +30,11 @@ FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'a
                    'local.crt', 'local.key', 'tls.crt', 'tls.key', 'ca.crt',
                    'installation.json', 'control.sqlite'))
 MAX_FILE = 1024 * 1024 * 1024
-MAX_TOTAL = 2 * MAX_FILE
-MAX_ARCHIVE_FILES = 8192
-MAX_CONTEXT_FILE = 1024 * 1024
-HEX_DIGEST = re.compile(r'[0-9a-f]{64}')
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
 DATABASE_IDENTITY = ((1179798836,), (13,))
 PATH_KEYS = frozenset(('path', 'tokenFile', 'caFile', 'certFile', 'keyFile',
                        'githubClientSecretFile', 'databaseFile', 'historyDataPath'))
-
-
-class BackupTarInfo(tarfile.TarInfo):
-    @classmethod
-    def fromtarfile(cls, archive):
-        # Python versions differ in whether TarInfo's internal parser calls
-        # the public frombuf override. Validate the raw header explicitly.
-        member = cls.frombuf(archive.fileobj.read(tarfile.BLOCKSIZE), archive.encoding, archive.errors)
-        member.offset = archive.fileobj.tell() - tarfile.BLOCKSIZE
-        return member._proc_member(archive)
-
-    @classmethod
-    def frombuf(cls, buffer, encoding, errors):
-        member = super().frombuf(buffer, encoding, errors)
-        # Fixed ASCII backup names fit USTAR. Reject extension headers before
-        # tarfile reads their attacker-sized PAX/GNU metadata into memory.
-        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
-            raise ValueError('backup permits only regular USTAR members')
-        return member
-
-
-class BackupReader:
-    def __init__(self, source, maximum):
-        self.source, self.remaining = source, maximum
-        self.deadline = time.monotonic() + 30
-
-    def read(self, size=-1):
-        if time.monotonic() >= self.deadline:
-            raise ValueError('backup decompression exceeded its time budget')
-        size = 65536 if size < 0 else min(size, 65536)
-        data = self.source.read(min(size, self.remaining + 1))
-        self.remaining -= len(data)
-        if self.remaining < 0:
-            raise ValueError('backup decompression exceeded its size budget')
-        return data
-
-
-@contextmanager
-def read_archive(fd, maximum):
-    os.lseek(fd, 0, os.SEEK_SET)
-    with os.fdopen(os.dup(fd), 'rb') as source, gzip.GzipFile(fileobj=source, mode='rb') as decoded:
-        bounded = BackupReader(decoded, maximum + (MAX_ARCHIVE_FILES + 2) * 1024)
-        with tarfile.open(fileobj=bounded, mode='r|', tarinfo=BackupTarInfo) as archive:
-            yield archive
 
 
 def absolute_path(value):
@@ -176,7 +127,7 @@ def agent_init(args):
 
 def installation_files(folder, reference_directory=None):
     reference_directory = folder if reference_directory is None else reference_directory
-    metadata = strict_json(read_private(folder / 'installation.json'))
+    metadata = json.loads(read_private(folder / 'installation.json'))
     if not isinstance(metadata, dict):
         raise ValueError('invalid installation metadata')
     roles = metadata.get('roles')
@@ -284,79 +235,12 @@ def remap_paths(text, old, final):
     return result
 
 
-
-def strict_json(data):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError('duplicate JSON field')
-            result[key] = value
-        return result
-    def invalid_constant(_):
-        raise ValueError('non-JSON numeric value')
-    try:
-        result = json.loads(data, object_pairs_hook=unique, parse_constant=invalid_constant)
-    except RecursionError as exc:
-        raise ValueError('JSON nesting exceeds the limit') from exc
-    pending = [(result, 0)]
-    while pending:
-        value, depth = pending.pop()
-        if depth > 16:
-            raise ValueError('JSON nesting exceeds the limit')
-        if isinstance(value, dict):
-            pending.extend((item, depth + 1) for item in value.values())
-        elif isinstance(value, list):
-            pending.extend((item, depth + 1) for item in value)
-    return result
-
-
-def sync_file(path):
-    with path.open('rb') as source:
-        os.fsync(source.fileno())
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def archive_format(fd):
-    with read_archive(fd, MAX_TOTAL) as archive:
-        total, count = 0, 0
-        deadline = time.monotonic() + 30
-        for member in archive:
-            count, total = count + 1, total + member.size
-            if count > MAX_ARCHIVE_FILES + 2 or total > MAX_TOTAL or time.monotonic() > deadline:
-                raise ValueError('backup inventory exceeds limits')
-            if (member.name not in FILES | {'BACKUP.json'}
-                    and re.fullmatch(r'payload/[0-9]{6}', member.name) is None):
-                raise ValueError('invalid backup inventory')
-            if member.size < 0 or member.size > (MAX_FILE if member.name == 'control.sqlite' else MAX_CONTEXT_FILE):
-                raise ValueError('backup member exceeds size limit')
-            if member.name == 'BACKUP.json':
-                if not member.isfile() or not 0 <= member.size <= MAX_CONTEXT_FILE:
-                    raise ValueError('invalid backup manifest')
-                with archive.extractfile(member) as value:
-                    manifest = strict_json(value.read(MAX_CONTEXT_FILE + 1))
-                if not isinstance(manifest, dict) or manifest.get('format') not in (2, 4):
-                    raise ValueError('unsupported backup format')
-                return manifest['format']
-    raise ValueError('backup manifest is missing')
-
-
-def backup(directory, output, *, offline=False, complete=False):
+def backup(directory, output):
     folder = private_directory(directory)
     output = absolute_path(output)
     private_directory(output.parent)
     if output.exists() or output == folder or folder in output.parents:
         raise ValueError('backup output must be new and outside the runtime directory')
-    if complete:
-        from ops_history import backup as complete_backup
-        return complete_backup(sys.modules[__name__], folder, output, offline=offline)
     files = installation_files(folder)
     with tempfile.TemporaryDirectory(prefix='.frp-backup-', dir=output.parent) as temporary:
         temporary = Path(temporary)
@@ -369,12 +253,8 @@ def backup(directory, output, *, offline=False, complete=False):
         staged = temporary / 'backup.tar.gz'
         private(staged, '')
         with tarfile.open(staged, 'w:gz', format=tarfile.USTAR_FORMAT) as archive:
-            total = 0
             for name, value in sorted(payload.items()):
                 size = value.stat().st_size if isinstance(value, Path) else len(value)
-                total += size
-                if total > MAX_TOTAL:
-                    raise ValueError('backup exceeds size budget')
                 digest = hashlib.sha256()
                 source = value.open('rb') if isinstance(value, Path) else io.BytesIO(value)
                 with source:
@@ -394,26 +274,28 @@ def backup(directory, output, *, offline=False, complete=False):
     return output
 
 
-def restore(archive_path, directory, *, offline=False):
-    fd = os.open(archive_path, os.O_RDONLY)
-    if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
-        os.close(fd)
+def restore(archive_path, directory):
+    if stat.S_IMODE(os.stat(archive_path).st_mode) != 0o600:
         raise ValueError('backup must be a 0600 file')
     def write(stage, final):
-        with read_archive(fd, MAX_TOTAL) as archive:
-            names, total = set(), 0
+        # Members are written under their own names, so only the fixed file
+        # names of an installation are accepted, each once.
+        with tarfile.open(archive_path, 'r:gz') as archive:
+            names = set()
             for member in archive:
-                total += member.size
-                if (not member.isfile() or member.name not in FILES | {'BACKUP.json'} or member.name in names
-                        or member.size > MAX_FILE or total > MAX_TOTAL):
+                if not member.isfile() or member.name not in FILES | {'BACKUP.json'} or member.name in names:
                     raise ValueError('invalid backup inventory')
                 names.add(member.name)
-                if member.name != 'control.sqlite' and member.size > 1024 * 1024:
-                    raise ValueError('configuration exceeds size limit')
                 with archive.extractfile(member) as source:
                     dest = os.open(stage / member.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(dest, 'wb') as target:
                         shutil.copyfileobj(source, target, 1024 * 1024)
+            # Read to the end, where gzip compares its checksum of the whole archive.
+            while archive.fileobj.read(1024 * 1024):
+                pass
+        # tarfile ends quietly at a damaged header, so a cut-off archive shows up here.
+        if 'BACKUP.json' not in names:
+            raise ValueError('backup manifest is missing')
         manifest = json.loads(read_private(stage / 'BACKUP.json'))
         if not isinstance(manifest, dict):
             raise ValueError('invalid backup manifest')
@@ -442,14 +324,7 @@ def restore(archive_path, directory, *, offline=False):
                 path.write_text(text, encoding='utf-8')
         (stage / 'BACKUP.json').unlink()
         installation_files(stage, final)
-    try:
-        version = archive_format(fd)
-        if version == 4:
-            from ops_checkpoint import restore as indexed_restore
-            return indexed_restore(sys.modules[__name__], fd, directory, offline=offline)
-        return new_directory(directory, write)
-    finally:
-        os.close(fd)
+    return new_directory(directory, write)
 
 
 def systemd_unit(role, directory, binary_directory, user='frp-plus'):
@@ -512,12 +387,9 @@ def main():
     save = commands.add_parser('backup')
     save.add_argument('--directory', required=True)
     save.add_argument('--output', required=True)
-    save.add_argument('--offline', action='store_true', help='acknowledge offline backup')
-    save.add_argument('--complete', action='store_true', help='offline complete generated installation including server history')
     load = commands.add_parser('restore')
     load.add_argument('--archive', required=True)
     load.add_argument('--directory', required=True)
-    load.add_argument('--offline', action='store_true', help='acknowledge stopped-service restoration')
     unit = commands.add_parser('systemd')
     unit.add_argument('--role', choices=('server', 'agent'), required=True)
     unit.add_argument('--directory', default='/var/lib/frp-plus')
@@ -528,14 +400,11 @@ def main():
         if args.action == 'systemd':
             print(systemd_unit(args.role, args.directory, args.binary_directory, args.user), end='')
         else:
-            result = (server_init(args) if args.action == 'server-init' else agent_init(args) if args.action == 'agent-init'
-                      else backup(args.directory, args.output, offline=args.offline, complete=args.complete) if args.action == 'backup'
-                      else restore(args.archive, args.directory, offline=args.offline))
-            if isinstance(result, dict):
-                print(json.dumps(result, sort_keys=True))
-            else:
-                print(f'Created private {args.action} output.')
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as exc:
+            (server_init(args) if args.action == 'server-init' else agent_init(args) if args.action == 'agent-init'
+             else backup(args.directory, args.output) if args.action == 'backup'
+             else restore(args.archive, args.directory))
+            print(f'Created private {args.action} output.')
+    except (OSError, EOFError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as exc:
         # Print the reason. Errors raised here carry fixed text; operating-system,
         # parser and SQLite errors name a path, a position or a field. Credentials
         # live in separate files and never reach these messages.

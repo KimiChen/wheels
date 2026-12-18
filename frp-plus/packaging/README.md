@@ -105,7 +105,7 @@ python3 scripts/ops.py agent-init \
 
 ## systemd
 
-生成的 systemd 单元设置 `UMask=0077`。若在终端手动启动，先执行 `umask 077`，避免时序库产生同组可写的文件。备份工具拒绝同组或其他用户可写的时序材料，不核对属主，已有目录应在停机后按实际属主逐项核验。
+生成的 systemd 单元设置 `UMask=0077`。若在终端手动启动，先执行 `umask 077`，避免时序库产生同组可写的文件。
 
 使用专用无登录用户 `frp-plus`，将发布包解压到root持有且运行用户不可写的
 `/opt/frp-plus`，私有运行目录归运行用户持有（0700，文件0600）。两角色一般位于不同机器。
@@ -176,24 +176,31 @@ WantedBy=multi-user.target
 
 ## 一致备份与恢复
 
-备份含敏感材料，应存放在受保护目录并校验 SHA256。先保留旧程序、BUILD、服务单元、私有配置、证书及全部外部依赖。停机检查点需要人工确认服务已停止，`--offline` 不会向服务发送信号。目标必须是未占用的路径。
+备份含敏感材料，应存放在受保护目录并校验 SHA256。先保留旧程序、BUILD、服务单元、私有配置、证书及全部外部依赖。
 
-| 方式 | 范围 |
-|---|---|
-| 普通 format2 | 工具生成的安装文件与一致的 SQLite 快照，支持在线数据库备份。无 TSDB |
-| `--complete --offline` | 工具生成的主控按 format4 保存 SQLite 与 TSDB，按原绝对路径离线恢复。简单 Agent 沿用 format2 |
-
-普通包可以恢复到任意新目录，配置里的路径随目录改写；完整检查点只能恢复到原绝对路径。两种方式都只收录工具生成的文件，只接受 v13 控制库。手工加入的外部依赖不在范围内：原生 Store、includes、插件、独立指标监听器的证书、YAML/JSON 或带模板的配置要另做一致备份。不要用普通包替代完整运行目录备份。原托管版本的归档和未完成恢复应使用对应旧版工具处理。
-
-### 原目录换机
-
-以下命令在不同机器上运行，先停止源服务，校验受保护的备份文件后再在目标机还原。私有备份目录需预先准备。未验证目标前保留源目录且禁止源服务自动重启。
+`ops.py backup` 收录工具生成的安装文件和一份一致的控制库快照，主控运行时也能做。它不含历史目录，趋势曲线不在备份里。`ops.py restore` 把备份还原到一个未占用的新目录，配置里的路径随目录改写，还原时核对每个文件的摘要、控制库的完整性和版本（只接受 v13）。
 
 ```sh
 python3 scripts/ops.py backup --directory /var/lib/frp-plus \
-  --output /secure/backup/region.tar.gz --complete --offline
+  --output /secure/backup/region.tar.gz
 python3 scripts/ops.py restore --directory /var/lib/frp-plus \
-  --archive /secure/backup/region.tar.gz --offline
+  --archive /secure/backup/region.tar.gz
 ```
+
+手工加入的外部依赖不在范围内：原生 Store、includes、插件、独立指标监听器的证书、YAML/JSON 或带模板的配置要另做备份。
+
+### 连同历史整机搬迁
+
+要带走趋势曲线时不用备份工具：停掉主控，打包整个运行目录，在目标机的同一绝对路径解开。工具不参与这一步，主控是否已停由操作者自己确认；主控运行时打包得到的控制库和历史目录不可用。
+
+```sh
+systemctl stop frp-plus-server.service
+tar -C /var/lib -czpf /secure/backup/region-full.tar.gz frp-plus
+sha256sum /secure/backup/region-full.tar.gz
+# 目标机，/var/lib/frp-plus 尚不存在
+tar -C /var/lib -xzpf /secure/backup/region-full.tar.gz
+```
+
+解开后确认目录属主仍是运行用户，目录权限 0700。未验证目标前保留源目录且禁止源服务自动重启。
 
 主控切换后依次检查配置、历史目录、节点首报、账本、原生业务回显和管理登录。确保只有一个活动写入主控。回退时先停目标，记录并对账新增写入，再切回旧机器的成套程序和数据。

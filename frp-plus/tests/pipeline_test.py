@@ -267,8 +267,7 @@ class PipelineTests(unittest.TestCase):
                 members = {"/".join(Path(member.name).parts[1:]): archive.extractfile(member).read() for member in archive.getmembers()}
             self.assertNotIn(".env", members)
             self.assertIn("scripts/ops.py", members)
-            for name in ("scripts/ops_checkpoint.py", "scripts/ops_history.py",
-                         "packaging/overview.example.json", "monitor/control/schema.sql",
+            for name in ("scripts/local.py", "packaging/overview.example.json", "monitor/control/schema.sql",
                          "packaging/nginx-overview.conf.example", "packaging/nginx-vhost.conf.example"):
                 self.assertEqual(members[name], b"public operations fixture\n")
             self.assertIn("packaging/README.md", members)

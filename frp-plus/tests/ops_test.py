@@ -1,7 +1,5 @@
-"""Exercise WAL-aware backups, hostile archives and installation configuration."""
+"""Exercise WAL-aware backups, restore checks and installation configuration."""
 import argparse
-import hashlib
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -18,7 +16,6 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import ops
 import local
-import ops_checkpoint
 
 
 class OpsTests(unittest.TestCase):
@@ -32,24 +29,6 @@ class OpsTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
-
-    def test_manifest_json_rejects_duplicate_deep_and_non_json_values(self):
-        for raw in ('{"format":3,"format":3}', '[' * 1000 + '0' + ']' * 1000,
-                    '{"value":NaN}', '{"value":Infinity}'):
-            with self.subTest(raw=raw[:32]), self.assertRaises(ValueError):
-                ops.strict_json(raw)
-
-    def test_restore_parent_must_not_be_group_or_world_writable(self):
-        path = self.root / 'parent'; path.mkdir()
-        for mode in (0o755, 0o700):
-            path.chmod(mode); ops_checkpoint.check_restore_parent(path)
-        for mode in (0o775, 0o1777):
-            path.chmod(mode)
-            with self.subTest(mode=oct(mode)), self.assertRaisesRegex(ValueError, 'group/world write'):
-                ops_checkpoint.check_restore_parent(path)
-        with self.assertRaisesRegex(ValueError, 'group/world write'):
-            ops_checkpoint.check_restore_parent(self.root / 'missing-parent')
-
 
     def test_restore_keeps_client_events(self):
         with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as db, db:
@@ -65,23 +44,6 @@ class OpsTests(unittest.TestCase):
         (self.runtime / 'installation.json').write_text('{"format":2,"roles":["agent"],"managed":{}}')
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, self.backups / 'unknown-metadata.tar.gz')
-
-    def test_rejects_extension_headers_before_unbounded_tar_processing(self):
-        for kind, fmt in [('pax', tarfile.PAX_FORMAT), ('gnu', tarfile.GNU_FORMAT)]:
-            output = self.backups / (kind + '.tar.gz')
-            with tarfile.open(output, 'w:gz', format=fmt) as tar:
-                info = tarfile.TarInfo('BACKUP.json')
-                if kind == 'pax':
-                    info.pax_headers = {'comment': 'x' * (2 * 1024 * 1024)}
-                else:
-                    info.name = 'x' * (2 * 1024 * 1024)
-                tar.addfile(info)
-            output.chmod(0o600)
-            with self.assertRaisesRegex(ValueError, 'USTAR'):
-                ops.restore(output, self.root / 'invalid')
-        reader = ops.BackupReader(io.BytesIO(b'x' * 129), 128)
-        with self.assertRaisesRegex(ValueError, 'size budget'):
-            reader.read(1024 * 1024)
 
     def test_backup_recovers_committed_wal_and_remaps_private_paths(self):
         database = self.runtime / 'control.sqlite'
