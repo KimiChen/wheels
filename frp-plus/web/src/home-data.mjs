@@ -1,6 +1,5 @@
 import {select} from "./store.mjs";
-import {UNKNOWN, decimal, uptime} from "./format.mjs";
-import {dateTime, expiryText, expiryState, localDay} from "./node-settings.mjs";
+import {expiryState} from "./node-settings.mjs";
 
 export const statusFilters = ["all", "online", "offline", "waiting"];
 
@@ -10,54 +9,17 @@ export function expiresSoon(node, now = Date.now()) {
   return expiryState(node?.billing?.expires_at_ms, now) === "due";
 }
 
+// A card highlights a public expiry date that has passed or is due within seven days.
+export function expiryUrgent(node, now = Date.now()) {
+  return ["expired", "due"].includes(expiryState(node?.billing?.expires_at_ms, now));
+}
+
 export function normalizeHomeFilters(value) {
   return {status: statusFilters.includes(value?.status) ? value.status : "all", expiring: value?.expiring === true};
 }
 
-export function filterHomeNodes(nodes, {query = "", group = "all", status = "all", expiring = false} = {}, now = Date.now()) {
+export function filterHomeNodes(nodes, {group = "all", status = "all", expiring = false} = {}, now = Date.now()) {
   const filters = normalizeHomeFilters({status, expiring});
-  return select(nodes, query, group).filter(node =>
+  return select(nodes, group).filter(node =>
     (filters.status === "all" || node.session === filters.status) && (!filters.expiring || expiresSoon(node, now)));
-}
-
-function megabits(field) {
-  const value = decimal(field);
-  if (value === null) return {number: UNKNOWN, unit: ""};
-  // B/s -> bit/s -> decimal Mbps, rounded only after exact integer scaling.
-  const hundredths = (value * 800n + 500000n) / 1000000n;
-  return {number: `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, "0")}`, unit: "Mbps"};
-}
-
-function transfer(field) {
-  const value = decimal(field);
-  if (value === null) return {number: UNKNOWN, unit: ""};
-  const units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
-  let index = 0, divisor = 1n;
-  while (value >= divisor * 1000n && index < units.length - 1) { divisor *= 1000n; index++; }
-  let tenths = (value * 10n + divisor / 2n) / divisor;
-  // Keep rounded values compact at a unit boundary, e.g. 999.95 KB -> 1.0 MB.
-  if (tenths >= 10000n && index < units.length - 1) { divisor *= 1000n; index++; tenths = (value * 10n + divisor / 2n) / divisor; }
-  return {number: index === 0 ? String(value) : `${tenths / 10n}.${tenths % 10n}`, unit: units[index]};
-}
-
-// Use only public fields and retain the last valid samples. Cumulative transfer
-// is a system counter, not a daily total or the billing plan's period usage.
-export function homeRowDetails(node, now = Date.now()) {
-  const metrics = node?.metrics ?? {}, expires = node?.billing?.expires_at_ms, state = expiryState(expires, now);
-  const values = {}, titles = {};
-  for (const [direction, label] of [["rx", "接收"], ["tx", "发送"]]) {
-    for (const [kind, display, title] of [
-      ["rate", megabits(metrics[`net_${direction}`]), `最近有效采样的${label}速率，1 Mbps = 1,000,000 bit/s`],
-      ["total", transfer(metrics[`net_${direction}_total`]), `系统累计${label}量（十进制单位），节点重启可能归零`],
-    ]) {
-      const key = `row-${direction}-${kind}`;
-      values[key] = display.number; values[`${key}-unit`] = display.unit;
-      titles[key] = title; titles[`${key}-unit`] = title;
-    }
-  }
-  values["row-expiry"] = state === "unset" ? UNKNOWN : localDay(expires);
-  values["row-uptime"] = uptime(metrics.uptime);
-  titles["row-expiry"] = state === "unset" ? "到期时间未公开或未设置" : `到期时间：${dateTime(expires)}（浏览器本地时区） · ${expiryText(expires, now)}`;
-  titles["row-uptime"] = "最近有效采样的系统运行时间，不代表监控连续在线时长";
-  return {values, titles, expiryUrgent: state === "expired" || state === "due"};
 }

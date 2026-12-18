@@ -5,7 +5,6 @@ import {adminAddresses, adminAddressSearchText, adminAddressDetailRows, parseIPA
 import {dateTimeText} from "../src/format.mjs";
 import {directoryRow} from "../src/admin-directory.mjs";
 import {filterAdminNodes} from "../src/admin-overview.mjs";
-import {filterHomeNodes, homeRowDetails} from "../src/home-data.mjs";
 
 // Generic resolver addresses and documentation/private ranges are fixtures;
 // these are unrelated to the deployment inventory.
@@ -97,10 +96,7 @@ test("directory searches valid shown and detail addresses with the same helper",
   assert.equal(search.includes("192.168.99.99"), false); assert.equal(search.includes("9.9.9.9"), false);
 });
 
-test("public views neither import private address helpers nor search contaminated admin fields", async () => {
-  const contaminated = {...node, billing: null};
-  for (const query of ["8.8.8.8", "10.0.0.5", "172.16.0.8"]) assert.deepEqual(filterHomeNodes([contaminated], {query}), []);
-  assert.equal(JSON.stringify(homeRowDetails(contaminated)).includes("8.8.8.8"), false);
+test("public views do not import private address helpers", async () => {
   for (const file of ["app.mjs", "node.mjs", "node-data.mjs", "home-data.mjs", "store.mjs"]) {
     const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
     assert.equal(source.includes("admin-addresses.mjs"), false, file);

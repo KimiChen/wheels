@@ -18,14 +18,8 @@ export function groupOptions(nodes) {
     ...[...groups].sort(([a], [b]) => BigInt(a) < BigInt(b) ? -1 : 1).map(([, group]) => group)];
 }
 export function resolveGroupSelection(selected, options) { return options.some(group => group.key === selected) ? selected : ALL_GROUPS; }
-export function select(nodes, query = "", selectedGroup = ALL_GROUPS) {
-  const text = query.trim().toLocaleLowerCase("zh-CN");
-  return nodes.filter(node => {
-    if (!node.name.toLocaleLowerCase("zh-CN").includes(text)) return false;
-    if (selectedGroup === ALL_GROUPS) return true;
-    const groups = nodeGroups(node);
-    return groups.some(group => groupKey(group.id) === selectedGroup);
-  });
+export function select(nodes, selectedGroup = ALL_GROUPS) {
+  return nodes.filter(node => selectedGroup === ALL_GROUPS || nodeGroups(node).some(group => groupKey(group.id) === selectedGroup));
 }
 export function overview(nodes) {
   const live = nodes.filter(n => n.session === "online" && n.freshness === "fresh");

@@ -5,11 +5,11 @@ import {select, overview, groupKey} from "../src/store.mjs";
 const ok = value => ({value, quality: "ok"});
 const ids = nodes => nodes.map(node => node.id);
 
-test("group and name filters compose in server order without changing the snapshot", () => {
+test("the group filter keeps server order without changing the snapshot", () => {
   const group = {id: "1", name: "示例地域"};
   const nodes = [{id: "1", name: "Node 10", groups: [group]}, {id: "2", name: "Node 2", groups: [group]},
     {id: "3", name: "Node 1", groups: []}, {id: "4", name: "Other", groups: [group]}];
-  assert.deepEqual(ids(select(nodes, "node", groupKey("1"))), ["1", "2"]);
+  assert.deepEqual(ids(select(nodes, groupKey("1"))), ["1", "2", "4"]);
   assert.deepEqual(ids(nodes), ["1", "2", "3", "4"]);
 });
 

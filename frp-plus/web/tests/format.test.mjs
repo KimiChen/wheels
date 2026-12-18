@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {uint64, cumulative, decimal, bytes, ratio, percent, percentage, uptime, onlineUptime, loadText} from "../src/format.mjs";
-import {overview, select} from "../src/store.mjs";
+import {overview} from "../src/store.mjs";
 const ok = value => ({value, quality: "ok"});
 test("uint64 bytes preserve integer precision and distinguish missing from zero", () => {
   assert.equal(uint64("9007199254740993"), 9007199254740993n);
@@ -37,16 +37,6 @@ const nodes = [
   {id: "2", name: "节点 10", session: "offline", freshness: "stale", metrics: {cpu: ok(10), net_rx: ok("9999"), net_tx: ok("9999")}},
   {id: "3", name: "等待", session: "waiting", freshness: "waiting", metrics: null},
 ];
-test("name search preserves server order and does not change the input", () => {
-  const ordered = [nodes[1], nodes[0], nodes[2]];
-  assert.deepEqual(select(ordered, " 节点 ").map(n => n.id), ["2","1"]);
-  assert.deepEqual(select(ordered).map(n => n.id), ["2","1","3"]);
-  assert.deepEqual(select(nodes, "不存在"), []);
-  const named = [{...nodes[0], name: "Test Node"}];
-  assert.deepEqual(select(named, " tEsT "), named);
-  assert.deepEqual(ordered.map(n => n.id), ["2","1","3"]);
-  assert.deepEqual(nodes.map(n => n.id), ["1","2","3"]);
-});
 test("overview excludes stale and disconnected samples, but valid zero remains zero", () => {
   const stats = overview(nodes);
   assert.equal(stats.rx.value, 9007199254740993n);

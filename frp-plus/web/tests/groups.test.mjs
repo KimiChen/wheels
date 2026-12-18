@@ -22,22 +22,21 @@ test("public group counts derive only from supplied nodes and count each members
   assert.deepEqual(groupOptions(publicData.nodes).map(option => option.key), [ALL_GROUPS]);
 });
 
-test("region filters intersect name search without duplicating or reordering nodes", () => {
-  assert.deepEqual(select(nodes, "", groupKey("10")).map(node => node.id), ["2", "3"]);
-  assert.deepEqual(select(nodes, " hK ", groupKey("2")).map(node => node.id), ["1"]);
-  assert.deepEqual(select(nodes, "alpha", groupKey("2")).map(node => node.id), ["1"]);
-  assert.deepEqual(select(nodes, "beta", groupKey("2")), []);
-  assert.deepEqual(select(nodes, "", ALL_GROUPS), nodes);
-  assert.deepEqual(select(nodes, "", groupKey("99")), []);
+test("region filters keep server order without duplicating nodes", () => {
+  assert.deepEqual(select(nodes, groupKey("10")).map(node => node.id), ["2", "3"]);
+  assert.deepEqual(select(nodes, groupKey("2")).map(node => node.id), ["1"]);
+  assert.deepEqual(select(nodes, ALL_GROUPS), nodes);
+  assert.deepEqual(select(nodes), nodes);
+  assert.deepEqual(select(nodes, groupKey("99")), []);
   assert.deepEqual(nodes.map(node => node.id), ["1", "2", "3"]);
   assert.equal(overview(nodes).total, 3);
 });
 
 test("built-in filters do not collide with real group names", () => {
   const reserved = [node("1", "A", [group("1", "全部")]), node("2", "B", [group("2", "区域 B")]), node("3", "C", [])];
-  assert.deepEqual(select(reserved, "", ALL_GROUPS).map(node => node.id), ["1", "2", "3"]);
-  assert.deepEqual(select(reserved, "", groupKey("1")).map(node => node.id), ["1"]);
-  assert.deepEqual(select(reserved, "", groupKey("2")).map(node => node.id), ["2"]);
+  assert.deepEqual(select(reserved, ALL_GROUPS).map(node => node.id), ["1", "2", "3"]);
+  assert.deepEqual(select(reserved, groupKey("1")).map(node => node.id), ["1"]);
+  assert.deepEqual(select(reserved, groupKey("2")).map(node => node.id), ["2"]);
   assert.equal(new Set(groupOptions(reserved).map(group => group.key)).size, 3);
 });
 

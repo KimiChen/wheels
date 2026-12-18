@@ -171,7 +171,7 @@ func TestComposedPageDOM(t *testing.T) {
 		path string
 		ids  []string
 	}{
-		{"/", []string{"main", "search-toggle", "node-search-dialog", "node-search", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
+		{"/", []string{"main", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
 		{"/node/1", []string{"main", "node-empty", "node-detail", "node-history", "connection-notice"}},
 		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "frp-live", "create-form", "settings-form", "secret-token", "admin-node-row"}},
 	}
