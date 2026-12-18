@@ -27,20 +27,20 @@ type Config struct {
 // NodeConfig contains only administrator-editable values. Call DefaultNodeConfig
 // when creating a node; UpdateNode replaces this configuration atomically.
 type NodeConfig struct {
-	Name               string  `json:"name"`
-	PublicNote         string  `json:"public_note"`
-	PrivateNote        string  `json:"private_note"`
-	IsPublic           bool    `json:"is_public"`
-	PublishBilling     bool    `json:"publish_billing"`
-	PublishTrafficPlan bool    `json:"publish_traffic_plan"`
-	PriceMinor         *string `json:"price_minor"`
-	Currency           *string `json:"currency"`
-	BillingCycle       *string `json:"billing_cycle"`
-	ExpiresAtMS        *int64  `json:"expires_at_ms"`
-	RenewalNote        string  `json:"renewal_note"`
-	TrafficQuotaBytes  *string `json:"traffic_quota_bytes"`
-	TrafficMode        string  `json:"traffic_mode"`
-	TrafficResetDay    int     `json:"traffic_reset_day"`
+	Name               string `json:"name"`
+	PublicNote         string `json:"public_note"`
+	PrivateNote        string `json:"private_note"`
+	IsPublic           bool   `json:"is_public"`
+	PublishBilling     bool   `json:"publish_billing"`
+	PublishTrafficPlan bool   `json:"publish_traffic_plan"`
+	// Price is the administrator's own wording, such as "88 CNY / 年"; nothing
+	// computes with it.
+	Price             string  `json:"price"`
+	ExpiresAtMS       *int64  `json:"expires_at_ms"`
+	RenewalNote       string  `json:"renewal_note"`
+	TrafficQuotaBytes *string `json:"traffic_quota_bytes"`
+	TrafficMode       string  `json:"traffic_mode"`
+	TrafficResetDay   int     `json:"traffic_reset_day"`
 }
 
 func DefaultNodeConfig(name string) NodeConfig {

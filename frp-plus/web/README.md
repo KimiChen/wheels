@@ -112,7 +112,7 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
   traffic_today: {day, timezone, rx_bytes, tx_bytes},
   traffic_plan?: {quota_bytes, mode, reset_day,
     period_start_at_ms, period_end_at_ms, rx_bytes, tx_bytes, used_bytes},
-  billing?: {price_minor, currency, billing_cycle, expires_at_ms, renewal_note}
+  billing?: {price, expires_at_ms, renewal_note}
 }]}
 ```
 
@@ -162,7 +162,7 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 月内没有指定日期时取月末。
 修改套餐立即生效，切换计费类型保留当前显示已用量并继续累计。
 今日统计、当前套餐与基线合并在节点行中，不提供历史每日或历史套餐账本。
-费用、到期和续费说明由管理员维护，不自动扣款或延期。
+费用、到期和续费说明由管理员维护，不自动扣款或延期。费用是一栏自由文字，原样显示。
 
 业务时间戳为 UTC 毫秒。快照、到期和周期时间在浏览器按本地时区显示。
 今日统计的日期和时区直接采用主控返回值，套餐重置用同一个时区。

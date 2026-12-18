@@ -1,5 +1,5 @@
 import {adminClient, errorText, fieldText} from "./admin-data.mjs";
-import {settingsRequest, priceInput, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
+import {settingsRequest, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
@@ -300,10 +300,8 @@ function loadSettings(node) {
   settingsNeedsReload = false;
   $("settings-status").textContent = "";
   if (!settings) return;
-  for (const key of ["name", "public_note", "private_note", "billing_cycle", "renewal_note", "traffic_mode", "traffic_reset_day"]) form.elements[key].value = settings[key] ?? "";
+  for (const key of ["name", "public_note", "private_note", "price", "renewal_note", "traffic_mode", "traffic_reset_day"]) form.elements[key].value = settings[key] ?? "";
   for (const key of ["is_public", "publish_billing", "publish_traffic_plan"]) form.elements[key].checked = settings[key] === true;
-  form.elements.currency.value = settings.currency || "CNY";
-  form.elements.price.value = priceInput(settings.price_minor, settings.currency);
   form.elements.expires_at_ms.value = localDateInput(settings.expires_at_ms);
   form.elements.traffic_quota.value = gibInput(settings.traffic_quota_bytes);
   form.elements.traffic_used.value = "";

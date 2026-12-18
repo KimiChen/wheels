@@ -690,9 +690,8 @@ func TestPublicProjectionHidesPrivateFields(t *testing.T) {
         "hardware":{"hostname":"secret","ip":"secret"},
         "metrics":{"boot_id":"secret","net_rx_total":{"value":"9007199254740993","quality":"ok","private":"secret"}},
         "frp":{"control_state":"connected","proxies":[{"name":"secret"}]},
-        "traffic_plan":{"mode":"sum","private":"secret"},"billing":{"currency":"USD","private":"secret"}}`
-	second := `{"id":"8","name":"secret","session":"online","freshness":"fresh","is_public":false}`
-	view, err := transform(2, "地域", []byte(snapshotJSON(second, first)))
+        "traffic_plan":{"mode":"sum","private":"secret"},"billing":{"price":"88 USD","private":"secret"}}`
+	view, err := transform(2, "地域", []byte(snapshotJSON(first)))
 	if err != nil || view.count != 1 {
 		t.Fatalf("count=%d err=%v", view.count, err)
 	}

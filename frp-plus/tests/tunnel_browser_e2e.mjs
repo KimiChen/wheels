@@ -142,12 +142,14 @@ try {
   report.stage = "node_settings";
   await page.locator("#settings-form [name=private_note]").fill("private note");
   await page.locator('[data-editor-pane="plan"]').click();
+  await page.locator("#settings-plan [name=price]").fill("88 CNY / 年");
   await page.locator("#settings-plan details summary").click();
   await page.locator("#settings-plan [name=traffic_used]").fill("0");
   await page.locator("#editor-save").click();
   await page.locator("#node-panel").waitFor({ state: "hidden" });
   await created.click();
   assert.equal(await page.locator("#settings-form [name=private_note]").inputValue(), "private note");
+  assert.equal(await page.locator("#settings-form [name=price]").inputValue(), "88 CNY / 年");
   report.stage = "node_rotate";
   await page.locator('[data-editor-pane="access"]').click();
   await page.locator("#rotate").click();

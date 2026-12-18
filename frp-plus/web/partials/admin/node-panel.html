@@ -12,9 +12,8 @@
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">私有备注</span><textarea class="wsk-textarea" name="private_note" rows="1" maxlength="4096" placeholder="仅管理员可见"></textarea></label>
       </div></fieldset>
       <fieldset id="settings-plan" data-settings-pane="plan" hidden><legend class="wsk-sr-only">费用与套餐</legend><div class="fa-settings-grid">
-        <div class="wsk-field"><label class="wsk-label" for="node-price">费用金额</label><div class="fa-plan-amount"><input id="node-price" class="wsk-control" name="price" inputmode="decimal" placeholder="未设置" autocomplete="off"><label><span class="wsk-sr-only">币种</span><input class="wsk-control" name="currency" maxlength="3" placeholder="CNY" autocomplete="off"></label></div></div>
+        <label class="wsk-field"><span class="wsk-label">费用</span><input class="wsk-control" name="price" maxlength="64" placeholder="例如 88 CNY / 年" autocomplete="off"></label>
         <label class="wsk-field"><span class="wsk-label">到期时间</span><input class="wsk-control" name="expires_at_ms" type="datetime-local" step="1" title="按浏览器时区显示"></label>
-        <label class="wsk-field"><span class="wsk-label">付费周期</span><input class="wsk-control" name="billing_cycle" maxlength="64" placeholder="月付、年付、一次性等" autocomplete="off"></label>
         <label class="wsk-field"><span class="wsk-label">周期额度（GiB）</span><input class="wsk-control" name="traffic_quota" inputmode="decimal" placeholder="留空表示无限流量" autocomplete="off"></label>
         <label class="wsk-field"><span class="wsk-label">计费类型</span><select class="wsk-control" name="traffic_mode"><option value="max">收发取较大值</option><option value="total">双向合计</option><option value="rx">仅接收</option><option value="tx">仅发送</option></select></label>
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">续费说明</span><textarea class="wsk-textarea" name="renewal_note" rows="2" maxlength="4096" placeholder="人工维护，不会自动续费"></textarea></label>

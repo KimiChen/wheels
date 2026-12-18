@@ -167,7 +167,7 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发。管理
 地域主控不附带本地分组。Overview 对公开节点补充唯一的地域标签。`frp` 只保留主机自报的 `control_state`、`proxy_total`、`proxy_running`。
 
 公开投影不含私有备注、主机名、IP、精确内核、boot/interface 标识、FRP 身份/目标和凭据。
-实时 uint64 与费用最小单位、流量字节值使用十进制字符串，缺样为 null。
+实时 uint64 和流量字节值使用十进制字符串，缺样为 null。费用是管理员填写的一段文字，原样下发。
 
 `GET /api/public/v1/nodes/{id}/history?window=1h` 的窗口支持 `1h/6h/24h/7d`，`window` 是唯一参数，其他参数或重复的 `window` 返回 400；
 对应 1/1/5/30 分钟步长，最多 500 点。返回 storage 状态、样本数和字段均值；

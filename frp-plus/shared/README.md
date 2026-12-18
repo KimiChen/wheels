@@ -147,7 +147,7 @@ agent ↔ monitor 的 uint64 使用 JSON 整数，由 Go 精确解析；浏览�
 包括容量、速率、计数器、uptime 和 socket/进程数，同时去掉 `boot_id` 和 `iface`。
 uint32 CPU 核数、CPU/load 等有限浮点仍为 JSON number。对其他 uint64（如任务 version），
 前端解析和提交必须保持整数精度，不能先经过 JavaScript Number。控制库中的字节数、
-API 流量与价格最小单位同样使用十进制字符串；TSDB 曲线样本的浮点精度不等于业务账本精度。
+API 流量同样使用十进制字符串；TSDB 曲线样本的浮点精度不等于业务账本精度。
 
 Facts 含 IP、主机名和内核版本，只出现在管理员 API 里；公开数据只取 `PublicHardware`
 列出的硬件与系统摘要。公开裁剪与管理鉴权由 monitor 在服务端完成。

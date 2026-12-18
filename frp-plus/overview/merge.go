@@ -113,16 +113,9 @@ func transform(regionID int, name string, body []byte) (regionalSnapshot, error)
 	seen := make(map[string]struct{}, len(nodes))
 	var live, stale bytes.Buffer
 	for _, raw := range nodes {
-		var regional struct {
-			shared.PublicNode
-			// Older controllers might explicitly flag a hidden node.
-			IsPublic *bool `json:"is_public"`
-		}
+		var regional shared.PublicNode
 		if json.Unmarshal(raw, &regional) != nil || regional.Name == "" {
 			return regionalSnapshot{}, errInvalidSnapshot
-		}
-		if regional.IsPublic != nil && !*regional.IsPublic {
-			continue
 		}
 		id, ok := globalID(regionID, regional.ID)
 		if !ok {
@@ -142,7 +135,7 @@ func transform(regionID int, name string, body []byte) (regionalSnapshot, error)
 		node := struct {
 			shared.PublicNode
 			Groups []groupRef `json:"groups"`
-		}{regional.PublicNode, liveGroups}
+		}{regional, liveGroups}
 		node.ID = id
 		current, err := json.Marshal(node)
 		if err != nil {

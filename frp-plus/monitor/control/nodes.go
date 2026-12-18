@@ -12,7 +12,7 @@ import (
 )
 
 const columns = `id,name,public_note,private_note,is_public,publish_billing,publish_traffic_plan,
-price_minor,currency,billing_cycle,expires_at_ms,renewal_note,traffic_quota_bytes,traffic_mode,
+price,expires_at_ms,renewal_note,traffic_quota_bytes,traffic_mode,
 traffic_reset_day,traffic_period_start_at_ms,
 traffic_period_end_at_ms,traffic_period_rx_bytes,traffic_period_tx_bytes,traffic_adjustment_bytes,
 traffic_day,traffic_today_rx_bytes,traffic_today_tx_bytes,
@@ -24,7 +24,7 @@ type scanner interface{ Scan(...any) error }
 func scanNode(row scanner) (*Node, error) {
 	n := new(Node)
 	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic, &n.PublishBilling, &n.PublishTrafficPlan,
-		&n.PriceMinor, &n.Currency, &n.BillingCycle, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
+		&n.Price, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
 		&n.TrafficResetDay, &n.TrafficPeriodStartAtMS,
 		&n.TrafficPeriodEndAtMS, &n.TrafficPeriodRXBytes, &n.TrafficPeriodTXBytes, &n.TrafficAdjustmentBytes,
 		&n.TrafficDay, &n.TrafficTodayRXBytes, &n.TrafficTodayTXBytes,
@@ -45,7 +45,7 @@ func readNode(tx *sql.Tx, id string) (*Node, error) {
 
 func nodeArgs(n *Node) []any {
 	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic, n.PublishBilling, n.PublishTrafficPlan,
-		n.PriceMinor, n.Currency, n.BillingCycle, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
+		n.Price, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
 		n.TrafficResetDay, n.TrafficPeriodStartAtMS,
 		n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes,
 		n.TrafficDay, n.TrafficTodayRXBytes, n.TrafficTodayTXBytes,
@@ -85,29 +85,7 @@ func validText(v string, max int) bool {
 
 func validateConfig(c NodeConfig) error {
 	bad := fmt.Errorf("%w: invalid node configuration", ErrInvalid)
-	if strings.TrimSpace(c.Name) == "" || !validText(c.Name, 128) || !validText(c.PublicNote, 4096) || !validText(c.PrivateNote, 4096) || !validText(c.RenewalNote, 4096) {
-		return bad
-	}
-	if c.PriceMinor != nil {
-		v, e := strconv.ParseInt(*c.PriceMinor, 10, 64)
-		if e != nil || v < 0 || strconv.FormatInt(v, 10) != *c.PriceMinor {
-			return bad
-		}
-	}
-	if c.Currency != nil {
-		if len(*c.Currency) != 3 {
-			return bad
-		}
-		for _, v := range *c.Currency {
-			if v < 'A' || v > 'Z' {
-				return bad
-			}
-		}
-	}
-	if c.PriceMinor != nil && c.Currency == nil {
-		return bad
-	}
-	if c.BillingCycle != nil && !validText(*c.BillingCycle, 128) {
+	if strings.TrimSpace(c.Name) == "" || !validText(c.Name, 128) || !validText(c.PublicNote, 4096) || !validText(c.PrivateNote, 4096) || !validText(c.RenewalNote, 4096) || !validText(c.Price, 256) {
 		return bad
 	}
 	if c.ExpiresAtMS != nil && *c.ExpiresAtMS < 0 {

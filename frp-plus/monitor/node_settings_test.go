@@ -263,15 +263,12 @@ func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 	}
 }
 
-func TestBillingPublicAllowlistAndPreciseAmount(t *testing.T) {
+func TestBillingPublicAllowlist(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	ctx := context.Background()
 	n, _ := s.control.Get(ctx, "1")
-	amount, currency, cycle := "9007199254740993", "USD", "monthly"
 	cfg := n.NodeConfig
-	cfg.PriceMinor = &amount
-	cfg.Currency = &currency
-	cfg.BillingCycle = &cycle
+	cfg.Price = "88 USD / year"
 	cfg.PrivateNote = "never-public"
 	cfg.PublishBilling = true
 	if _, err := s.control.UpdateNode(ctx, "1", cfg, nil, false, n.ConfigRevision); err != nil {
@@ -279,7 +276,7 @@ func TestBillingPublicAllowlistAndPreciseAmount(t *testing.T) {
 	}
 	s.refreshNodes(ctx)
 	data, _ := json.Marshal(s.snapshot(time.Now()))
-	if !strings.Contains(string(data), `"price_minor":"9007199254740993"`) || strings.Contains(string(data), "never-public") || strings.Contains(string(data), "token_sha256") {
+	if !strings.Contains(string(data), `"price":"88 USD / year"`) || strings.Contains(string(data), "never-public") || strings.Contains(string(data), "token_sha256") {
 		t.Fatalf("billing projection invalid: %s", data)
 	}
 }

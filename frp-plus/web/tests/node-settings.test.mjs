@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {expiryText, billingText, todayText, planText, gibBytes, gibInput, priceMinor, priceInput, settingsRequest, localDateInput} from "../src/node-settings.mjs";
+import {expiryText, billingText, todayText, planText, gibBytes, gibInput, settingsRequest, localDateInput} from "../src/node-settings.mjs";
 
 const form = {name: "测试节点", public_note: "公开", private_note: "私有", is_public: true, publish_billing: false, publish_traffic_plan: true,
-  price: "12.34", currency: "CNY", billing_cycle: "月付", expires_at_ms: "", renewal_note: "人工续费",
+  price: " 12.34 CNY / 月付 ", expires_at_ms: "", renewal_note: "人工续费",
   traffic_quota: "1024", traffic_mode: "max", traffic_reset_day: "31", traffic_used: ""};
 
 test("current traffic uses the snapshot independently of optional history", () => {
@@ -38,19 +38,15 @@ test("GiB conversion round-trips large exact byte totals without floating point"
   assert.equal(gibBytes("1.5"), "1610612736");
   for (const input of ["-1", "1e9", "Infinity", "1,000", "", "00", "0.1<script>"]) assert.throws(() => gibBytes(input));
 });
-test("money inputs respect currency minor units and preserve large integers", () => {
-  assert.equal(priceMinor("12.34", "CNY"), "1234"); assert.equal(priceInput("1234", "CNY"), "12.34");
-  assert.equal(priceMinor("123", "JPY"), "123"); assert.equal(priceMinor("1.234", "KWD"), "1234");
-  assert.equal(priceMinor(priceInput("9007199254740993", "CNY"), "CNY"), "9007199254740993");
-  assert.equal(priceMinor("", "CNY"), null); assert.equal(priceMinor("0", "CNY"), "0");
-  for (const [value, currency] of [["1.001", "CNY"], ["1.1", "JPY"], ["-1", "USD"], ["1", "not-a-currency"], ["9223372036854775808", "JPY"]]) assert.throws(() => priceMinor(value, currency));
-  assert.match(billingText({price_minor: "0", currency: "CNY", billing_cycle: "月付", expires_at_ms: null}), /0 CNY \/ 月付/);
+test("the fee is shown as the administrator wrote it", () => {
+  assert.equal(billingText({price: "88 CNY / 年", expires_at_ms: null}), "88 CNY / 年 · 到期未设置");
+  assert.match(billingText({price: "", expires_at_ms: 0}), /^费用未设置 · .+ 到期$/);
   assert.equal(billingText(null), "");
 });
 test("saving settings leaves current usage untouched unless the administrator enters calibration", () => {
   const request = settingsRequest(form, 3);
   assert.equal(request.config_revision, 3); assert.equal(request.traffic_quota_bytes, "1099511627776");
-  assert.equal(request.price_minor, "1234"); assert.equal(request.publish_billing, false); assert.equal(request.private_note, "私有");
+  assert.equal(request.price, "12.34 CNY / 月付"); assert.equal(request.publish_billing, false); assert.equal(request.private_note, "私有");
   assert.equal(request.traffic_reset_day, 31);
   assert.equal(Object.hasOwn(request, "traffic_used_bytes"), false);
   const changedMode = settingsRequest({...form, traffic_mode: "total"}, 3);
@@ -59,7 +55,7 @@ test("saving settings leaves current usage untouched unless the administrator en
   assert.equal(calibrated.traffic_used_bytes, "161061273600");
   assert.equal(settingsRequest({...form, traffic_used: "0"}, 3).traffic_used_bytes, "0");
   const cleared = settingsRequest({...form, price: "", traffic_quota: ""}, 3);
-  assert.equal(cleared.price_minor, null); assert.equal(cleared.currency, null); assert.equal(cleared.traffic_quota_bytes, null);
+  assert.equal(cleared.price, ""); assert.equal(cleared.traffic_quota_bytes, null);
 });
 test("settings reject invalid reset day, mode, date, quota and missing revision", () => {
   for (const change of [{traffic_reset_day: "0"}, {traffic_reset_day: "32"}, {traffic_mode: "sum"}, {expires_at_ms: "bad date"}, {name: ""}, {traffic_used: "-1"}]) assert.throws(() => settingsRequest({...form, ...change}, 3));

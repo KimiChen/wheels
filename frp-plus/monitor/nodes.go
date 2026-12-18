@@ -21,7 +21,7 @@ type nodeSettings struct {
 }
 
 func billingDTO(n *control.Node) *nodeBilling {
-	return &nodeBilling{PriceMinor: n.PriceMinor, Currency: n.Currency, BillingCycle: n.BillingCycle, ExpiresAtMS: n.ExpiresAtMS, RenewalNote: n.RenewalNote}
+	return &nodeBilling{Price: n.Price, ExpiresAtMS: n.ExpiresAtMS, RenewalNote: n.RenewalNote}
 }
 
 // todayDTO formats the control store's daily counters; loc must be the same

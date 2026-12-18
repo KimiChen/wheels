@@ -2,7 +2,6 @@ import {UNKNOWN, bytes, cumulative} from "./format.mjs";
 
 export const trafficModes = {max: "Max", total: "total", rx: "rx", tx: "tx"};
 const gib = 1073741824n;
-const maxInteger = 9223372036854775807n;
 
 // Stored times are UTC milliseconds; null means not set, and 0 is a real time.
 const validTime = raw => Number.isSafeInteger(raw) && !Number.isNaN(new Date(raw).getTime());
@@ -24,28 +23,10 @@ export function localDateInput(raw) {
   const date = new Date(raw);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-export function currencyDigits(currency) {
-  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) throw new Error("币种请填写三个大写字母，如 CNY、USD。");
-  return new Intl.NumberFormat("zh-CN", {style: "currency", currency}).resolvedOptions().maximumFractionDigits;
-}
 function scaledText(value, divisor) {
   let rest = value % divisor, fraction = "";
   while (rest !== 0n && fraction.length < 40) { rest *= 10n; fraction += String(rest / divisor); rest %= divisor; }
   return `${value / divisor}${fraction ? `.${fraction}` : ""}`;
-}
-export function priceInput(raw, currency) {
-  const value = cumulative(raw);
-  if (value === null) return "";
-  try { return scaledText(value, 10n ** BigInt(currencyDigits(currency))); } catch { return ""; }
-}
-export function priceMinor(raw, currency) {
-  if (raw.trim() === "") return null;
-  const digits = currencyDigits(currency), pattern = new RegExp(`^(?:0|[1-9][0-9]*)(?:\\.[0-9]{1,${Math.max(1, digits)}})?$`);
-  if (!pattern.test(raw) || (!digits && raw.includes("."))) throw new Error(`金额必须为非负数，${currency} 最多保留 ${digits} 位小数。`);
-  const [whole, fraction = ""] = raw.split(".");
-  const value = BigInt(whole) * 10n ** BigInt(digits) + BigInt(fraction.padEnd(digits, "0") || "0");
-  if (value > maxInteger) throw new Error("金额超出允许范围。");
-  return String(value);
 }
 export function gibInput(raw) { const value = cumulative(raw); return value === null ? "" : scaledText(value, gib); }
 export function gibBytes(raw) {
@@ -67,9 +48,7 @@ export function expiryState(raw, now = Date.now()) {
 }
 export function billingText(billing) {
   if (!billing) return "";
-  const amount = priceInput(billing.price_minor, billing.currency);
-  const fee = amount === "" ? "费用未设置" : `${amount} ${billing.currency}${billing.billing_cycle ? ` / ${billing.billing_cycle}` : ""}`;
-  return `${fee} · ${billing.expires_at_ms == null ? "到期未设置" : `${dateTime(billing.expires_at_ms)} 到期`}`;
+  return `${billing.price || "费用未设置"} · ${billing.expires_at_ms == null ? "到期未设置" : `${dateTime(billing.expires_at_ms)} 到期`}`;
 }
 export function todayText(today) {
   return {rx: bytes(cumulative(today?.rx_bytes)), tx: bytes(cumulative(today?.tx_bytes)),
@@ -89,17 +68,15 @@ export function planText(plan) {
 // Empty used input deliberately omits recalibration so polling cannot overwrite new traffic.
 export function settingsRequest(values, revision) {
   if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("请重新读取节点设置后保存。");
-  const name = values.name.trim(), currency = values.currency.trim().toUpperCase();
+  const name = values.name.trim();
   if (!name || new TextEncoder().encode(name).length > 128) throw new Error("节点名称不能为空，且不能超过 128 字节。");
   const resetDay = Number(values.traffic_reset_day);
   if (!Object.hasOwn(trafficModes, values.traffic_mode) || !Number.isInteger(resetDay) || resetDay < 1 || resetDay > 31) throw new Error("请检查套餐类型和每月重置日期。");
   const expires = values.expires_at_ms === "" ? null : new Date(values.expires_at_ms).getTime();
   if (expires !== null && !Number.isSafeInteger(expires)) throw new Error("到期时间无效。");
-  const amount = priceMinor(values.price, currency);
   const result = {config_revision: revision, name, public_note: values.public_note, private_note: values.private_note,
     is_public: Boolean(values.is_public), publish_billing: Boolean(values.publish_billing), publish_traffic_plan: Boolean(values.publish_traffic_plan),
-    price_minor: amount, currency: amount === null ? null : currency, billing_cycle: values.billing_cycle.trim() || null,
-    expires_at_ms: expires, renewal_note: values.renewal_note,
+    price: values.price.trim(), expires_at_ms: expires, renewal_note: values.renewal_note,
     traffic_quota_bytes: values.traffic_quota.trim() === "" ? null : gibBytes(values.traffic_quota), traffic_mode: values.traffic_mode,
     traffic_reset_day: resetDay};
   if (values.traffic_used.trim() !== "") result.traffic_used_bytes = gibBytes(values.traffic_used);

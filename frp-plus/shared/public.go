@@ -9,11 +9,9 @@ import (
 // A disclosure decision is made on the monitor before serialization. Unknown
 // fields, including those nested under metrics, are never re-published.
 type PublicBilling struct {
-	PriceMinor   *string `json:"price_minor"`
-	Currency     *string `json:"currency"`
-	BillingCycle *string `json:"billing_cycle"`
-	ExpiresAtMS  *int64  `json:"expires_at_ms"`
-	RenewalNote  string  `json:"renewal_note"`
+	Price       string `json:"price"`
+	ExpiresAtMS *int64 `json:"expires_at_ms"`
+	RenewalNote string `json:"renewal_note"`
 }
 type PublicToday struct {
 	Day      string `json:"day"`

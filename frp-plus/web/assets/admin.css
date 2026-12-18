@@ -194,8 +194,6 @@
 .fa-node-editor .fa-checks { gap: var(--space-8) var(--space-16); margin: var(--space-2) 0; }
 .fa-node-editor .wsk-choice { gap: var(--space-6); font-size: var(--type-sm); font-weight: 400; }
 .fa-node-editor .fa-checks input { accent-color: light-dark(#4d6fce,#9cb5ff); }
-.fa-node-editor .fa-plan-amount { display: grid; grid-template-columns: minmax(0,1fr) 78px; gap: var(--space-8); }
-.fa-node-editor .fa-plan-amount > label { min-width: 0; }
 .fa-node-editor .fa-editor-summary { padding: var(--space-12) var(--space-14); margin: 0 0 var(--space-16); background: var(--editor-soft); border-radius: 7px; color: var(--editor-muted); font-size: var(--type-sm); line-height: 1.7; }
 .fa-node-editor .wsk-field > .fa-editor-summary { margin: 0; }
 .fa-node-editor .fa-editor-advanced { border-top: 1px solid var(--editor-line); margin-top: var(--space-20); padding-top: var(--space-12); }
