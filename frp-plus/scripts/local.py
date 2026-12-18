@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initialize and run a loopback demonstration with private history and administration."""
+"""Initialize a loopback demonstration with private history and administration."""
 from __future__ import annotations
 
 import argparse
@@ -8,10 +8,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import secrets
-import signal
 import shutil
 import subprocess
 import sys
@@ -131,7 +129,7 @@ def _history_directory(value, destination, *, check_files=True):
         raise ValueError("history directory must be inside the private runtime directory")
     relative = path.relative_to(destination)
     reserved = {"server.toml", "agent.toml", "control.sqlite", "control.sqlite-wal", "control.sqlite-shm",
-                "installation.json", "local.json", "github.secret", "agent.token", "frp.token",
+                "installation.json", "github.secret", "agent.token", "frp.token",
                 "tls.crt", "tls.key", "local.crt", "local.key", "ca.crt"}
     if relative.parts[0] in reserved:
         raise ValueError("history directory conflicts with a runtime file")
@@ -232,7 +230,7 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
         private(staging / "agent.token", token + "\n")
         private(staging / "frp.token", secrets.token_hex(32) + "\n")
         tasks = [{"id": "local-frp", "name": "本机 FRP 入口", "target": f'127.0.0.1:{c["FRP_SERVER_PORT"]}', "interval": 5}] if probes else []
-        node_id = control_database(staging / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token, tasks=tasks)
+        control_database(staging / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token, tasks=tasks)
         oauth = github_config(c, staging, destination)
         if not plain_http:
             try:
@@ -254,7 +252,6 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
             + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
                 ca_file="" if plain_http else "local.crt", probes=probes,
                 allow_private_probes=probes, allow_insecure_loopback=plain_http))
-        private(staging / "local.json", json.dumps({"url": f'{"http" if plain_http else "https"}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/', "id": node_id}) + "\n")
         private(staging / "installation.json", installation_metadata(["server", "agent"]))
         os.rename(staging, destination)
     finally:
@@ -264,99 +261,18 @@ def initialize(destination: Path, *, plain_http=False, probes=False, config=None
     return destination
 
 
-def native_binaries():
-    system = platform.system().lower()
-    machine = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(platform.machine().lower())
-    if system not in ("linux", "darwin") or not machine:
-        raise ValueError("local demo supports macOS/Linux amd64/arm64")
-    folder = ROOT / "dist" / f"{system}-{machine}"
-    return folder / "frp-plus-server", folder / "frp-plus-agent"
-
-
-def _signal_group(process, sig):
-    """Signal a local demo process group that may have exited since the last poll."""
-    try:
-        os.killpg(process.pid, sig)
-    except ProcessLookupError:
-        pass
-
-
-def run_demo(folder: Path):
-    binaries = native_binaries()
-    environment = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
-    # Generated TLS demos are short-lived; diagnose expiry before launching
-    # two processes which would otherwise only log repeated TLS failures.
-    certificate = folder / "local.crt"
-    if certificate.exists():
-        data = read_private(certificate)
-        try:
-            check = subprocess.run(["openssl", "x509", "-checkend", "0", "-noout"],
-                                   input=data, env=environment, capture_output=True, timeout=5)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("local TLS certificate check timed out") from exc
-        if check.returncode:
-            raise ValueError("local TLS certificate expired or invalid; initialize a new demo directory")
-    for binary, config in zip(binaries, ("server.toml", "agent.toml")):
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            raise ValueError("native binaries missing; run scripts/frp.py build --native")
-        try:
-            check = subprocess.run([str(binary), "verify", "-c", str(folder / config)], env=environment, capture_output=True, timeout=30)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("generated FRP configuration verification timed out") from exc
-        if check.returncode:
-            raise ValueError("generated FRP configuration verification failed")
-    state = json.loads((folder / "local.json").read_text())
-    print(f'Local node page: {state["url"]}', flush=True)
-    print(f'Administration: {state["url"]}admin/ (GitHub login; configure an OAuth app and numeric administrator IDs)', flush=True)
-    print("Press Ctrl-C to stop both processes. Linux metrics are unsupported on macOS.", flush=True)
-    processes = []
-    logs = []
-    try:
-        for binary, name in zip(binaries, ("server", "agent")):
-            log = os.fdopen(os.open(folder / f"{name}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
-            os.fchmod(log.fileno(), 0o600)
-            logs.append(log)
-            processes.append(subprocess.Popen([str(binary), "-c", str(folder / f"{name}.toml")], env=environment,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True, umask=0o077))
-        while all(p.poll() is None for p in processes):
-            time.sleep(0.2)
-        raise ValueError("a local process exited; inspect private data directory logs")
-    finally:
-        for process in processes:
-            if process.poll() is None:
-                _signal_group(process, signal.SIGTERM)
-        for process in processes:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                _signal_group(process, signal.SIGKILL)
-                process.wait(timeout=5)
-        for log in logs:
-            log.close()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "run"))
+    parser.add_argument("action", choices=("init",))
     parser.add_argument("--directory", default="data/local")
-    parser.add_argument("--http", action="store_true", help="init only: explicit plaintext loopback demonstration")
-    parser.add_argument("--probes", action="store_true", help="init only: enable a TCP probe to this demonstration's loopback FRP port")
+    parser.add_argument("--http", action="store_true", help="explicit plaintext loopback demonstration")
+    parser.add_argument("--probes", action="store_true", help="enable a TCP probe to this demonstration's loopback FRP port")
     args = parser.parse_args()
-    path = directory(args.directory)
-    if args.action == "init":
-        initialize(path, plain_http=args.http, probes=args.probes)
-        print(f"Initialized private local configuration: {path}")
-    else:
-        if args.http or args.probes:
-            parser.error("--http and --probes apply only to init")
-        run_demo(path)
+    path = initialize(directory(args.directory), plain_http=args.http, probes=args.probes)
+    print(f"Initialized private local configuration: {path}")
 
 
 if __name__ == "__main__":
-    def stop(*_):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, stop)
     try:
         main()
     except KeyboardInterrupt:

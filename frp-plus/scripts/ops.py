@@ -28,7 +28,7 @@ from local import (private, read_private, settings, control_database, github_con
                    installation_metadata)
 
 FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'agent.token',
-                   'local.crt', 'local.key', 'tls.crt', 'tls.key', 'ca.crt', 'local.json',
+                   'local.crt', 'local.key', 'tls.crt', 'tls.key', 'ca.crt',
                    'installation.json', 'control.sqlite'))
 MAX_FILE = 1024 * 1024 * 1024
 MAX_TOTAL = 2 * MAX_FILE
