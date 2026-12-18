@@ -28,7 +28,7 @@ func newFake() *fakeSystem {
 	return &fakeSystem{
 		files: map[string]string{
 			"/proc/stat":    "cpu  100 0 50 700 0 0 0 0 0 0\n",
-			"/proc/meminfo": "MemTotal: 1000 kB\nMemAvailable: 600 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+			"/proc/meminfo": "MemTotal: 1000 kB\nMemAvailable: 600 kB\n",
 			"/proc/loadavg": "0.1 0.2 0.3 1/10 100\n", "/proc/uptime": "123.45 100.00\n",
 			"/proc/self/mounts":               "/dev/test / ext4 rw 0 0\n",
 			"/proc/net/sockstat":              "TCP: inuse 1 orphan 0 tw 2 alloc 4 mem 0\nUDP: inuse 3 mem 0\n",

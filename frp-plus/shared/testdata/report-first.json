@@ -19,14 +19,6 @@
         "value": 8589934592,
         "quality": "ok"
       },
-      "swap_total": {
-        "value": 0,
-        "quality": "ok"
-      },
-      "swap_used": {
-        "value": 0,
-        "quality": "ok"
-      },
       "disk_total": {
         "value": 107374182400,
         "quality": "ok"

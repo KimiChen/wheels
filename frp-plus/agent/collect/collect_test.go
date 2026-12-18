@@ -109,7 +109,7 @@ func TestMemoryMissingFieldsAndMalformedAvailable(t *testing.T) {
 			fake := newFake()
 			fake.files["/proc/meminfo"] = test.text
 			m := fake.collector(t, "").Metrics()
-			if (m.MemTotal.Quality == shared.QualityOK) != test.totalOK || m.MemUsed.Value != nil || m.SwapUsed.Value != nil {
+			if (m.MemTotal.Quality == shared.QualityOK) != test.totalOK || m.MemUsed.Value != nil {
 				t.Fatalf("missing/malformed fields must be unknown: %+v", m)
 			}
 		})

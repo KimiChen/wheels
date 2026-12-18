@@ -84,7 +84,7 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 非 Linux 平台的采集字段完整返回 `unsupported`，版本仍可报告，供本地 WSS 演示使用。
 
 - CPU 只加前八个累计字段，idle 包含 iowait，guest 不重复加算。
-- 内存按 MemAvailable 计算，仅缺失时回退；SwapCached 不抵扣 swap 使用量。
+- 内存按 MemAvailable 计算，仅缺失时回退。
 - 本地磁盘过滤伪文件系统、远程文件系统、重复设备及 ZFS pool，并识别覆盖挂载；
   使用 `f_bfree`、优先 fragment size，乘法及汇总饱和到 uint64。没有有效本地挂载，
   或任一所计挂载读取失败时，该次磁盘总量和使用量均未知，不发布部分合计。

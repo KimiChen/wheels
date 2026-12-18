@@ -120,7 +120,7 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
   id, name, groups?: [{id, name}], public_note, session, freshness, last_seen, metrics_at,
   interval_seconds, accounting_state,
   hardware: null | {os, arch, virt, cpu_name, cpu_cores, agent_version},
-  metrics: null | {cpu, load, mem_total, mem_used, swap_total, swap_used,
+  metrics: null | {cpu, load, mem_total, mem_used,
     disk_total, disk_used, net_rx, net_tx, net_rx_total, net_tx_total,
     uptime, tcp, udp, procs},
   frp: {control_state, proxy_total, proxy_running},

@@ -37,10 +37,10 @@ func parseCPU(text string) (cpuReading, error) {
 	}
 	return cpuReading{total: total, idle: values[3] + values[4]}, nil
 }
-func memoryMetrics(text string, err error) (shared.Field[uint64], shared.Field[uint64], shared.Field[uint64], shared.Field[uint64]) {
+func memoryMetrics(text string, err error) (shared.Field[uint64], shared.Field[uint64]) {
 	bad := unavailable[uint64]()
 	if err != nil {
-		return bad, bad, bad, bad
+		return bad, bad
 	}
 	values := map[string]uint64{}
 	broken := map[string]bool{}
@@ -50,7 +50,7 @@ func memoryMetrics(text string, err error) (shared.Field[uint64], shared.Field[u
 			continue
 		}
 		switch key {
-		case "MemTotal", "MemAvailable", "MemFree", "Buffers", "Cached", "SwapTotal", "SwapFree":
+		case "MemTotal", "MemAvailable", "MemFree", "Buffers", "Cached":
 		default:
 			continue
 		}
@@ -71,7 +71,7 @@ func memoryMetrics(text string, err error) (shared.Field[uint64], shared.Field[u
 		values[key] = n * 1024
 	}
 	value := func(key string) (uint64, bool) { n, ok := values[key]; return n, ok && !broken[key] }
-	mt, mu, st, su := bad, bad, bad, bad
+	mt, mu := bad, bad
 	if total, ok := value("MemTotal"); ok && total > 0 {
 		mt = good(total)
 		available, ok := value("MemAvailable")
@@ -86,13 +86,7 @@ func memoryMetrics(text string, err error) (shared.Field[uint64], shared.Field[u
 			mu = good(satSub(total, available))
 		}
 	}
-	if total, ok := value("SwapTotal"); ok {
-		st = good(total)
-		if free, ok := value("SwapFree"); ok {
-			su = good(satSub(total, free))
-		}
-	}
-	return mt, mu, st, su
+	return mt, mu
 }
 func loadMetric(text string, err error) shared.Field[[]float64] {
 	fields := strings.Fields(text)

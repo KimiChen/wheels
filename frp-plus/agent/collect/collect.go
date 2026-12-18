@@ -204,7 +204,7 @@ func (c *Collector) Metrics() shared.Metrics {
 	}
 	m.CPU = c.cpuMetric()
 	mem, err := c.deps.read("/proc/meminfo")
-	m.MemTotal, m.MemUsed, m.SwapTotal, m.SwapUsed = memoryMetrics(mem, err)
+	m.MemTotal, m.MemUsed = memoryMetrics(mem, err)
 	m.DiskTotal, m.DiskUsed = c.diskMetrics()
 	text, err := c.deps.read("/proc/loadavg")
 	m.Load = loadMetric(text, err)
@@ -217,7 +217,7 @@ func (c *Collector) Metrics() shared.Metrics {
 }
 func emptyMetrics() shared.Metrics {
 	u := unsupported[uint64]()
-	return shared.Metrics{CPU: unsupported[float64](), Load: unsupported[[]float64](), MemTotal: u, MemUsed: u, SwapTotal: u, SwapUsed: u, DiskTotal: u, DiskUsed: u, NetRX: u, NetTX: u, NetRXTotal: u, NetTXTotal: u, BootID: unsupported[string](), Iface: unsupported[string](), Uptime: u, TCP: u, UDP: u, Procs: u}
+	return shared.Metrics{CPU: unsupported[float64](), Load: unsupported[[]float64](), MemTotal: u, MemUsed: u, DiskTotal: u, DiskUsed: u, NetRX: u, NetTX: u, NetRXTotal: u, NetTXTotal: u, BootID: unsupported[string](), Iface: unsupported[string](), Uptime: u, TCP: u, UDP: u, Procs: u}
 }
 func (c *Collector) cpuMetric() shared.Field[float64] {
 	text, err := c.deps.read("/proc/stat")

@@ -26,22 +26,22 @@
       "reference_expected": {"cpu": 0.0}
     },
     {
-      "id": "memory-available-zero-valid-swapcached-not-subtracted",
+      "id": "memory-available-zero-valid",
       "operation": "memory",
-      "input": {"meminfo": "MemTotal: 8192 kB\nMemAvailable: 0 kB\nMemFree: 1024 kB\nBuffers: 128 kB\nCached: 2048 kB\nSwapTotal: 2048 kB\nSwapFree: 512 kB\nSwapCached: 256 kB\n"},
-      "expected": {"mem_total": 8388608, "mem_used": 8388608, "swap_total": 2097152, "swap_used": 1572864}
+      "input": {"meminfo": "MemTotal: 8192 kB\nMemAvailable: 0 kB\nMemFree: 1024 kB\nBuffers: 128 kB\nCached: 2048 kB\n"},
+      "expected": {"mem_total": 8388608, "mem_used": 8388608}
     },
     {
       "id": "memory-fallback-only-when-available-absent",
       "operation": "memory",
-      "input": {"meminfo": "MemTotal: 8192 kB\nMemFree: 1024 kB\nBuffers: 128 kB\nCached: 2048 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"},
-      "expected": {"mem_total": 8388608, "mem_used": 5111808, "swap_total": 0, "swap_used": 0}
+      "input": {"meminfo": "MemTotal: 8192 kB\nMemFree: 1024 kB\nBuffers: 128 kB\nCached: 2048 kB\n"},
+      "expected": {"mem_total": 8388608, "mem_used": 5111808}
     },
     {
       "id": "memory-available-above-total-saturates",
       "operation": "memory",
-      "input": {"meminfo": "MemTotal: 2048 kB\nMemAvailable: 3072 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"},
-      "expected": {"mem_total": 2097152, "mem_used": 0, "swap_total": 0, "swap_used": 0}
+      "input": {"meminfo": "MemTotal: 2048 kB\nMemAvailable: 3072 kB\n"},
+      "expected": {"mem_total": 2097152, "mem_used": 0}
     },
     {
       "id": "disk-frsize-and-free-reserve",

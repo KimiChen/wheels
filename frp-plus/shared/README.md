@@ -86,7 +86,7 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 | Facts | `ipv4, ipv6` | 对应地址族的单个本机地址；没有地址用 unavailable，不写空串 |
 | Metrics | `cpu` | float64，整机百分比，0–100；无差分基线为 warming_up |
 | Metrics | `load` | 恰好三个有限非负 float64，依次为 1/5/15 分钟负载 |
-| Metrics | `mem_total, mem_used, swap_total, swap_used, disk_total, disk_used` | uint64，字节；两者有效时 used≤total |
+| Metrics | `mem_total, mem_used, disk_total, disk_used` | uint64，字节；两者有效时 used≤total |
 | Metrics | `net_rx, net_tx` | uint64，B/s，除以实际单调时差后向下取整；无基线为 warming_up |
 | Metrics | `net_rx_total, net_tx_total` | uint64，所计网卡内核 lifetime 字节计数器，不能当今日新增 |
 | Metrics | `boot_id` | 参考范围标识：内核 boot ID 加所计网卡集合摘要；字符串视为不透明值 |

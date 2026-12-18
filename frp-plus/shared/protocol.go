@@ -56,8 +56,6 @@ type Metrics struct {
 	Load       Field[[]float64] `json:"load"`
 	MemTotal   Field[uint64]    `json:"mem_total"`
 	MemUsed    Field[uint64]    `json:"mem_used"`
-	SwapTotal  Field[uint64]    `json:"swap_total"`
-	SwapUsed   Field[uint64]    `json:"swap_used"`
 	DiskTotal  Field[uint64]    `json:"disk_total"`
 	DiskUsed   Field[uint64]    `json:"disk_used"`
 	NetRX      Field[uint64]    `json:"net_rx"`
@@ -249,7 +247,7 @@ func (m Metrics) Validate() error {
 		name  string
 		value Field[uint64]
 	}{
-		{"mem_total", m.MemTotal}, {"mem_used", m.MemUsed}, {"swap_total", m.SwapTotal}, {"swap_used", m.SwapUsed}, {"disk_total", m.DiskTotal}, {"disk_used", m.DiskUsed},
+		{"mem_total", m.MemTotal}, {"mem_used", m.MemUsed}, {"disk_total", m.DiskTotal}, {"disk_used", m.DiskUsed},
 		{"net_rx", m.NetRX}, {"net_tx", m.NetTX}, {"net_rx_total", m.NetRXTotal}, {"net_tx_total", m.NetTXTotal}, {"uptime", m.Uptime}, {"tcp", m.TCP}, {"udp", m.UDP}, {"procs", m.Procs},
 	} {
 		if err := validateField(item.name, item.value, nil); err != nil {
@@ -262,7 +260,7 @@ func (m Metrics) Validate() error {
 	if err := validateField("iface", m.Iface, func(s string) bool { return bounded(s, MaxStringBytes, true) }); err != nil {
 		return err
 	}
-	for _, pair := range [][2]Field[uint64]{{m.MemUsed, m.MemTotal}, {m.SwapUsed, m.SwapTotal}, {m.DiskUsed, m.DiskTotal}} {
+	for _, pair := range [][2]Field[uint64]{{m.MemUsed, m.MemTotal}, {m.DiskUsed, m.DiskTotal}} {
 		if pair[0].Value != nil && pair[1].Value != nil && *pair[0].Value > *pair[1].Value {
 			return errors.New("used capacity exceeds total")
 		}

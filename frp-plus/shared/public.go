@@ -54,8 +54,6 @@ type PublicMetrics struct {
 	Load       Field[[]float64] `json:"load"`
 	MemTotal   Field[string]    `json:"mem_total"`
 	MemUsed    Field[string]    `json:"mem_used"`
-	SwapTotal  Field[string]    `json:"swap_total"`
-	SwapUsed   Field[string]    `json:"swap_used"`
 	DiskTotal  Field[string]    `json:"disk_total"`
 	DiskUsed   Field[string]    `json:"disk_used"`
 	NetRX      Field[string]    `json:"net_rx"`
@@ -73,7 +71,7 @@ type PublicMetrics struct {
 func (m Metrics) Public() PublicMetrics {
 	return PublicMetrics{
 		CPU: m.CPU, Load: m.Load, MemTotal: decimal(m.MemTotal), MemUsed: decimal(m.MemUsed),
-		SwapTotal: decimal(m.SwapTotal), SwapUsed: decimal(m.SwapUsed), DiskTotal: decimal(m.DiskTotal), DiskUsed: decimal(m.DiskUsed),
+		DiskTotal: decimal(m.DiskTotal), DiskUsed: decimal(m.DiskUsed),
 		NetRX: decimal(m.NetRX), NetTX: decimal(m.NetTX), NetRXTotal: decimal(m.NetRXTotal), NetTXTotal: decimal(m.NetTXTotal),
 		Uptime: decimal(m.Uptime), TCP: decimal(m.TCP), UDP: decimal(m.UDP), Procs: decimal(m.Procs),
 	}

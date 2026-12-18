@@ -5,7 +5,7 @@
 这不等于 Linux 实机 `free/df` 对照已通过。
 
 参考为 [monitor-probe/agent collect.rs](https://github.com/monitor-probe/agent/blob/cebc5383abb5963abeb722877a2d82c1a7aea5c6/src/collect.rs)
-固定提交中的 `parse_cpu_jiffies/busy_percent`、`mem_used/swap_used`、`disk_usage`、
+固定提交中的 `parse_cpu_jiffies/busy_percent`、`mem_used`、`disk_usage`、
 `parse_mounts`、`parse_sockstat`、`Ifaces::counts` 和 `net_rate`。
 输入数值与测试材料为本项目新写，未复制参考项目源码或测试。
 
