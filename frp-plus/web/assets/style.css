@@ -447,8 +447,7 @@
     width: 2rem;
   }
 
-  .wsk-view-switch,
-  .wsk-segmented {
+  .wsk-view-switch {
     background: var(--surface-soft);
     border: 1px solid var(--border);
     border-radius: calc(var(--radius-sm) + 1px);
@@ -456,8 +455,7 @@
     padding: 2px;
   }
 
-  .wsk-view-switch button,
-  .wsk-segmented span {
+  .wsk-view-switch button {
     align-items: center;
     background: transparent;
     border: 0;
@@ -474,8 +472,7 @@
       box-shadow 140ms ease;
   }
 
-  .wsk-view-switch button.wsk-is-active,
-  .wsk-segmented input:checked + span {
+  .wsk-view-switch button.wsk-is-active {
     background: var(--surface-raised);
     box-shadow: var(--card-highlight), var(--shadow-sm);
     color: var(--text);
@@ -548,8 +545,7 @@
      reads as the card's lit edge, in light mode as a soft vertical
      gradient. It rides in the background shorthand because later
      `background:` declarations would reset a separate background-image. */
-  .wsk-panel,
-  .wsk-metric {
+  .wsk-panel {
     background: var(--card-sheen) var(--surface-raised);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -670,13 +666,11 @@
     transition: color 140ms ease;
   }
 
-  .wsk-field:focus-within > .wsk-label,
-  .wsk-choice-group:focus-within > legend {
+  .wsk-field:focus-within > .wsk-label {
     color: var(--accent);
   }
 
   .wsk-control,
-  .wsk-select,
   .wsk-textarea {
     appearance: none;
     background: var(--input-bg);
@@ -695,7 +689,6 @@
   }
 
   .wsk-control:focus,
-  .wsk-select:focus,
   .wsk-textarea:focus {
     border-color: var(--accent);
     box-shadow:
@@ -708,36 +701,36 @@
   /* State rules cover all three control types. :is() keeps the same
      specificity as the single-class selectors they replace, so the
      source order below still decides disabled-vs-readonly. */
-  :is(.wsk-control, .wsk-select, .wsk-textarea)[aria-invalid="true"] {
+  :is(.wsk-control, .wsk-textarea)[aria-invalid="true"] {
     border-color: var(--danger);
   }
 
-  :is(.wsk-control, .wsk-select, .wsk-textarea)[aria-invalid="true"]:focus {
+  :is(.wsk-control, .wsk-textarea)[aria-invalid="true"]:focus {
     box-shadow:
       inset 0 1px 2px transparent,
       0 0 0 4px color-mix(in srgb, var(--danger) 15%, transparent);
     outline-color: var(--danger);
   }
 
-  :is(.wsk-control, .wsk-select, .wsk-textarea)[data-state="success"] {
+  :is(.wsk-control, .wsk-textarea)[data-state="success"] {
     border-color: var(--success);
   }
 
-  :is(.wsk-control, .wsk-select, .wsk-textarea)[data-state="success"]:focus {
+  :is(.wsk-control, .wsk-textarea)[data-state="success"]:focus {
     box-shadow:
       inset 0 1px 2px transparent,
       0 0 0 4px color-mix(in srgb, var(--success) 15%, transparent);
     outline-color: var(--success);
   }
 
-  :is(.wsk-control, .wsk-select, .wsk-textarea):disabled {
+  :is(.wsk-control, .wsk-textarea):disabled {
     background: var(--disabled-bg);
     box-shadow: none;
     color: var(--disabled-text);
     cursor: not-allowed;
   }
 
-  :is(.wsk-control, .wsk-select, .wsk-textarea)[readonly] {
+  :is(.wsk-control, .wsk-textarea)[readonly] {
     background: var(--surface-soft);
     box-shadow: none;
   }
@@ -999,7 +992,6 @@
     }
   }
 
-  .wsk-service-card,
   .wsk-auth-card {
     background: var(--card-sheen) var(--surface-raised);
     border: 1px solid var(--border);
@@ -1037,13 +1029,9 @@
 
   :where(
     .wsk-panel,
-    .wsk-metric,
-    .wsk-service-card,
     .wsk-auth-card,
     .wsk-table-wrap,
-    .wsk-empty-state,
-    .wsk-process-step,
-    .wsk-mini-metric-grid > div:not(.wsk-metric)
+    .wsk-empty-state
   ) {
     transition:
       background-color 160ms ease,
@@ -1055,13 +1043,9 @@
   @media (hover: hover) and (pointer: fine) {
     :where(
       .wsk-panel,
-      .wsk-metric,
-      .wsk-service-card,
       .wsk-auth-card,
       .wsk-table-wrap,
-      .wsk-empty-state,
-      .wsk-process-step,
-      .wsk-mini-metric-grid > div:not(.wsk-metric)
+      .wsk-empty-state
     ):hover {
       border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
       box-shadow: var(--card-highlight), var(--shadow-hover);
@@ -1094,13 +1078,9 @@
 
   @media (hover: none) {
     :where(
-      .wsk-metric,
       .wsk-panel:not(form),
-      .wsk-service-card,
       .wsk-auth-card:not(form),
       .wsk-empty-state,
-      .wsk-process-step,
-      .wsk-mini-metric-grid > div:not(.wsk-metric),
       .wsk-table-wrap
     ).wsk-is-pressed {
       background: color-mix(in srgb, var(--accent-soft) 38%, var(--surface-raised));
@@ -1139,8 +1119,7 @@
     animation: wsk-fade 220ms ease;
   }
 
-  .wsk-dialog-head,
-  .wsk-dialog-foot {
+  .wsk-dialog-head {
     align-items: center;
     display: flex;
     gap: var(--space-12);
@@ -1156,11 +1135,6 @@
     color: var(--muted);
     line-height: 1.6;
     padding: var(--space-20);
-  }
-
-  .wsk-dialog-foot {
-    border-top: 1px solid var(--border);
-    justify-content: flex-end;
   }
 
   @media (max-width: 680px) {
@@ -1201,13 +1175,9 @@
 
     :where(
       .wsk-panel,
-      .wsk-metric,
-      .wsk-service-card,
       .wsk-auth-card,
       .wsk-table-wrap,
-      .wsk-empty-state,
-      .wsk-process-step,
-      .wsk-mini-metric-grid > div:not(.wsk-metric)
+      .wsk-empty-state
     ):hover,
     .wsk-is-pressed,
     .wsk-button:hover:not(:disabled),
@@ -1223,21 +1193,19 @@
      colour to survive here. This block is last in the layer so an
      equal-specificity rule above cannot out-order it. */
   @media (forced-colors: active) {
-    :is(.wsk-control, .wsk-select, .wsk-textarea):focus {
+    :is(.wsk-control, .wsk-textarea):focus {
       outline: 2px solid Highlight;
       outline-offset: 1px;
     }
 
     /* The validation colour is forced away; carry the state by weight. */
-    :is(.wsk-control, .wsk-select, .wsk-textarea)[aria-invalid="true"],
-    :is(.wsk-control, .wsk-select, .wsk-textarea)[data-state="success"] {
+    :is(.wsk-control, .wsk-textarea)[aria-invalid="true"],
+    :is(.wsk-control, .wsk-textarea)[data-state="success"] {
       border-width: 2px;
     }
 
     /* Selection drawn as a tinted fill plus a shadow. */
-    .wsk-view-switch button.wsk-is-active,
-    .wsk-segmented input:checked + span,
-    .wsk-pagination button.wsk-current {
+    .wsk-view-switch button.wsk-is-active {
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
