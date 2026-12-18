@@ -58,47 +58,6 @@ python3 tests/overview_smoke.py --agent "$B/frp-plus-agent" --server "$B/frp-plu
 
 管理页用例检查四个菜单、注册表下钻、时段与实例切换、会话事件、节点资料与一次性令牌、公共地址隐藏、草稿焦点、探测保存、移动布局和退出清理。总览用例检查地域主控不出现本地分组，Overview 可筛选和保留地域，节点链接与历史使用相同的全局 ID。
 
-## 公网地址与实际页面回归
-
-Linux 双栈测试机的 `/etc/hosts` 需要同时将 `localhost` 映射到 `127.0.0.1` 和 `::1`，仅有 `ip6-localhost` 别名不足以完成 Go 的双族解析。
-
-```sh
-python3 tests/public_ip_smoke.py \
-  --agent dist/linux-amd64/frp-plus-agent \
-  --server dist/linux-amd64/frp-plus-server
-```
-
-该用例使用临时 TLS 双族查询服务和 WSS 帧接收器，子进程通过 Linux `SSL_CERT_FILE`
-信任临时 CA，产品仍按系统 CA 校验证书。验证两族独立成功/失败、保留最后成功值、
-拒绝私网响应、显式关闭及缺省零请求、请求失败时指标继续。真实原生 FRP Store/TCP
-逐字节转发和多次重启后原生 Store 字节保留。此接收器不是实际主控管理 API。
-
-## 控制传输、TLS 与 OIDC
-
-```sh
-python3 tests/frp_transport_smoke.py \
-  --agent dist/darwin-arm64/frp-plus-agent \
-  --server dist/darwin-arm64/frp-plus-server
-python3 tests/frp_oidc_smoke.py \
-  --agent dist/darwin-arm64/frp-plus-agent \
-  --server dist/darwin-arm64/frp-plus-server
-```
-
-传输脚本在 wire v1/v2 上分别验证 TCP/KCP/QUIC/WS/WSS，每例建立四条 TCP 业务连接，
-逐字节比较约 64 KiB 的加密/压缩载荷。另测关闭复用、双向 TLS、不信任 CA、名称不匹配、
-Token 错误和缺少客户端证书。两种 wire 均验证 `transport.tls.useSystemCa` 同时支持系统与显式 CA，并验证仅信任系统 CA 时拒绝临时自签证书。TLS 拒绝例关闭复用以保留明确证书校验错误。不会将“连接关闭”
-或无关进程退出当作通过。已登记代理后的载荷超时、截断或改变直接失败，不自动重试。
-
-锁定原生 frps 只接收 WS。WSS 按上游测试拓扑，由第二个原生 frpc 的 `https2http` 插件
-终止 TLS，再经仅回环 WS 到 frps。这一场景的 frps `transport.tls.force=false`，其余场景
-均为 `true`。客户端验证终止端证书。这不是 frps 直接支持 WSS 或公网明文跳转的证明。
-
-OIDC 脚本启动仅回环 HTTP 的一次性身份服务，真实执行 discovery、client credentials、
-JWKS 和 RS256 签名验证。两种 wire 均检查正常业务，以及 audience、issuer、过期、签名、
-客户端凭据错误的明确拒绝。FRP 控制连接仍校验证书并使用 TLS。身份服务不是生产 IdP，
-该测试不覆盖外部 IdP 可用性、复杂 NAT 或长时间稳定性。脚本首先记录二进制 SHA256，
-不读取生产账号，临时秘密保持私有并在退出时清理。
-
 ## 原版 FRP 互通矩阵
 
 ```sh
@@ -135,20 +94,4 @@ go -C .cache/upstream/worktree test -mod=readonly -count=1 -v ./test/e2e/compati
 
 上游 `Makefile` 默认覆盖最近 8 个发布版本，另有最低基线 v0.61.0。v0.69.1 之前的对端不支持普通 UDP 的 v2 帧格式，上游会跳过对应的两个方向，仍验证默认 UDP。完整上游套件可在相同环境运行 `go -C .cache/upstream/worktree test -mod=readonly -count=1 -timeout=30m -v ./test/e2e -args -frpc-path="$B/frp-plus-agent" -frps-path="$B/frp-plus-server"`。
 
-## Linux 实机对照
-
-在运行 agent 的同一主机和命名空间执行：
-
-```sh
-python3 tests/linux_acceptance.py \
-  --url https://127.0.0.1:17401 --ca /private/test/tls.crt --seconds 15
-```
-
-此工具只读公开 API 与本机 `/proc`，不需要管理/节点 token。多节点时用 `--node-id`，
-显式网卡筛选使用相同 `--iface`。HTTPS 不跳过校验，HTTP 仅允许回环，不使用环境代理。
-采样周期 1–10 秒、至少 3 个 API 样本。观察时长至少 `4 × 周期 + 4` 秒。
-
-静态容量要求精确一致，网络累计计数须处于本地采样包络。CPU 容差 5 个百分点，
-内存 used 容差为 0.5% 总量或 8 MiB，其他动态项使用工具输出的容差。
-该检查验证取值与量级，不证明容器数据属于宿主机。报告仅输出脱敏固定字段。
-`linux_acceptance_test.py` 验证算法、过滤与错误脱敏。
+控制传输（TCP、KCP、QUIC、WS、WSS）、TLS、压缩和 OIDC 认证由这套完整上游用例覆盖，本项目不另设冒烟脚本。

@@ -2,7 +2,7 @@
 
 `python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含三个二进制
 （`frp-plus-agent`、`frp-plus-server` 及可选使用的 `frp-plus-overview`）、
-固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、备份清单、三地 Overview 和反代模板及 `.env.example`。
+固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、三地 Overview 和反代模板及 `.env.example`。
 包不包含运行时目录、Token、证书、数据库或本地 `.env`。
 二进制运行不需要 Node、Python 或 SQLite CLI。初始化和备份工具需要 Python 3.11+
 及其标准库 sqlite3。运行前校验发布目录和包内的 `SHA256SUMS`。
@@ -177,7 +177,7 @@ WantedBy=multi-user.target
 
 ## 一致备份与恢复
 
-备份含敏感材料，应存放在受保护目录并校验 SHA256。先保留旧程序、BUILD、服务单元、私有配置、证书及全部外部依赖。停机检查点需要人工确认服务已停止，`--offline` 不会向服务发送信号。目标必须是未占用的路径。多机器可复制 [备份清单](backup-set.example.json) 到仓库外，按实际角色调整。
+备份含敏感材料，应存放在受保护目录并校验 SHA256。先保留旧程序、BUILD、服务单元、私有配置、证书及全部外部依赖。停机检查点需要人工确认服务已停止，`--offline` 不会向服务发送信号。目标必须是未占用的路径。
 
 | 方式 | 范围 |
 |---|---|

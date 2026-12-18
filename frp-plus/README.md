@@ -28,14 +28,17 @@ frp-plus 在固定的 [FRP v0.72.1](upstream.lock) 上提供独立主机监控�
 ```sh
 python3 scripts/frp.py build --native
 python3 scripts/local.py init
-python3 scripts/local.py run
+B="$PWD/dist/darwin-arm64"
+"$B/frp-plus-server" -c data/local/server.toml
+"$B/frp-plus-agent" -c data/local/agent.toml
 ```
 
+两个程序各占一个终端。示例路径以 Apple Silicon 为例，其他机器换成 `build --native` 返回的目录。
 默认访问 `https://127.0.0.1:17401/`。初始化在 ignored 的 `data/local/` 生成私有控制库、
 数字 ID 节点、独立 FRP/监控凭据和 30 天回环证书。agent 显式信任该证书，不修改系统
-信任。浏览器信任由使用者配置。`Ctrl-C` 结束进程，保留配置和数据。
+信任。浏览器信任由使用者配置。`Ctrl-C` 结束进程，保留配置和数据。证书过期后在新目录重新初始化。
 
-已有目录不覆盖。可用 `--directory data/demo` 新建安装，运行时指定同一目录。
+已有目录不覆盖。可用 `--directory data/demo` 新建安装，启动时把 `-c` 指向该目录下的两份配置。
 初始化加 `--http` 可选择回环明文开发。加 `--probes` 可授权本机 FRP 端口的 TCP 探测。
 macOS 可验证连接和页面，Linux 专属采集字段显示未知。
 

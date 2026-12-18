@@ -136,10 +136,9 @@ OAuth 四项一起配置；全部留空时管理登录不可用，公开监控�
 访问私网/回环。后续探测修改由管理 API 写入控制库；目标和 Token 不进入公开网页。
 管理员在 `/admin/` 选择 GitHub 登录。只有配置的数字 ID 可以登录，初始化不生成管理员令牌。
 
-`python3 scripts/local.py run` 先检查演示目录中 `local.crt` 的有效期，再使用 native `verify` 校验配置，最后启动当前平台
-`dist/<OS>-<ARCH>/` 的两个程序。自定义构建输出目录需直接使用相应二进制。
-过期或无效证书会在启动前报错，应在新目录重新初始化演示；HTTP 演示无需证书检查。
-Ctrl-C/TERM 清理子进程，日志留在私有目录。已有安装不会随 `.env` 自动更新；
+初始化只生成配置，不启动程序。用 `dist/<OS>-<ARCH>/` 的 `frp-plus-server -c <目录>/server.toml` 和
+`frp-plus-agent -c <目录>/agent.toml` 分别启动，启动前可用各自的 `verify -c` 校验配置。
+回环证书 30 天后过期，过期后在新目录重新初始化；HTTP 演示没有证书。已有安装不会随 `.env` 自动更新；
 TOML、OAuth 允许列表与启动密钥修改后重启，节点与探测业务通过管理界面即时更新。
 
 `ops.py` 提供 server/agent 私有配置初始化、控制库在线备份、恢复验证和 systemd 模板。
