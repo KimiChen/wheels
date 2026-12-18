@@ -72,8 +72,12 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             with closing(sqlite3.connect(database_path)) as database, database:
                 database.execute(sql, parameters)
 
-        update("UPDATE nodes SET private_note=?,traffic_adjustment_bytes=?,traffic_quota_bytes=?,traffic_reset_mode='manual' WHERE id=1",
-               (private_note, "161061273600", "1099511627776"))
+        # The prepared row has no plan period yet, and the first read of such a row
+        # starts one from zero. Give it a running period so the calibration stays.
+        now = int(time.time() * 1000)
+        update("UPDATE nodes SET private_note=?,traffic_adjustment_bytes=?,traffic_quota_bytes=?,"
+               "traffic_period_start_at_ms=?,traffic_period_end_at_ms=? WHERE id=1",
+               (private_note, "161061273600", "1099511627776", now - 3600000, now + 86400000))
         telemetry_bridge, frp_bridge = Bridge(monitor_port), Bridge(control_port)
         for bridge in (telemetry_bridge, frp_bridge):
             bridge.start()

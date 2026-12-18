@@ -4,12 +4,12 @@ import {expiryText, billingText, todayText, planText, gibBytes, gibInput, priceM
 
 const form = {name: "测试节点", public_note: "公开", private_note: "私有", is_public: true, publish_billing: false, publish_traffic_plan: true,
   price: "12.34", currency: "CNY", billing_cycle: "月付", expires_at_ms: "", renewal_note: "人工续费",
-  traffic_quota: "1024", traffic_mode: "max", traffic_reset_mode: "monthly", traffic_reset_day: "31", traffic_reset_timezone: "Asia/Shanghai", traffic_used: ""};
+  traffic_quota: "1024", traffic_mode: "max", traffic_reset_day: "31", traffic_used: ""};
 
 test("current traffic uses the snapshot independently of optional history", () => {
-  const today = todayText({day: "2026-09-28", timezone: "Asia/Shanghai", rx_bytes: "0", tx_bytes: "1073741824", partial: true});
+  const today = todayText({day: "2026-09-28", timezone: "Asia/Shanghai", rx_bytes: "0", tx_bytes: "1073741824"});
   assert.equal(today.rx, "0 B"); assert.equal(today.tx, "1.0 GiB");
-  assert.equal(today.note, "2026-09-28 · 统计不完整");
+  assert.equal(today.note, "2026-09-28");
   assert.equal(todayText(null).rx, "—");
   assert.equal(todayText({rx_bytes: 1}).rx, "—");
 });
@@ -19,8 +19,8 @@ test("quota keeps zero, missing limits and overage distinct with exact integers"
   assert.equal(planText({used_bytes: "1", quota_bytes: "0"}).quota, "0 B");
   assert.equal(planText({used_bytes: "1", quota_bytes: "0"}).percent, "—");
   assert.equal(planText({used_bytes: "1", quota_bytes: "0"}).meter, null);
-  const plan = planText({used_bytes: "27021597764222979", quota_bytes: "18014398509481986", mode: "total", reset_mode: "manual", partial: false});
-  assert.equal(plan.percent, "150.0%"); assert.equal(plan.meter, 100); assert.match(plan.note, /total · 手动重置/);
+  const plan = planText({used_bytes: "27021597764222979", quota_bytes: "18014398509481986", mode: "total", reset_day: 15});
+  assert.equal(plan.percent, "150.0%"); assert.equal(plan.meter, 100); assert.equal(plan.note, "total · 每月 15 日重置");
   assert.equal(planText({used_bytes: null, quota_bytes: "1"}).used, "—");
   const finite = planText({used_bytes: "1", quota_bytes: "3"});
   assert.equal(finite.percent, "33.3%"); assert.equal(finite.meter, 33.3);
@@ -51,6 +51,7 @@ test("saving settings leaves current usage untouched unless the administrator en
   const request = settingsRequest(form, 3);
   assert.equal(request.config_revision, 3); assert.equal(request.traffic_quota_bytes, "1099511627776");
   assert.equal(request.price_minor, "1234"); assert.equal(request.publish_billing, false); assert.equal(request.private_note, "私有");
+  assert.equal(request.traffic_reset_day, 31);
   assert.equal(Object.hasOwn(request, "traffic_used_bytes"), false);
   const changedMode = settingsRequest({...form, traffic_mode: "total"}, 3);
   assert.equal(Object.hasOwn(changedMode, "traffic_used_bytes"), false);
@@ -60,8 +61,8 @@ test("saving settings leaves current usage untouched unless the administrator en
   const cleared = settingsRequest({...form, price: "", traffic_quota: ""}, 3);
   assert.equal(cleared.price_minor, null); assert.equal(cleared.currency, null); assert.equal(cleared.traffic_quota_bytes, null);
 });
-test("settings reject invalid timezone, date, quota and missing revision", () => {
-  for (const change of [{traffic_reset_day: "0"}, {traffic_reset_day: "32"}, {traffic_reset_timezone: "invalid/timezone"}, {traffic_mode: "sum"}, {traffic_reset_mode: "yearly"}, {expires_at_ms: "bad date"}, {name: ""}, {traffic_used: "-1"}]) assert.throws(() => settingsRequest({...form, ...change}, 3));
+test("settings reject invalid reset day, mode, date, quota and missing revision", () => {
+  for (const change of [{traffic_reset_day: "0"}, {traffic_reset_day: "32"}, {traffic_mode: "sum"}, {expires_at_ms: "bad date"}, {name: ""}, {traffic_used: "-1"}]) assert.throws(() => settingsRequest({...form, ...change}, 3));
   assert.throws(() => settingsRequest(form, null));
   assert.equal(localDateInput(null), "");
   const date = new Date("2026-09-28T00:00:00Z");

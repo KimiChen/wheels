@@ -73,7 +73,7 @@ export function billingText(billing) {
 }
 export function todayText(today) {
   return {rx: bytes(cumulative(today?.rx_bytes)), tx: bytes(cumulative(today?.tx_bytes)),
-    note: today ? `${today.day || "日期未知"}${today.partial ? " · 统计不完整" : ""}` : "等待今日统计"};
+    note: today ? today.day || "日期未知" : "等待今日统计"};
 }
 export function planText(plan) {
   const used = cumulative(plan?.used_bytes), quota = cumulative(plan?.quota_bytes);
@@ -82,7 +82,7 @@ export function planText(plan) {
   const percent = tenths === null ? UNKNOWN : `${tenths / 10n}.${tenths % 10n}%`;
   return {used: bytes(used), quota: unlimited ? "∞" : bytes(quota), percent,
     meter: tenths === null ? null : Number(tenths > 1000n ? 1000n : tenths) / 10,
-    note: plan ? `${trafficModes[plan.mode] ?? "未知类型"} · ${plan.reset_mode === "manual" ? "手动重置" : `每月 ${plan.reset_day} 日重置 · ${plan.reset_timezone || "UTC"}`}${plan.partial ? " · 统计不完整" : ""}` : "套餐未公开"};
+    note: plan ? `${trafficModes[plan.mode] ?? "未知类型"} · 每月 ${plan.reset_day} 日重置` : "套餐未公开"};
 }
 
 // Values are read from the form before controls are disabled by a mutation.
@@ -91,9 +91,8 @@ export function settingsRequest(values, revision) {
   if (!Number.isSafeInteger(revision) || revision < 1) throw new Error("请重新读取节点设置后保存。");
   const name = values.name.trim(), currency = values.currency.trim().toUpperCase();
   if (!name || new TextEncoder().encode(name).length > 128) throw new Error("节点名称不能为空，且不能超过 128 字节。");
-  const resetDay = Number(values.traffic_reset_day), zone = values.traffic_reset_timezone.trim();
-  if (!Object.hasOwn(trafficModes, values.traffic_mode) || !["monthly", "manual"].includes(values.traffic_reset_mode) || !Number.isInteger(resetDay) || resetDay < 1 || resetDay > 31) throw new Error("请检查套餐类型和每月重置日期。");
-  try { new Intl.DateTimeFormat("zh-CN", {timeZone: zone}).format(); } catch { throw new Error("重置时区无效，请填写 UTC、Asia/Shanghai 等时区。"); }
+  const resetDay = Number(values.traffic_reset_day);
+  if (!Object.hasOwn(trafficModes, values.traffic_mode) || !Number.isInteger(resetDay) || resetDay < 1 || resetDay > 31) throw new Error("请检查套餐类型和每月重置日期。");
   const expires = values.expires_at_ms === "" ? null : new Date(values.expires_at_ms).getTime();
   if (expires !== null && !Number.isSafeInteger(expires)) throw new Error("到期时间无效。");
   const amount = priceMinor(values.price, currency);
@@ -102,7 +101,7 @@ export function settingsRequest(values, revision) {
     price_minor: amount, currency: amount === null ? null : currency, billing_cycle: values.billing_cycle.trim() || null,
     expires_at_ms: expires, renewal_note: values.renewal_note,
     traffic_quota_bytes: values.traffic_quota.trim() === "" ? null : gibBytes(values.traffic_quota), traffic_mode: values.traffic_mode,
-    traffic_reset_mode: values.traffic_reset_mode, traffic_reset_day: resetDay, traffic_reset_timezone: zone};
+    traffic_reset_day: resetDay};
   if (values.traffic_used.trim() !== "") result.traffic_used_bytes = gibBytes(values.traffic_used);
   return result;
 }

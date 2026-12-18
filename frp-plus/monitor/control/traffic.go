@@ -60,68 +60,26 @@ func periodBounds(at time.Time, day int, loc *time.Location) (time.Time, time.Ti
 	return start, resetInMonth(next.Year(), next.Month(), day, loc)
 }
 
-// loadResetLocation resolves the plan timezone. The name was valid when the
-// configuration was stored, but the host's timezone data can change or go
-// missing afterwards; fall back to UTC instead of failing the accounting.
-func loadResetLocation(name string) *time.Location {
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return time.UTC
-	}
-	return loc
-}
-
-// refresh advances the day and plan period boundaries and reports whether it
-// changed the node. A new range without a baseline exactly on its start begins
-// partial: nothing is known about it until the first delta that crosses the
-// boundary arrives, and observe then decides whether that crossing was
-// continuous. A node that stops reporting therefore keeps the flag.
+// refresh starts a new day or a new plan period once the old one has ended and
+// reports whether it changed the node. Both follow the store's calendar.
 func (s *Store) refresh(n *Node, at time.Time) bool {
 	changed := false
-	local := at.In(s.cfg.Location)
-	day := local.Format("2006-01-02")
-	if n.TrafficDay == nil || *n.TrafficDay != day {
+	if day := at.In(s.cfg.Location).Format("2006-01-02"); n.TrafficDay == nil || *n.TrafficDay != day {
 		n.TrafficDay = ptr(day)
 		n.TrafficTodayRXBytes, n.TrafficTodayTXBytes = "0", "0"
-		boundary := midnight(local.Year(), local.Month(), local.Day(), s.cfg.Location).UnixMilli()
-		// A baseline exactly on the boundary keeps the new day exact.
-		n.TrafficTodayPartial = n.CounterReceivedAtMS == nil || *n.CounterReceivedAtMS != boundary
 		changed = true
 	}
-	if n.TrafficResetMode == "monthly" {
-		loc := loadResetLocation(n.TrafficResetTimezone)
-		start, end := periodBounds(at, n.TrafficResetDay, loc)
-		if n.TrafficPeriodStartAtMS == nil || n.TrafficPeriodEndAtMS == nil || at.UnixMilli() >= *n.TrafficPeriodEndAtMS {
-			n.TrafficPeriodStartAtMS, n.TrafficPeriodEndAtMS = ptr(start.UnixMilli()), ptr(end.UnixMilli())
-			n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes = "0", "0", "0"
-			n.TrafficPeriodPartial = n.CounterReceivedAtMS == nil || *n.CounterReceivedAtMS != start.UnixMilli()
-			changed = true
-		}
-	} else if n.TrafficPeriodStartAtMS == nil {
-		n.TrafficPeriodStartAtMS = ptr(at.UnixMilli())
-		n.TrafficPeriodEndAtMS = nil
-		n.TrafficPeriodPartial = true
+	if n.TrafficPeriodStartAtMS == nil || n.TrafficPeriodEndAtMS == nil || at.UnixMilli() >= *n.TrafficPeriodEndAtMS {
+		start, end := periodBounds(at, n.TrafficResetDay, s.cfg.Location)
+		n.TrafficPeriodStartAtMS, n.TrafficPeriodEndAtMS = ptr(start.UnixMilli()), ptr(end.UnixMilli())
+		n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes = "0", "0", "0"
 		changed = true
 	}
 	return changed
 }
 
-// rangePartial updates one range's completeness for a delta spanning from..to.
-// The delta that carries the baseline across the range's start is the first
-// one counted in it, so it alone decides how the range begins: prorating a
-// delta no longer than the gap threshold is within the resolution of the
-// accounting, while a longer one leaves the split unknown. Every later delta
-// can only add a gap; continuous samples cannot repair missing traffic.
-func rangePartial(current, gap bool, from, to, boundary int64) bool {
-	if to < boundary {
-		return current
-	}
-	if from < boundary {
-		return gap
-	}
-	return current || gap
-}
-
+// addFraction adds the part of a delta spanning from..to that falls after
+// boundary, in proportion to time.
 func addFraction(current string, delta uint64, from, to, boundary int64) string {
 	if boundary >= to {
 		return current
@@ -158,6 +116,9 @@ func (s *Store) observe(n *Node, next sample) bool {
 		oldTX, e2 = strconv.ParseUint(*n.CounterTXBytes, 10, 64)
 		valid = e1 == nil && e2 == nil && *n.CounterBootID == next.boot && *n.CounterInterface == next.iface && oldRX <= next.rx && oldTX <= next.tx
 	}
+	// Without a matching earlier baseline (first report, another boot or
+	// interface set, a counter that went backwards) this sample only becomes
+	// the new baseline.
 	if valid {
 		from := *n.CounterReceivedAtMS
 		rx, tx := next.rx-oldRX, next.tx-oldTX
@@ -165,21 +126,6 @@ func (s *Store) observe(n *Node, next sample) bool {
 		n.TrafficTodayTXBytes = addFraction(n.TrafficTodayTXBytes, tx, from, next.at, dayBoundary)
 		n.TrafficPeriodRXBytes = addFraction(n.TrafficPeriodRXBytes, rx, from, next.at, periodBoundary)
 		n.TrafficPeriodTXBytes = addFraction(n.TrafficPeriodTXBytes, tx, from, next.at, periodBoundary)
-		gap := next.at-from > max(10*time.Second, 3*s.cfg.ReportInterval).Milliseconds()
-		// Completeness describes the entire current range, not only this delta.
-		n.TrafficTodayPartial = rangePartial(n.TrafficTodayPartial, gap, from, next.at, dayBoundary)
-		n.TrafficPeriodPartial = rangePartial(n.TrafficPeriodPartial, gap, from, next.at, periodBoundary)
-	} else {
-		n.TrafficTodayPartial, n.TrafficPeriodPartial = true, true
-	}
-	// A sample exactly at a range's start establishes its complete zero-byte
-	// baseline, even if the previous range or boot was incomplete. This changes
-	// only the matching range; a later sample must never clear its partial flag.
-	if next.at == dayBoundary {
-		n.TrafficTodayPartial = false
-	}
-	if next.at == periodBoundary {
-		n.TrafficPeriodPartial = false
 	}
 	n.CounterBootID, n.CounterInterface = ptr(next.boot), ptr(next.iface)
 	n.CounterRXBytes, n.CounterTXBytes = ptr(strconv.FormatUint(next.rx, 10)), ptr(strconv.FormatUint(next.tx, 10))

@@ -104,7 +104,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	}
 	// Pass the accounting timezone explicitly so the control store and the
 	// today-traffic DTO below can never disagree on day boundaries.
-	db, err := control.Open(control.Config{Path: cfg.DatabaseFile, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second, Location: time.Local})
+	db, err := control.Open(control.Config{Path: cfg.DatabaseFile, Location: time.Local})
 	if err != nil {
 		return nil, errors.New("control database unavailable")
 	}
@@ -541,12 +541,6 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 		}
 		if private || config.PublishTrafficPlan {
 			p.TrafficPlan = planDTO(config)
-		}
-		if p.AccountingState == "degraded" {
-			p.TrafficToday.Partial = true
-			if p.TrafficPlan != nil {
-				p.TrafficPlan.Partial = true
-			}
 		}
 		if n.facts != nil {
 			p.Hardware = &PublicHardware{

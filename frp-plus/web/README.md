@@ -109,9 +109,9 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
     disk_total, disk_used, net_rx, net_tx, net_rx_total, net_tx_total,
     uptime, tcp, udp, procs},
   frp: {control_state, proxy_total, proxy_running},
-  traffic_today: {day, timezone, rx_bytes, tx_bytes, partial},
-  traffic_plan?: {quota_bytes, mode, reset_mode, reset_day, reset_timezone,
-    period_start_at_ms, period_end_at_ms, rx_bytes, tx_bytes, used_bytes, partial},
+  traffic_today: {day, timezone, rx_bytes, tx_bytes},
+  traffic_plan?: {quota_bytes, mode, reset_day,
+    period_start_at_ms, period_end_at_ms, rx_bytes, tx_bytes, used_bytes},
   billing?: {price_minor, currency, billing_cycle, expires_at_ms, renewal_note}
 }]}
 ```
@@ -123,9 +123,8 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
 `id` 是 SQLite 自增正整数，以十进制字符串传输，范围不超过有符号 64 位整数。
 节点路由拒绝 0、前导零、负数、溢出值和额外路径片段。
 `name` 是管理员保存的名称。仅 Overview 补充含一个地域的 `groups`。
-`accounting_state` 由服务端随快照下发（`ready` / `degraded`），当前页面不直接读取：
-记账降级时服务端已把 `traffic_today` 与 `traffic_plan` 的 `partial` 置真。
-管理页仍可查看完整性提示，公开首页和节点详情不显示「统计不完整」。保留该字段供诊断使用。
+`accounting_state` 由服务端随快照下发（`ready` / `degraded`）。控制库写不进去时为 `degraded`，
+管理页的节点资源详情据此提示今日和套餐用量可能偏小；公开首页和节点详情不显示。
 硬件与其他实时指标使用 `{value, quality}`：CPU、load 和逻辑核心数为
 number，硬件文本为 string，uint64 指标为十进制 string。容量和流量单位为 bytes，
 网速为 bytes/s，运行时间为秒。浏览器使用 `BigInt` 处理字节值，避免超过 `2^53`
@@ -144,12 +143,12 @@ number，硬件文本为 string，uint64 指标为十进制 string。容量和�
 |---|---|---|
 | 系统累计 | 最新有效 Metrics 的网卡 RX/TX 累计值 | 可随主机重启、接口变化归零 |
 | 今日流量 | SQLite 保存的有效系统计数器增量，随实时快照下发 | 主控机器系统时区当天零点至次日零点 |
-| 套餐用量 | SQLite 当前周期 RX/TX 与管理员校准差额 | 套餐重置方式、日期和时区 |
+| 套餐用量 | SQLite 当前周期 RX/TX 与管理员校准差额 | 每月重置日，主控机器系统时区的零点 |
 | FRP 隧道流量（仅管理页展示） | 本进程 frps 实际代理观测 | 按当前登记实例累计 |
 
 今日和套餐数据直接读取实时快照，不依赖历史接口或 TSDB。
-`partial` 表示统计不完整，例如中途接入、计数器重置、观察缺口或记账降级。
-初始累计为 0 不代表接入前用量已知。系统累计、今日、套餐和 FRP 流量不会相加。
+初始累计为 0 不代表接入前用量已知：中途接入、主机重启前后的那一段没有计入，页面不另作标记，
+需要时在管理页校准。系统累计、今日、套餐和 FRP 流量不会相加。
 FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协议覆盖范围分别标注。
 公开接口不包含代理名、私有目标或 FRP 原始身份。管理页不可观测的值显示未知。
 
@@ -159,14 +158,14 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 0%。未公开套餐或数据缺失显示 `—`，不当作无限流量。零额度是实际 0，百分比留空。
 非零额度允许显示超过 100% 和超出量，进度条最多填满 100%。
 
-套餐默认无限流量、每月 1 日按套餐时区重置。支持每月固定日期和手动重置。
+套餐默认无限流量、每月 1 日重置，重置日可改；管理员也可随时手动重置一次。
 月内没有指定日期时取月末。
 修改套餐立即生效，切换计费类型保留当前显示已用量并继续累计。
 今日统计、当前套餐与基线合并在节点行中，不提供历史每日或历史套餐账本。
 费用、到期和续费说明由管理员维护，不自动扣款或延期。
 
 业务时间戳为 UTC 毫秒。快照、到期和周期时间在浏览器按本地时区显示。
-今日统计的日期和时区直接采用主控返回值，套餐重置时区独立显示。
+今日统计的日期和时区直接采用主控返回值，套餐重置用同一个时区。
 
 ## 可选指标历史
 

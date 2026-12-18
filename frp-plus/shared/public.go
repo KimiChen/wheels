@@ -20,20 +20,16 @@ type PublicToday struct {
 	Timezone string `json:"timezone"`
 	RXBytes  string `json:"rx_bytes"`
 	TXBytes  string `json:"tx_bytes"`
-	Partial  bool   `json:"partial"`
 }
 type PublicPlan struct {
 	QuotaBytes      *string `json:"quota_bytes"`
 	Mode            string  `json:"mode"`
-	ResetMode       string  `json:"reset_mode"`
 	ResetDay        int     `json:"reset_day"`
-	ResetTimezone   string  `json:"reset_timezone"`
 	PeriodStartAtMS *int64  `json:"period_start_at_ms"`
 	PeriodEndAtMS   *int64  `json:"period_end_at_ms"`
 	RXBytes         string  `json:"rx_bytes"`
 	TXBytes         string  `json:"tx_bytes"`
 	UsedBytes       string  `json:"used_bytes"`
-	Partial         bool    `json:"partial"`
 }
 
 // PublicHardware exposes only the hardware and software summary used by public

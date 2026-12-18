@@ -18,7 +18,7 @@
 
 `historyDataPath` 默认空，即关闭；填入目录即启用。保留期 `retentionDays`
 默认 7 天，范围 1–365。历史后端内嵌主控进程，使用 VictoriaMetrics 保存曲线，
-不参与 SQLite 精确流量记账。今日日期按主控系统时区划分，套餐有独立重置时区。
+不参与 SQLite 精确流量记账。今日日期和套餐的每月重置都按主控系统时区划分。
 时间戳均使用 UTC 毫秒或 API 规定的 RFC3339 格式。
 
 管理员只通过 github.com OAuth 登录。`githubClientID`、`githubClientSecretFile`、

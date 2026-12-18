@@ -53,9 +53,6 @@ type Store struct {
 // has the current schema. There is no migration: a database written by another
 // release is refused, and that installation is set up again from scratch.
 func Open(cfg Config) (*Store, error) {
-	if cfg.ReportInterval == 0 {
-		cfg.ReportInterval = time.Second
-	}
 	if cfg.QueueCapacity == 0 {
 		cfg.QueueCapacity = 4096
 	}
@@ -65,7 +62,7 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if cfg.Path == "" || strings.ContainsAny(cfg.Path, "\x00\r\n") || cfg.ReportInterval < time.Second || cfg.ReportInterval > time.Hour || cfg.QueueCapacity < 1 || cfg.QueueCapacity > 65536 {
+	if cfg.Path == "" || strings.ContainsAny(cfg.Path, "\x00\r\n") || cfg.QueueCapacity < 1 || cfg.QueueCapacity > 65536 {
 		return nil, fmt.Errorf("%w: control configuration", ErrInvalid)
 	}
 	path, err := filepath.Abs(cfg.Path)
@@ -223,7 +220,7 @@ func (s *Store) classify(err error) error {
 
 // Accept never blocks a connection handler: it only appends to a bounded
 // buffer. A dropped sample is recoverable through the next cumulative counter
-// pair, with a gap marked as partial.
+// pair.
 func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
 	v := observation(id, at, m)
 	if v == nil {

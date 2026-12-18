@@ -223,7 +223,7 @@ func TestAutomaticInterfaceSelectionPersistsAndTracksTopology(t *testing.T) {
 	}
 	m.BootID.Value = ptr("same-boot/new-interface-set-hash")
 	n = accept(3*time.Second, 10000, 10000)
-	if n.UsedBytes() != "100" || !n.TrafficPeriodPartial {
+	if n.UsedBytes() != "100" {
 		t.Fatal("topology change counted lifetime bytes", n)
 	}
 	m.Iface.Value = nil
@@ -232,7 +232,7 @@ func TestAutomaticInterfaceSelectionPersistsAndTracksTopology(t *testing.T) {
 	}
 }
 
-func TestControllerDayUsesLocalTimezoneAndDST(t *testing.T) {
+func TestDayAndPeriodUseControllerTimezoneAndDST(t *testing.T) {
 	loc, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Fatal(err)
@@ -247,9 +247,6 @@ func TestControllerDayUsesLocalTimezoneAndDST(t *testing.T) {
 	if *n.TrafficDay != "2026-03-09" || n.TrafficTodayRXBytes != "60" || n.TrafficTodayTXBytes != "30" {
 		t.Fatal(n)
 	}
-	if !n.TrafficTodayPartial {
-		t.Fatal("crossing after a reporting gap not marked partial")
-	}
 	if n.TrafficPeriodRXBytes != "5580" {
 		t.Fatal(n.TrafficPeriodRXBytes)
 	}
@@ -262,9 +259,13 @@ func TestControllerDayUsesLocalTimezoneAndDST(t *testing.T) {
 	if *p.TrafficDay != "2026-09-29" || p.TrafficTodayRXBytes != "50" || p.TrafficTodayTXBytes != "100" {
 		t.Fatal(p)
 	}
+	// The plan period follows the same calendar: it resets at Shanghai midnight.
+	if *p.TrafficPeriodStartAtMS != utc("2026-08-31T16:00:00Z").UnixMilli() || *p.TrafficPeriodEndAtMS != utc("2026-09-30T16:00:00Z").UnixMilli() {
+		t.Fatal(p)
+	}
 }
 
-func TestMonthEndAndManualResetKeepBaseline(t *testing.T) {
+func TestMonthEndAndResetKeepBaseline(t *testing.T) {
 	at := utc("2026-01-31T00:00:00Z")
 	f := setup(t, at, time.UTC)
 	cfg := DefaultNodeConfig("node")
@@ -277,31 +278,25 @@ func TestMonthEndAndManualResetKeepBaseline(t *testing.T) {
 	}
 	f.clock.Store(utc("2026-03-01T12:00:00Z").UnixMilli())
 	var err error
-	cfg = n.NodeConfig
-	cfg.TrafficResetMode = "manual"
-	n, err = f.s.UpdateNode(context.Background(), n.ID, cfg, ptr("100"), false, n.ConfigRevision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n.TrafficPeriodEndAtMS != nil || n.UsedBytes() != "100" {
-		t.Fatal(n)
+	n, err = f.s.UpdateNode(context.Background(), n.ID, n.NodeConfig, ptr("100"), false, n.ConfigRevision)
+	if err != nil || n.UsedBytes() != "100" {
+		t.Fatal(n, err)
 	}
 	f.clock.Store(utc("2026-03-01T12:00:10Z").UnixMilli())
 	n, err = f.s.UpdateNode(context.Background(), n.ID, n.NodeConfig, nil, true, n.ConfigRevision)
 	if err != nil || n.UsedBytes() != "0" || n.CounterRXBytes == nil || *n.CounterRXBytes != "1000" {
 		t.Fatal(n, err)
 	}
-	if *n.TrafficPeriodStartAtMS != f.clock.Load() {
+	// A reset restarts the count from now and keeps the monthly end.
+	if *n.TrafficPeriodStartAtMS != f.clock.Load() || *n.TrafficPeriodEndAtMS != utc("2026-03-31T00:00:00Z").UnixMilli() {
 		t.Fatal(n)
 	}
 }
 
-func TestManualResetSplitsPendingCounterDelta(t *testing.T) {
+func TestResetSplitsPendingCounterDelta(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
 	f := setup(t, at, time.UTC)
-	cfg := DefaultNodeConfig("node")
-	cfg.TrafficResetMode = "manual"
-	n := f.create(cfg)
+	n := f.create(DefaultNodeConfig("node"))
 	n = f.sample(n.ID, at, 100, 100)
 	f.clock.Store(at.Add(5 * time.Second).UnixMilli())
 	var err error
@@ -354,7 +349,7 @@ func TestCounterResetInvalidReportsAndRestart(t *testing.T) {
 		t.Fatal("invalid report accepted")
 	}
 	n = f.sample(n.ID, at.Add(5*time.Second), 1, 1)
-	if n.UsedBytes() != "200" || !n.TrafficPeriodPartial {
+	if n.UsedBytes() != "200" {
 		t.Fatal(n)
 	}
 	if *n.CounterRXBytes != "1" {
@@ -530,211 +525,61 @@ func TestStartedTransactionReportsItsRealOutcome(t *testing.T) {
 	}
 }
 
-func TestTrafficPartialTracksCurrentRanges(t *testing.T) {
-	check := func(t *testing.T, n *Node, todayRX, todayTX, periodRX, periodTX string, todayPartial, periodPartial bool) {
-		t.Helper()
-		if n.TrafficTodayRXBytes != todayRX || n.TrafficTodayTXBytes != todayTX ||
-			n.TrafficPeriodRXBytes != periodRX || n.TrafficPeriodTXBytes != periodTX ||
-			n.TrafficTodayPartial != todayPartial || n.TrafficPeriodPartial != periodPartial {
-			t.Fatalf("today=(%s,%s,partial=%t), period=(%s,%s,partial=%t); want today=(%s,%s,partial=%t), period=(%s,%s,partial=%t)",
-				n.TrafficTodayRXBytes, n.TrafficTodayTXBytes, n.TrafficTodayPartial,
-				n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficPeriodPartial,
-				todayRX, todayTX, todayPartial, periodRX, periodTX, periodPartial)
-		}
+// A delta that spans midnight on the reset day is split by time between the old
+// day and period and the new ones.
+func TestMonthCrossingSplitsDeltaBetweenRanges(t *testing.T) {
+	at := utc("2026-09-30T23:59:59Z")
+	f := setup(t, at, time.UTC)
+	n := f.create(DefaultNodeConfig("node"))
+	f.sample(n.ID, at, 1000, 2000)
+	n = f.sample(n.ID, at.Add(2*time.Second), 1200, 2100)
+	if *n.TrafficDay != "2026-10-01" || n.TrafficTodayRXBytes != "100" || n.TrafficTodayTXBytes != "50" ||
+		n.TrafficPeriodRXBytes != "100" || n.TrafficPeriodTXBytes != "50" ||
+		*n.TrafficPeriodStartAtMS != utc("2026-10-01T00:00:00Z").UnixMilli() {
+		t.Fatal(n)
 	}
+}
 
-	t.Run("first connection and restart", func(t *testing.T) {
-		at := utc("2026-09-28T12:00:00Z")
-		f := setup(t, at, time.UTC)
-		n := f.create(DefaultNodeConfig("node"))
-		n = f.sample(n.ID, at, 1000000, 2000000)
-		check(t, n, "0", "0", "0", "0", true, true)
-		n = f.sample(n.ID, at.Add(time.Second), 1000100, 2000050)
-		check(t, n, "100", "50", "100", "50", true, true)
-		var err error
-		n, err = f.s.UpdateNode(context.Background(), n.ID, n.NodeConfig, ptr("150"), false, n.ConfigRevision)
-		if err != nil || n.UsedBytes() != "150" {
-			t.Fatal(n, err)
-		}
-		check(t, n, "100", "50", "100", "50", true, true)
-		if err := f.s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		f.s, err = Open(f.cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n = f.sample(n.ID, at.Add(2*time.Second), 1000200, 2000100)
-		check(t, n, "200", "100", "200", "100", true, true)
-		if n.UsedBytes() != "250" {
-			t.Fatal("calibrated usage did not survive restart", n)
-		}
-	})
+// A node that stops reporting still starts its new day when it is read.
+func TestSilentNodeStartsNewDayOnRead(t *testing.T) {
+	at := utc("2026-09-28T23:59:58Z")
+	f := setup(t, at, time.UTC)
+	n := f.create(DefaultNodeConfig("node"))
+	f.sample(n.ID, at, 1000, 2000)
+	f.sample(n.ID, at.Add(time.Second), 1100, 2050)
+	f.clock.Store(at.Add(time.Hour).UnixMilli())
+	n, err := f.s.Get(context.Background(), n.ID)
+	if err != nil || *n.TrafficDay != "2026-09-29" || n.TrafficTodayRXBytes != "0" || n.TrafficPeriodRXBytes != "100" {
+		t.Fatal(n, err)
+	}
+}
 
-	for _, discontinuity := range []string{"boot change", "counter rollback", "reporting gap"} {
+// Nothing is known about the traffic between the last report of one boot and
+// the first of the next, or across a counter that went backwards: such a report
+// only becomes the new baseline.
+func TestBootChangeAndCounterRollbackOnlyRestartTheBaseline(t *testing.T) {
+	for _, discontinuity := range []string{"boot change", "counter rollback"} {
 		t.Run(discontinuity, func(t *testing.T) {
 			at := utc("2026-10-01T00:00:00Z")
 			f := setup(t, at, time.UTC)
 			n := f.create(DefaultNodeConfig("node"))
-			n = f.sample(n.ID, at, 1000, 2000)
-			check(t, n, "0", "0", "0", "0", false, false)
-			n = f.sample(n.ID, at.Add(time.Second), 1100, 2050)
-			check(t, n, "100", "50", "100", "50", false, false)
-
-			offset := 2 * time.Second
+			f.sample(n.ID, at, 1000, 2000)
+			f.sample(n.ID, at.Add(time.Second), 1100, 2050)
 			m := metrics(10, 20)
-			wantRX, wantTX, finalRX, finalTX := "100", "50", "150", "75"
 			if discontinuity == "boot change" {
 				m.BootID.Value = ptr("boot-b")
-			} else if discontinuity == "reporting gap" {
-				offset = 30 * time.Second
-				m = metrics(1200, 2100)
-				wantRX, wantTX, finalRX, finalTX = "200", "100", "250", "125"
 			}
-			n = f.report(n.ID, at.Add(offset), m)
-			check(t, n, wantRX, wantTX, wantRX, wantTX, true, true)
-			m.NetRXTotal.Value = ptr(*m.NetRXTotal.Value + 50)
-			m.NetTXTotal.Value = ptr(*m.NetTXTotal.Value + 25)
-			n = f.report(n.ID, at.Add(offset+time.Second), m)
-			check(t, n, finalRX, finalTX, finalRX, finalTX, true, true)
-		})
-	}
-
-	t.Run("continuous day crossing starts a complete day", func(t *testing.T) {
-		at := utc("2026-09-28T23:59:59Z")
-		f := setup(t, at, time.UTC)
-		cfg := DefaultNodeConfig("node")
-		cfg.TrafficResetMode = "manual"
-		n := f.create(cfg)
-		n = f.sample(n.ID, at, 1000, 2000)
-		check(t, n, "0", "0", "0", "0", true, false)
-		n = f.sample(n.ID, at.Add(2*time.Second), 1200, 2100)
-		check(t, n, "100", "50", "200", "100", false, false)
-		n = f.sample(n.ID, at.Add(3*time.Second), 1300, 2150)
-		check(t, n, "200", "100", "300", "150", false, false)
-	})
-
-	t.Run("continuous month crossing starts complete ranges", func(t *testing.T) {
-		at := utc("2026-09-30T23:59:59Z")
-		f := setup(t, at, time.UTC)
-		n := f.create(DefaultNodeConfig("node"))
-		n = f.sample(n.ID, at, 1000, 2000)
-		check(t, n, "0", "0", "0", "0", true, true)
-		n = f.sample(n.ID, at.Add(2*time.Second), 1200, 2100)
-		check(t, n, "100", "50", "100", "50", false, false)
-		n = f.sample(n.ID, at.Add(3*time.Second), 1300, 2150)
-		check(t, n, "200", "100", "200", "100", false, false)
-	})
-
-	t.Run("crossing after a reporting gap stays partial", func(t *testing.T) {
-		at := utc("2026-09-30T23:59:50Z")
-		f := setup(t, at, time.UTC)
-		n := f.create(DefaultNodeConfig("node"))
-		f.sample(n.ID, at, 1000, 2000)
-		// 30 s without a report: one third of the delta is before midnight.
-		n = f.sample(n.ID, at.Add(30*time.Second), 1300, 2150)
-		check(t, n, "200", "100", "200", "100", true, true)
-		n = f.sample(n.ID, at.Add(31*time.Second), 1400, 2200)
-		check(t, n, "300", "150", "300", "150", true, true)
-	})
-
-	t.Run("new day without a report stays partial", func(t *testing.T) {
-		at := utc("2026-09-28T23:59:59Z")
-		f := setup(t, at, time.UTC)
-		n := f.create(DefaultNodeConfig("node"))
-		f.sample(n.ID, at, 1000, 2000)
-		// The node goes silent; only the clock crosses midnight.
-		f.clock.Store(at.Add(time.Hour).UnixMilli())
-		n, err := f.s.Get(context.Background(), n.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if *n.TrafficDay != "2026-09-29" {
-			t.Fatal(*n.TrafficDay)
-		}
-		check(t, n, "0", "0", "0", "0", true, true)
-	})
-
-	t.Run("continuous manual reset keeps exact day", func(t *testing.T) {
-		at := utc("2026-10-01T00:00:00Z")
-		f := setup(t, at, time.UTC)
-		cfg := DefaultNodeConfig("node")
-		cfg.TrafficResetMode = "manual"
-		n := f.create(cfg)
-		n = f.sample(n.ID, at, 1000, 2000)
-		f.clock.Store(at.Add(5 * time.Second).UnixMilli())
-		var err error
-		n, err = f.s.UpdateNode(context.Background(), n.ID, cfg, nil, true, n.ConfigRevision)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Pending until the first delta across the reset is seen.
-		check(t, n, "0", "0", "0", "0", false, true)
-		n = f.sample(n.ID, at.Add(10*time.Second), 1100, 2200)
-		check(t, n, "100", "200", "50", "100", false, false)
-		n = f.sample(n.ID, at.Add(11*time.Second), 1200, 2250)
-		check(t, n, "200", "250", "150", "150", false, false)
-	})
-
-	for _, boundary := range []string{"day", "month", "month with boot change"} {
-		t.Run("exact "+boundary+" boundary", func(t *testing.T) {
-			at := utc("2026-09-28T23:59:59Z")
-			cfg := DefaultNodeConfig("node")
-			if boundary != "day" {
-				// The plan resets at Shanghai midnight, inside the UTC day.
-				at = utc("2026-09-30T15:59:59Z")
-				cfg.TrafficResetTimezone = "Asia/Shanghai"
-			}
-			f := setup(t, at, time.UTC)
-			n := f.create(cfg)
-			n = f.sample(n.ID, at, 1000, 2000)
-			check(t, n, "0", "0", "0", "0", true, true)
-			m := metrics(1100, 2050)
-			if boundary == "month with boot change" {
-				m = metrics(10, 20)
-				m.BootID.Value = ptr("boot-b")
-			}
-			n = f.report(n.ID, at.Add(time.Second), m)
-			switch boundary {
-			case "day":
-				check(t, n, "0", "0", "100", "50", false, true)
-			case "month":
-				check(t, n, "100", "50", "0", "0", true, false)
-			default:
-				check(t, n, "0", "0", "0", "0", true, false)
-			}
-			m.NetRXTotal.Value = ptr(*m.NetRXTotal.Value + 100)
-			m.NetTXTotal.Value = ptr(*m.NetTXTotal.Value + 50)
 			n = f.report(n.ID, at.Add(2*time.Second), m)
-			switch boundary {
-			case "day":
-				check(t, n, "100", "50", "200", "100", false, true)
-			case "month":
-				check(t, n, "200", "100", "100", "50", true, false)
-			default:
-				check(t, n, "100", "50", "100", "50", true, false)
+			if n.TrafficPeriodRXBytes != "100" || n.TrafficPeriodTXBytes != "50" {
+				t.Fatal(n)
+			}
+			m.NetRXTotal.Value, m.NetTXTotal.Value = ptr(uint64(60)), ptr(uint64(45))
+			n = f.report(n.ID, at.Add(3*time.Second), m)
+			if n.TrafficPeriodRXBytes != "150" || n.TrafficPeriodTXBytes != "75" || n.TrafficTodayRXBytes != "150" {
+				t.Fatal(n)
 			}
 		})
 	}
-
-	t.Run("exact manual reset clears only period", func(t *testing.T) {
-		at := utc("2026-09-28T12:00:00Z")
-		f := setup(t, at, time.UTC)
-		cfg := DefaultNodeConfig("node")
-		cfg.TrafficResetMode = "manual"
-		n := f.create(cfg)
-		n = f.sample(n.ID, at.Add(time.Second), 1000, 2000)
-		n = f.sample(n.ID, at.Add(2*time.Second), 1100, 2050)
-		check(t, n, "100", "50", "100", "50", true, true)
-		var err error
-		n, err = f.s.UpdateNode(context.Background(), n.ID, cfg, nil, true, n.ConfigRevision)
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(t, n, "100", "50", "0", "0", true, false)
-		n = f.sample(n.ID, at.Add(3*time.Second), 1200, 2100)
-		check(t, n, "200", "100", "100", "50", true, false)
-	})
 }
 
 func TestStorageFailureDegradesAccountingUntilABatchSucceeds(t *testing.T) {
@@ -929,32 +774,6 @@ func TestCloseWritesAcceptedSamples(t *testing.T) {
 	got, err := s.Get(context.Background(), n.ID)
 	if err != nil || *got.CounterRXBytes != "3000" || got.TrafficPeriodRXBytes != "2990" || got.TrafficPeriodTXBytes != "1495" {
 		t.Fatal("Close lost accepted samples", got, err)
-	}
-}
-
-func TestInvalidStoredTimezoneFallsBackToUTC(t *testing.T) {
-	at := utc("2026-09-28T12:00:00Z")
-	f := setup(t, at, time.UTC)
-	n := f.create(DefaultNodeConfig("node"))
-	// validateConfig 不会放行非法时区；用一个不存在的名字模拟主机时区数据后来缺失。
-	err := f.s.call(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec("UPDATE nodes SET traffic_reset_timezone='Bogus/Zone' WHERE id=?", n.ID)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.s.Get(context.Background(), n.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.TrafficPeriodEndAtMS == nil || *got.TrafficPeriodEndAtMS != utc("2026-10-01T00:00:00Z").UnixMilli() {
-		t.Fatal("an invalid stored timezone must fall back to UTC", got)
-	}
-	// 采样路径同样回退，不因时区加载失败而中断记账。
-	n = f.sample(n.ID, at, 100, 100)
-	if n.UsedBytes() != "0" {
-		t.Fatal(n)
 	}
 }
 

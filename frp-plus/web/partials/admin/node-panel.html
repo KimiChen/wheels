@@ -21,9 +21,7 @@
         <div class="wsk-field fa-settings-wide"><span class="wsk-label">本周期已用</span><p id="settings-current" class="fa-editor-summary"></p></div>
       </div>
       <details class="fa-editor-advanced"><summary>高级设置 · 重置规则与用量校准</summary><div class="fa-settings-grid">
-        <label class="wsk-field"><span class="wsk-label">重置方式</span><select class="wsk-control" name="traffic_reset_mode"><option value="monthly">每月固定日期</option><option value="manual">仅手动重置</option></select></label>
-        <label class="wsk-field"><span class="wsk-label">每月重置日</span><input class="wsk-control" name="traffic_reset_day" type="number" min="1" max="31" step="1" required></label>
-        <label class="wsk-field"><span class="wsk-label">套餐时区</span><input class="wsk-control" name="traffic_reset_timezone" required maxlength="64" placeholder="UTC 或 Asia/Shanghai" autocomplete="off"></label>
+        <label class="wsk-field"><span class="wsk-label">每月重置日</span><input class="wsk-control" name="traffic_reset_day" type="number" min="1" max="31" step="1" required title="按主控主机时区的零点重置"></label>
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">校准本周期已用（GiB）</span><input class="wsk-control" name="traffic_used" inputmode="decimal" placeholder="留空保持当前累计" autocomplete="off"></label>
       </div><button id="traffic-reset" class="wsk-secondary wsk-button" type="button">重置套餐周期</button><p class="fa-muted fa-reset-note">仅重置当前套餐用量，今日与系统累计流量保留。</p></details></fieldset>
     </form></section>

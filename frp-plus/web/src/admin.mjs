@@ -256,6 +256,8 @@ function renderDetail() {
   if (node.settings?.config_revision !== settingsRevision) $("settings-status").textContent = "设置已被其他操作更新，请重新读取后保存。";
   const box = $("node-details"); box.replaceChildren();
   box.append(rowList([["今日接收 / 发送", `${today.rx} / ${today.tx}`], ["今日统计范围", today.note], ["套餐已用 / 额度", `${plan.used} / ${plan.quota}`], ["套餐计费", plan.note]]));
+  // While the control database refuses writes, reports are not being counted.
+  if (node.accounting_state === "degraded") box.append(el("p", "流量记账暂时无法写入，今日和套餐用量可能偏小。", "fa-muted"));
   box.append(rowList([["资源新鲜度", freshnessLabels[node.freshness]], ["最近资源报告", timeText(node.metrics_at)], ["监控最近活动", timeText(node.last_seen)]]));
   box.append(el("h3", "主机资源"));
   if (node.metrics) box.append(rowList([["CPU 使用率", percentage(percent(node.metrics.cpu))], ["内存用量", capacity(node.metrics.mem_used, node.metrics.mem_total)], ["硬盘用量", capacity(node.metrics.disk_used, node.metrics.disk_total)], ["主机接收速率", bytes(decimal(node.metrics.net_rx), true)], ["主机发送速率", bytes(decimal(node.metrics.net_tx), true)]]));
@@ -298,7 +300,7 @@ function loadSettings(node) {
   settingsNeedsReload = false;
   $("settings-status").textContent = "";
   if (!settings) return;
-  for (const key of ["name", "public_note", "private_note", "billing_cycle", "renewal_note", "traffic_mode", "traffic_reset_mode", "traffic_reset_day", "traffic_reset_timezone"]) form.elements[key].value = settings[key] ?? "";
+  for (const key of ["name", "public_note", "private_note", "billing_cycle", "renewal_note", "traffic_mode", "traffic_reset_day"]) form.elements[key].value = settings[key] ?? "";
   for (const key of ["is_public", "publish_billing", "publish_traffic_plan"]) form.elements[key].checked = settings[key] === true;
   form.elements.currency.value = settings.currency || "CNY";
   form.elements.price.value = priceInput(settings.price_minor, settings.currency);

@@ -8,15 +8,14 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
 const columns = `id,name,public_note,private_note,is_public,publish_billing,publish_traffic_plan,
 price_minor,currency,billing_cycle,expires_at_ms,renewal_note,traffic_quota_bytes,traffic_mode,
-traffic_reset_mode,traffic_reset_day,traffic_reset_timezone,traffic_period_start_at_ms,
+traffic_reset_day,traffic_period_start_at_ms,
 traffic_period_end_at_ms,traffic_period_rx_bytes,traffic_period_tx_bytes,traffic_adjustment_bytes,
-traffic_period_partial,traffic_day,traffic_today_rx_bytes,traffic_today_tx_bytes,traffic_today_partial,
+traffic_day,traffic_today_rx_bytes,traffic_today_tx_bytes,
 counter_boot_id,counter_interface,counter_rx_bytes,counter_tx_bytes,counter_received_at_ms,
 config_revision,created_at_ms,updated_at_ms,token_sha256`
 
@@ -26,9 +25,9 @@ func scanNode(row scanner) (*Node, error) {
 	n := new(Node)
 	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic, &n.PublishBilling, &n.PublishTrafficPlan,
 		&n.PriceMinor, &n.Currency, &n.BillingCycle, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
-		&n.TrafficResetMode, &n.TrafficResetDay, &n.TrafficResetTimezone, &n.TrafficPeriodStartAtMS,
+		&n.TrafficResetDay, &n.TrafficPeriodStartAtMS,
 		&n.TrafficPeriodEndAtMS, &n.TrafficPeriodRXBytes, &n.TrafficPeriodTXBytes, &n.TrafficAdjustmentBytes,
-		&n.TrafficPeriodPartial, &n.TrafficDay, &n.TrafficTodayRXBytes, &n.TrafficTodayTXBytes, &n.TrafficTodayPartial,
+		&n.TrafficDay, &n.TrafficTodayRXBytes, &n.TrafficTodayTXBytes,
 		&n.CounterBootID, &n.CounterInterface, &n.CounterRXBytes, &n.CounterTXBytes, &n.CounterReceivedAtMS,
 		&n.ConfigRevision, &n.CreatedAtMS, &n.UpdatedAtMS, &n.TokenSHA256)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -47,9 +46,9 @@ func readNode(tx *sql.Tx, id string) (*Node, error) {
 func nodeArgs(n *Node) []any {
 	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic, n.PublishBilling, n.PublishTrafficPlan,
 		n.PriceMinor, n.Currency, n.BillingCycle, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
-		n.TrafficResetMode, n.TrafficResetDay, n.TrafficResetTimezone, n.TrafficPeriodStartAtMS,
+		n.TrafficResetDay, n.TrafficPeriodStartAtMS,
 		n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes,
-		n.TrafficPeriodPartial, n.TrafficDay, n.TrafficTodayRXBytes, n.TrafficTodayTXBytes, n.TrafficTodayPartial,
+		n.TrafficDay, n.TrafficTodayRXBytes, n.TrafficTodayTXBytes,
 		n.CounterBootID, n.CounterInterface, n.CounterRXBytes, n.CounterTXBytes, n.CounterReceivedAtMS,
 		n.ConfigRevision, n.CreatedAtMS, n.UpdatedAtMS, n.TokenSHA256}
 }
@@ -120,16 +119,7 @@ func validateConfig(c NodeConfig) error {
 	if c.TrafficMode != "max" && c.TrafficMode != "total" && c.TrafficMode != "rx" && c.TrafficMode != "tx" {
 		return bad
 	}
-	if c.TrafficResetMode != "monthly" && c.TrafficResetMode != "manual" {
-		return bad
-	}
 	if c.TrafficResetDay < 1 || c.TrafficResetDay > 31 {
-		return bad
-	}
-	if c.TrafficResetTimezone == "" || c.TrafficResetTimezone == "Local" {
-		return bad
-	}
-	if _, e := time.LoadLocation(c.TrafficResetTimezone); e != nil {
 		return bad
 	}
 	return nil
@@ -254,20 +244,12 @@ func (s *Store) UpdateNode(ctx context.Context, id string, cfg NodeConfig, usedB
 		if oldMode != n.TrafficMode {
 			n.TrafficAdjustmentBytes = new(big.Int).Sub(number(used), n.rawUsed()).String()
 		}
-		if n.TrafficResetMode == "monthly" {
-			loc := loadResetLocation(n.TrafficResetTimezone)
-			_, end := periodBounds(now, n.TrafficResetDay, loc)
-			n.TrafficPeriodEndAtMS = ptr(end.UnixMilli())
-		} else {
-			n.TrafficPeriodEndAtMS = nil
-		}
+		// A changed reset day moves the end of the running period.
+		_, end := periodBounds(now, n.TrafficResetDay, s.cfg.Location)
+		n.TrafficPeriodEndAtMS = ptr(end.UnixMilli())
 		if reset {
 			n.TrafficPeriodStartAtMS = ptr(now.UnixMilli())
 			n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes = "0", "0", "0"
-			// A baseline exactly at the reset keeps the new period exact;
-			// otherwise the period stays partial until the first delta
-			// crossing the reset shows whether reporting was continuous.
-			n.TrafficPeriodPartial = n.CounterReceivedAtMS == nil || *n.CounterReceivedAtMS != now.UnixMilli()
 		}
 		if usedBytes != nil {
 			n.TrafficAdjustmentBytes = new(big.Int).Sub(number(*usedBytes), n.rawUsed()).String()

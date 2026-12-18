@@ -200,7 +200,7 @@ func TestTodayDTOUsesControlLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	loc := time.FixedZone("UTC+14", 14*60*60)
-	db, err := control.Open(control.Config{Path: filepath.Join(dir, "control.sqlite"), ReportInterval: time.Second, Location: loc})
+	db, err := control.Open(control.Config{Path: filepath.Join(dir, "control.sqlite"), Location: loc})
 	if err != nil {
 		t.Fatal(err)
 	}

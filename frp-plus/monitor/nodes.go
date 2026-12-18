@@ -29,21 +29,19 @@ func billingDTO(n *control.Node) *nodeBilling {
 func todayDTO(n *control.Node, now time.Time, loc *time.Location) *nodeToday {
 	local := now.In(loc)
 	day := local.Format("2006-01-02")
-	v := &nodeToday{Day: day, Timezone: local.Format("MST"), RXBytes: "0", TXBytes: "0", Partial: true}
+	v := &nodeToday{Day: day, Timezone: local.Format("MST"), RXBytes: "0", TXBytes: "0"}
 	if n.TrafficDay != nil && *n.TrafficDay == day {
 		v.RXBytes = n.TrafficTodayRXBytes
 		v.TXBytes = n.TrafficTodayTXBytes
-		v.Partial = n.TrafficTodayPartial
 	}
 	return v
 }
 func planDTO(n *control.Node) *nodePlan {
 	return &nodePlan{
-		QuotaBytes: n.TrafficQuotaBytes, Mode: n.TrafficMode, ResetMode: n.TrafficResetMode,
-		ResetDay: n.TrafficResetDay, ResetTimezone: n.TrafficResetTimezone,
+		QuotaBytes: n.TrafficQuotaBytes, Mode: n.TrafficMode, ResetDay: n.TrafficResetDay,
 		PeriodStartAtMS: n.TrafficPeriodStartAtMS, PeriodEndAtMS: n.TrafficPeriodEndAtMS,
 		RXBytes: n.TrafficPeriodRXBytes, TXBytes: n.TrafficPeriodTXBytes,
-		UsedBytes: n.UsedBytes(), Partial: n.TrafficPeriodPartial,
+		UsedBytes: n.UsedBytes(),
 	}
 }
 func (s *Service) refreshNodes(ctx context.Context) error {

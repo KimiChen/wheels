@@ -222,7 +222,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "control.sqlite")
-	db, err := control.Open(control.Config{Path: path, ReportInterval: time.Second})
+	db, err := control.Open(control.Config{Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
