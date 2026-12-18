@@ -36,14 +36,6 @@
       "agent_version": {
         "value": "0.1.0-dev",
         "quality": "ok"
-      },
-      "ipv4": {
-        "value": "192.0.2.10",
-        "quality": "ok"
-      },
-      "ipv6": {
-        "value": null,
-        "quality": "unavailable"
       }
     },
     "frp": {

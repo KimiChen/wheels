@@ -42,9 +42,7 @@ type node struct {
 	seen                bool
 	lastSeen, metricsAt time.Time
 	facts               *shared.Facts
-	network             *shared.NetworkSnapshot
-	networkAt           time.Time
-	connection          connectionAddress
+	network             shared.NetworkSnapshot
 	metrics             *shared.Metrics
 	frp                 *shared.FRP
 }
@@ -395,8 +393,9 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	n.seen = true
 	n.lastSeen = time.Now()
 	n.facts = &hello.Facts
-	n.network, n.networkAt = nil, time.Time{}
-	n.connection = observedConnection(r, s.cfg.TrustedProxyCIDRs, time.Now())
+	// The egress of the previous session may no longer hold; the agent sends
+	// its current one right after the handshake.
+	n.network = shared.NetworkSnapshot{}
 	n.frp = hello.FRP
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
@@ -476,7 +475,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if frame.Network != nil {
-			if !s.acceptNetwork(id, c, now, *frame.Network) {
+			if !s.acceptNetwork(id, c, *frame.Network) {
 				closeProtocol(c)
 				return
 			}

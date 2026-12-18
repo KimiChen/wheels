@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,7 +19,6 @@ type fakeSystem struct {
 	dirs  map[string][]string
 	paths map[string]bool
 	disks map[string]diskStat
-	ips   []interfaceAddress
 	now   time.Time
 }
 
@@ -36,12 +34,11 @@ func newFake() *fakeSystem {
 			"/proc/net/dev":                   netText(map[string][2]uint64{"eth0": {1000, 2000}}),
 			"/proc/sys/kernel/random/boot_id": "test-boot\n",
 			"/proc/sys/kernel/hostname":       "test-node\n", "/proc/sys/kernel/osrelease": "6.1.0-test\n",
-			"/etc/os-release":    "PRETTY_NAME=\"Test Linux\"\n",
-			"/proc/cpuinfo":      "processor : 0\nmodel name : Test CPU\nprocessor : 1\nmodel name : Test CPU\n",
-			"/proc/net/if_inet6": "",
+			"/etc/os-release": "PRETTY_NAME=\"Test Linux\"\n",
+			"/proc/cpuinfo":   "processor : 0\nmodel name : Test CPU\nprocessor : 1\nmodel name : Test CPU\n",
 		},
 		dirs: map[string][]string{"/proc": {"1", "7", "net", "self"}}, paths: map[string]bool{}, disks: map[string]diskStat{"/": {Blocks: 1000, Bfree: 400, Frsize: 4096, Bsize: 4096}},
-		ips: []interfaceAddress{{Name: "eth0", Up: true, IP: net.ParseIP("192.0.2.10")}}, now: time.Unix(1000, 0),
+		now: time.Unix(1000, 0),
 	}
 }
 func (f *fakeSystem) deps() dependencies {
@@ -68,7 +65,7 @@ func (f *fakeSystem) deps() dependencies {
 			}
 			return value, nil
 		},
-		addresses: func() ([]interfaceAddress, error) { return f.ips, nil }, now: func() time.Time { return f.now }, supported: true, arch: "amd64",
+		now: func() time.Time { return f.now }, supported: true, arch: "amd64",
 	}
 }
 func (f *fakeSystem) collector(t *testing.T, iface string) *Collector {

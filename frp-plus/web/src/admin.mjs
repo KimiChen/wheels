@@ -3,7 +3,6 @@ import {settingsRequest, priceInput, gibInput, localDateInput, localDay, todayTe
 import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
-import {adminAddressDetailRows} from "./admin-addresses.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {createFRPView} from "./admin-frp.mjs";
 
@@ -91,11 +90,7 @@ function renderNodes() {
     const put = (key, value) => { row.querySelector(`[data-cell="${key}"]`).textContent = value; };
     const data = directoryRow(node);
     put("name", node.name); put("summary", data.summary);
-    for (const family of ["ipv4", "ipv6"]) {
-      put(family, data[family]);
-      const cell = row.querySelector(`[data-cell="${family}"]`);
-      cell.title = data.addresses[family].title; cell.dataset.state = data.addresses[family].state;
-    }
+    put("ipv4", data.ipv4); put("ipv6", data.ipv6);
     put("session", data.session);
     const session = row.querySelector('[data-cell="session"]'); session.dataset.state = node.session;
     session.title = `${sessionLabels[node.session]} · ${freshnessLabels[node.freshness]}`;
@@ -251,7 +246,7 @@ function renderDetail() {
   else box.append(el("p", "尚未收到主机资源报告。", "fa-muted"));
   if (node.facts) box.append(rowList([["主机名", fieldText(node.facts.hostname)], ["系统 / 架构", `${fieldText(node.facts.os)} / ${fieldText(node.facts.arch)}`], ["内核", fieldText(node.facts.kernel)], ["CPU", fieldText(node.facts.cpu_name)], ["核心数", fieldText(node.facts.cpu_cores)], ["虚拟化", fieldText(node.facts.virt)], ["Agent 版本", fieldText(node.facts.agent_version)]]));
   else box.append(el("p", "主机详情将在节点首次报告后显示。", "fa-muted"));
-  box.append(el("h3", "节点地址"), rowList(adminAddressDetailRows(node)), el("p", "公网出口表示外部观察到的出站地址。", "fa-detail-note"));
+  box.append(el("h3", "节点地址"), rowList([["出口 IPv4", node.network?.ipv4 ?? "—"], ["出口 IPv6", node.network?.ipv6 ?? "—"]]), el("p", "出口地址由节点向外部服务查询得到，需在节点配置中启用。", "fa-detail-note"));
   if (node.metrics) box.append(rowList([
     ["系统累计接收", bytes(decimal(node.metrics.net_rx_total))],
     ["系统累计发送", bytes(decimal(node.metrics.net_tx_total))]

@@ -15,9 +15,9 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-// Actual Handler, admin authentication, SQLite and negotiated network reports.
-// Egress discovery itself is exercised separately by the address collector;
-// this fixture sends typed observations over the real authenticated WebSocket.
+// Actual Handler, admin authentication, SQLite and address reports. Egress
+// discovery itself is exercised by the address package; this fixture sends the
+// report over the real authenticated WebSocket.
 func TestNetworkBrowserEndToEnd(t *testing.T) {
 	helper, node := os.Getenv("FRP_NETWORK_BROWSER_HELPER"), os.Getenv("FRP_BROWSER_NODE")
 	if helper == "" || node == "" {
@@ -44,18 +44,12 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 	}
 	c := dial(t, s, token)
 	metrics := *fixture(t, "report-first").Report
-	facts := fixture(t, "hello").Hello.Facts
-	localIP := "10.0.2.2"
-	facts.IPv4 = shared.Field[string]{Value: &localIP, Quality: shared.QualityOK}
-	facts.IPv6 = shared.Field[string]{Quality: shared.QualityUnavailable}
-	metrics.Facts = &facts
 	send(t, c, "report", "", metrics)
-	now := time.Now()
-	send(t, c, "network.addresses", "", freshNetwork(now))
+	send(t, c, "network.addresses", "", shared.NetworkSnapshot{IPv4: "8.8.8.8"})
 	eventually(t, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.nodes["1"].metrics != nil && s.nodes["1"].network != nil
+		return s.nodes["1"].metrics != nil && s.nodes["1"].network.IPv4 != ""
 	})
 	// Consume server control frames so Gorilla's ping handler answers the real
 	// heartbeat. A single goroutine writes the reports.
@@ -139,7 +133,7 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 	if runErr != nil || !report.OK || report.Stage != "complete" {
 		t.Fatalf("network browser failed at safe stage %q", report.Stage)
 	}
-	want := []string{"directory_public_egress", "independent_family_fallback", "address_detail_sources", "admin_address_search", "refresh_preserves_focus", "editor_draft_preserved", "desktop_layout", "mobile_layout", "logout_clears_addresses"}
+	want := []string{"directory_egress", "unknown_family_dash", "address_detail", "admin_address_search", "refresh_preserves_focus", "editor_draft_preserved", "desktop_layout", "mobile_layout", "logout_clears_addresses"}
 	if len(report.Completed) != len(want) || report.Refreshes != 2 {
 		t.Fatal("network browser did not complete the required checks and two real refreshes")
 	}
@@ -169,5 +163,5 @@ func TestNetworkBrowserEndToEnd(t *testing.T) {
 	if err != nil || n.Name != cfg.Name || n.ConfigRevision != 2 {
 		t.Fatal("network browser changed the unsubmitted node settings")
 	}
-	t.Log("actual network UI/auth/WS passed: public egress, private NIC and connection source, independent family status, address search, two real refreshes with focus and draft preservation, desktop/mobile layout and logout clearing")
+	t.Log("actual network UI/auth/WS passed: egress IPv4 shown, unknown IPv6 as a dash, no connection source, address search, two real refreshes with focus and draft preservation, desktop/mobile layout and logout clearing")
 }

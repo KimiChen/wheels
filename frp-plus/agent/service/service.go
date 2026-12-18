@@ -110,7 +110,6 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
 	}
-	s.latestNetwork = networkObservation{snapshot: s.addresses.Snapshot(), generation: 1}
 	if cfg.PublicIP != nil && cfg.PublicIP.Enabled {
 		s.wg.Add(1)
 		go s.guarded(s.addressLoop)
@@ -362,6 +361,8 @@ func (s *Service) connect() (bool, bool) {
 			}
 			lastGeneration = latest.generation
 		}
+		// Generation zero means no egress has been found yet, so nothing is
+		// sent. A new connection starts by sending the latest one again.
 		if latest := s.currentNetwork(); latest.generation != lastNetworkGeneration {
 			if writeFrame(c, "network.addresses", "", latest.snapshot) != nil {
 				return false

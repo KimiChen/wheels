@@ -3,17 +3,20 @@ import assert from "node:assert/strict";
 import {directoryRow} from "../src/admin-directory.mjs";
 
 const ok = value => ({quality: "ok", value});
-const node = {id: "3", name: "节点", session: "online", settings: {is_public: false}, facts: {os: ok("Debian GNU/Linux 12 (bookworm)"), ipv4: ok("192.0.2.3"), ipv6: ok("2001:db8::3")}};
+// Generic resolver addresses stand in for a node's egress; they are unrelated to any deployment.
+const node = {id: "3", name: "节点", session: "online", settings: {is_public: false}, facts: {os: ok("Debian GNU/Linux 12 (bookworm)")}, network: {ipv4: "8.8.8.8", ipv6: "2606:4700:4700::1111"}};
 
-test("directory shows private addresses only when valid, even for offline nodes, without fabricating public state", () => {
+test("directory shows the reported egress, also for offline nodes, and a dash for an unknown family", () => {
   const row = directoryRow({...node, session: "offline"});
   assert.equal(row.summary, "#3 · Debian 12 · 隐藏");
-  assert.equal(row.session, "离线"); assert.equal(row.ipv4, "192.0.2.3 · 本机特殊地址"); assert.equal(row.ipv6, "2001:db8::3 · 本机特殊地址");
-  for (const field of [null, ok(null), ok("  "), ok(0), {quality: "unavailable", value: "192.0.2.3"}]) {
-    const missing = directoryRow({...node, facts: {ipv4: field, ipv6: field}, settings: undefined});
+  assert.equal(row.session, "离线"); assert.equal(row.ipv4, "8.8.8.8"); assert.equal(row.ipv6, "2606:4700:4700::1111");
+  for (const network of [undefined, null, {}]) {
+    const missing = directoryRow({...node, network, facts: undefined, settings: undefined});
     assert.equal(missing.ipv4, "—"); assert.equal(missing.ipv6, "—");
     assert.equal(missing.summary, "#3 · 系统信息待上报");
   }
+  const single = directoryRow({...node, network: {ipv6: "2606:4700:4700::1111"}});
+  assert.equal(single.ipv4, "—"); assert.equal(single.ipv6, "2606:4700:4700::1111");
 });
 
 test("directory preserves exact large usage ratios and separates zero, unlimited, missing and overage", () => {

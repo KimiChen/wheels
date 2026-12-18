@@ -40,7 +40,7 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 |---|---|---|---|
 | `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema`、Facts，可带 FRP 摘要 |
 | `report` | agent → monitor | `Report` | Facts、Metrics、FRP 摘要，三者都可省略 |
-| `network.addresses` | agent → monitor | `NetworkSnapshot` | 公网出口观察，见下文 |
+| `network.addresses` | agent → monitor | `NetworkSnapshot` | 节点出口地址，见下文 |
 
 `hello` 带字符串请求 `id`，主控在成功响应里原样返回，并给出采样周期：
 
@@ -81,7 +81,6 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 |---|---|---|
 | Facts | `hostname, os, kernel, arch, virt, cpu_name, agent_version` | UTF-8 文本；有效文本非空，virt 无虚拟化可用 `none` |
 | Facts | `cpu_cores` | uint32，逻辑处理器数，有效值≥1 |
-| Facts | `ipv4, ipv6` | 对应地址族的单个本机地址；没有地址用 unavailable，不写空串 |
 | Metrics | `cpu` | float64，整机百分比，0–100；无差分基线为 warming_up |
 | Metrics | `load` | 恰好三个有限非负 float64，依次为 1/5/15 分钟负载 |
 | Metrics | `mem_total, mem_used, disk_total, disk_used` | uint64，字节；两者有效时 used≤total |
@@ -119,19 +118,16 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 
 `shared/public.go` 定义地域主控和 Overview 共用的公开节点、账单、套餐和历史。主控在编码前应用可见性设置。总览重新解码允许的字段并改写地域及节点编号。未知字段、私有 FRP 观察、令牌和地址均不会被转发。
 
-### 公网地址
+### 出口地址
 
-通知 `network.addresses` 的 params 是 `{ipv4,ipv6,refresh_seconds}`。每个地址族的观察字段为
-`state,address,last_success_at,last_attempt_at,error,source`。状态为 fresh、stale、
-unavailable、disabled、warming_up。fresh/stale 只能带匹配地址族的规范公网地址、成功与
-尝试时间及 https 来源；stale 可以保留最后成功值。错误仅传七个固定码，不发送网址、
-原始错误或认证信息。主控独立判断观察过期，地址消息不更新资源指标时间。
-未启用查询的 Agent 每条连接发送一次 disabled 快照。
+通知 `network.addresses` 的 params 是 `{ipv4,ipv6}`，两个字段都可省略。值是对应地址族的
+规范公网地址文本。内网、CGNAT、回环、链路本地、保留/文档/组播、IPv6 特殊范围和
+IPv4 映射地址都不合法，收到后连接关闭。地址消息不更新资源指标时间。Agent 还没有
+查到地址时不发送此消息。
 
 `AgentConfig.publicIP` 是显式本地启动配置，缺省/关闭不查询；默认 1800 秒、单次 5 秒、
-一轮 10 秒，最多八个无凭据/查询/片段的 HTTPS 服务地址。地址校验排除内网、CGNAT、
-回环、链路本地、保留/文档/组播及 IPv6 特殊范围。公网出口表示出站观察，不证明 FRP
-入站可达；Facts 仍描述本机网卡。此 DTO 只投影到管理员 API/SSE，不进入公开 DTO。
+一轮 10 秒，最多八个无凭据/查询/片段的 HTTPS 服务地址。出口地址表示出站观察，不证明 FRP
+入站可达。此 DTO 只投影到管理员 API/SSE，不进入公开 DTO。
 
 ### 通用边界
 

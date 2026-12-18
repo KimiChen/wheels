@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
-	"time"
 )
 
 // PublicIPConfig is an explicit local startup option. Nil and disabled configs
@@ -54,77 +53,25 @@ func (c *PublicIPConfig) Validate() error {
 	return nil
 }
 
-// AddressObservation has its own stale/last-known contract. Existing Field
-// values remain null for non-ok quality; Facts continues to describe NICs.
-type AddressObservation struct {
-	State         string  `json:"state"`
-	Address       *string `json:"address"`
-	LastSuccessAt *string `json:"last_success_at"`
-	LastAttemptAt *string `json:"last_attempt_at"`
-	Error         string  `json:"error"`
-	Source        string  `json:"source"`
-}
-
+// NetworkSnapshot is the public egress an agent found for each address family.
+// An empty value means the family has no known egress.
 type NetworkSnapshot struct {
-	IPv4           AddressObservation `json:"ipv4"`
-	IPv6           AddressObservation `json:"ipv6"`
-	RefreshSeconds uint32             `json:"refresh_seconds"`
+	IPv4 string `json:"ipv4,omitempty"`
+	IPv6 string `json:"ipv6,omitempty"`
 }
 
 func (s NetworkSnapshot) Validate() error {
-	if s.RefreshSeconds < 30 || s.RefreshSeconds > 86400 {
-		return errors.New("invalid address refresh interval")
-	}
-	if err := s.IPv4.validate(false); err != nil {
-		return err
-	}
-	return s.IPv6.validate(true)
-}
-
-func (a AddressObservation) validate(v6 bool) error {
-	if a.Source != "" && a.Source != "https" {
-		return errors.New("invalid address source")
-	}
-	switch a.Error {
-	case "", "timeout", "request_failed", "http_status", "response_too_large", "invalid_response", "invalid_address", "address_family_mismatch":
-	default:
-		return errors.New("invalid address error")
-	}
-	var success, attempt time.Time
 	for _, item := range []struct {
-		value  *string
-		parsed *time.Time
-	}{{a.LastSuccessAt, &success}, {a.LastAttemptAt, &attempt}} {
-		if item.value != nil {
-			t, err := time.Parse(time.RFC3339Nano, *item.value)
-			if err != nil || t.IsZero() || len(*item.value) > 64 {
-				return errors.New("invalid address observation time")
-			}
-			*item.parsed = t
+		address string
+		v6      bool
+	}{{s.IPv4, false}, {s.IPv6, true}} {
+		if item.address == "" {
+			continue
 		}
-	}
-	switch a.State {
-	case "fresh", "stale":
-		if a.Address == nil || success.IsZero() || attempt.IsZero() || a.Source != "https" {
-			return errors.New("address requires success evidence")
-		}
-		ip, err := netip.ParseAddr(*a.Address)
-		if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.Is6() != v6 || ip.String() != *a.Address || !IsPublicAddress(*a.Address) {
+		ip, err := netip.ParseAddr(item.address)
+		if err != nil || ip.Is4In6() || ip.Is6() != item.v6 || ip.String() != item.address || !IsPublicAddr(ip) {
 			return errors.New("invalid public address")
 		}
-		if a.State == "fresh" && a.Error != "" {
-			return errors.New("fresh address cannot have an error")
-		}
-	case "unavailable":
-		if a.Address != nil || a.LastSuccessAt != nil || a.Error == "" {
-			return errors.New("invalid unavailable address")
-		}
-	case "disabled", "warming_up":
-		if a.Address != nil || a.LastSuccessAt != nil || a.Error != "" {
-			return errors.New("invalid initial address")
-		}
-	default:
-		return errors.New("invalid address state")
 	}
 	return nil
 }
@@ -137,15 +84,9 @@ var nonPublicPrefixes = func() []netip.Prefix {
 	return out
 }()
 
-// IsPublicAddress rejects local/special-purpose addresses for exit discovery.
-// It is independent of NIC address ranking and proves no inbound reachability.
-func IsPublicAddress(raw string) bool {
-	ip, err := netip.ParseAddr(raw)
-	return err == nil && IsPublicAddr(ip)
-}
-
 // IsPublicAddr is the one definition of a public address: exit discovery
-// applies it to its endpoints and to the addresses it reports.
+// applies it to its endpoints and to the addresses it reports. It rejects
+// local and special-purpose ranges and proves no inbound reachability.
 func IsPublicAddr(ip netip.Addr) bool {
 	if ip.Zone() != "" {
 		return false
@@ -163,19 +104,4 @@ func IsPublicAddr(ip netip.Addr) bool {
 		}
 	}
 	return true
-}
-
-func ValidateTrustedProxies(cidrs []string) error {
-	if len(cidrs) > 32 {
-		return errors.New("too many trusted proxies")
-	}
-	seen := map[string]bool{}
-	for _, raw := range cidrs {
-		p, err := netip.ParsePrefix(raw)
-		if err != nil || p.Addr().Is4In6() || p.Masked().String() != raw || seen[raw] {
-			return errors.New("trusted proxies require distinct canonical CIDRs")
-		}
-		seen[raw] = true
-	}
-	return nil
 }

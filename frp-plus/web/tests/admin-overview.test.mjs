@@ -21,10 +21,12 @@ test("expired timestamps and unknown dates are distinct", () => {
   assert.equal(expiryState(now + 7 * day, now), "due");
   assert.equal(expiryState(now + 7 * day + 1, now), "later");
 });
-test("directory intersects state and private address search without duplicates", () => {
-  const nodes = [node("1", "online", now + day), {...node("2", "offline"), facts: {ipv4: {quality: "ok", value: "192.0.2.2"}}}, node("3", "waiting")];
+test("directory intersects state and egress address search without duplicates", () => {
+  const nodes = [node("1", "online", now + day), {...node("2", "offline"), network: {ipv4: "8.8.4.4", ipv6: "2606:4700:4700::1001"}}, node("3", "waiting")];
   const snapshot = {nodes};
-  assert.deepEqual(filterAdminNodes(snapshot, {query: "192.0.2", state: "offline"}, now).map(item => item.id), ["2"]);
+  assert.deepEqual(filterAdminNodes(snapshot, {query: "8.8.4", state: "offline"}, now).map(item => item.id), ["2"]);
+  assert.deepEqual(filterAdminNodes(snapshot, {query: "2606:4700:4700::1001"}, now).map(item => item.id), ["2"]);
+  assert.deepEqual(filterAdminNodes(snapshot, {query: "8.8.4", state: "online"}, now), []);
   assert.deepEqual(filterAdminNodes(snapshot, {state: "due"}, now).map(item => item.id), ["1"]);
   assert.equal(filterAdminNodes(snapshot, {}, now).length, 3);
 });

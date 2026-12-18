@@ -147,8 +147,6 @@ func TestHelloLimits(t *testing.T) {
 		name   string
 		mutate func(*Hello)
 	}{
-		{"invalid_ipv4", func(h *Hello) { h.Facts.IPv4 = ok("2001:db8::1") }},
-		{"invalid_ipv6", func(h *Hello) { h.Facts.IPv6 = ok("192.0.2.1") }},
 		{"zero_cores", func(h *Hello) { h.Facts.CPUCores = ok(uint32(0)) }},
 		{"invalid_frp_state", func(h *Hello) { h.FRP.ControlState = "" }},
 		{"running_exceeds_total", func(h *Hello) { h.FRP.ProxyRunning = h.FRP.ProxyTotal + 1 }},

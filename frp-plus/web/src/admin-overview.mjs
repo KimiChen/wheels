@@ -1,5 +1,4 @@
 // Derived presentation data only. All configuration writes stay in adminClient.
-import {adminAddressSearchText} from "./admin-addresses.mjs";
 import {expiryState, localDay} from "./node-settings.mjs";
 import {sessionCounts} from "./node-data.mjs";
 export function overview(snapshot, now = Date.now()) {
@@ -21,7 +20,7 @@ export function filterAdminNodes(snapshot, {query = "", state = "all"} = {}, now
   return (snapshot?.nodes ?? []).filter(node => {
     if (["online", "offline", "waiting"].includes(state) && node.session !== state) return false;
     if (["due", "expired"].includes(state) && expiryState(node.settings?.expires_at_ms, now) !== state) return false;
-    return `${node.name} ${node.id} ${adminAddressSearchText(node)}`.toLocaleLowerCase().includes(needle);
+    return `${node.name} ${node.id} ${node.network?.ipv4 ?? ""} ${node.network?.ipv6 ?? ""}`.toLocaleLowerCase().includes(needle);
   });
 }
 export function expiryCalendar(nodes, year, month) {

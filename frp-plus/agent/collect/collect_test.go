@@ -3,7 +3,6 @@ package collect
 import (
 	"errors"
 	"math"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,21 +164,13 @@ func TestEpochCanonicalSet(t *testing.T) {
 		t.Fatal("epoch must identify the set, independently of counters/order")
 	}
 }
-func TestFactsAddressAndVirtualization(t *testing.T) {
+func TestFactsAndVirtualization(t *testing.T) {
 	fake := newFake()
-	fake.ips = []interfaceAddress{
-		{"docker0", true, net.ParseIP("1.1.1.1")}, {"eth0", false, net.ParseIP("8.8.8.8")},
-		{"eth0", true, net.ParseIP("198.18.0.1")}, {"eth0", true, net.ParseIP("10.0.0.1")}, {"vmbr0", true, net.ParseIP("203.0.113.7")},
-		{"eth0", true, net.ParseIP("fd42::1")}, {"eth0", true, net.ParseIP("2401::2")}, {"br0", true, net.ParseIP("2401::3")},
-	}
-	fake.files["/proc/net/if_inet6"] = "24010000000000000000000000000002 02 40 00 101 eth0\n24010000000000000000000000000003 02 40 00 00 br0\n"
 	c := fake.collector(t, "")
 	f := c.Facts()
 	if err := f.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	expectValue(t, f.IPv4, "203.0.113.7")
-	expectValue(t, f.IPv6, "2401::3")
 	expectValue(t, f.CPUCores, uint32(2))
 	expectValue(t, f.CPUName, "Test CPU")
 	expectValue(t, f.Arch, "x86_64")
@@ -198,9 +189,8 @@ func TestFactsDoNotAdvanceBaselinesAndMissingFacts(t *testing.T) {
 	delete(fake.files, "/proc/cpuinfo")
 	delete(fake.files, "/etc/os-release")
 	delete(fake.files, "/proc/sys/kernel/hostname")
-	fake.ips = nil
 	f := c.Facts()
-	if f.CPUCores.Value != nil || f.CPUName.Value != nil || f.Hostname.Value != nil || f.OS.Value != nil || f.IPv4.Value != nil || f.Virt.Value != nil {
+	if f.CPUCores.Value != nil || f.CPUName.Value != nil || f.Hostname.Value != nil || f.OS.Value != nil || f.Virt.Value != nil {
 		t.Fatal("missing facts were fabricated")
 	}
 	if err := f.Validate(); err != nil {

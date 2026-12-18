@@ -21,10 +21,10 @@
       <button class="wsk-button wsk-quiet fa-filter-chip" type="button" data-directory-filter="expired" aria-pressed="false" hidden>已到期</button>
     </div>
     <select id="node-filter" aria-label="筛选节点状态" hidden><option value="all">全部状态</option><option value="online">监控在线</option><option value="offline">监控离线</option><option value="waiting">等待接入</option><option value="due">7 天内到期</option><option value="expired">已到期</option></select>
-    <label class="fa-node-search"><svg class="wsk-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><span class="wsk-sr-only">搜索节点</span><input class="wsk-control" id="node-search" type="search" placeholder="搜索节点或 IP" title="搜索名称、节点 ID、公网出口、本机或连接来源地址" autocomplete="off"></label>
+    <label class="fa-node-search"><svg class="wsk-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><span class="wsk-sr-only">搜索节点</span><input class="wsk-control" id="node-search" type="search" placeholder="搜索节点或 IP" title="搜索名称、节点 ID 或出口地址" autocomplete="off"></label>
   </div>
   <div class="fa-directory">
-    <div class="wsk-table-wrap fa-directory-scroll" role="region" aria-label="节点管理表，可横向滚动" tabindex="0"><table class="wsk-table fa-table fa-node-table"><caption class="wsk-sr-only">节点、状态、IP 地址、套餐与到期</caption><thead><tr><th scope="col">节点</th><th scope="col">状态</th><th scope="col">IP 地址</th><th scope="col">套餐</th><th scope="col">到期</th><th scope="col">操作</th></tr></thead><tbody id="node-list"></tbody></table><p id="nodes-empty" class="fa-empty">等待节点快照…</p></div>
+    <div class="wsk-table-wrap fa-directory-scroll" role="region" aria-label="节点管理表，可横向滚动" tabindex="0"><table class="wsk-table fa-table fa-node-table"><caption class="wsk-sr-only">节点、状态、出口 IP、套餐与到期</caption><thead><tr><th scope="col">节点</th><th scope="col">状态</th><th scope="col">出口 IP</th><th scope="col">套餐</th><th scope="col">到期</th><th scope="col">操作</th></tr></thead><tbody id="node-list"></tbody></table><p id="nodes-empty" class="fa-empty">等待节点快照…</p></div>
     <div class="fa-directory-footer"><span id="node-filter-count" aria-live="polite">— / — 台节点</span><div><span id="snapshot-at">—</span><button id="refresh" class="wsk-icon-button fa-refresh" type="button" aria-label="刷新节点列表" title="刷新节点列表"><svg class="wsk-icon" aria-hidden="true"><use href="#icon-refresh"/></svg></button></div></div>
   </div>
 </section>

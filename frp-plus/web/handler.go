@@ -71,7 +71,6 @@ var publicFiles = map[string]string{
 	"/src/admin-frp.mjs":          "src/admin-frp.mjs",
 	"/src/admin-overview.mjs":     "src/admin-overview.mjs",
 	"/src/admin-directory.mjs":    "src/admin-directory.mjs",
-	"/src/admin-addresses.mjs":    "src/admin-addresses.mjs",
 	"/src/admin-editor.mjs":       "src/admin-editor.mjs",
 	"/assets/style.css":           "assets/style.css",
 	"/assets/script.js":           "assets/script.js",

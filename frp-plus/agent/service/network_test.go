@@ -36,17 +36,9 @@ func (w *testAddressWorker) set(value shared.NetworkSnapshot) {
 	w.value = value
 	w.mu.Unlock()
 }
-func networkState(state string) shared.NetworkSnapshot {
-	return shared.NetworkSnapshot{IPv4: shared.AddressObservation{State: state}, IPv6: shared.AddressObservation{State: state}, RefreshSeconds: 1800}
-}
-func networkReady(ip string) shared.NetworkSnapshot {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	value := networkState("warming_up")
-	value.IPv4 = shared.AddressObservation{State: "fresh", Address: &ip, LastAttemptAt: &now, LastSuccessAt: &now, Source: "https"}
-	return value
-}
+func networkReady(ip string) shared.NetworkSnapshot { return shared.NetworkSnapshot{IPv4: ip} }
 
-func TestDisabledSnapshotIsSentOncePerSession(t *testing.T) {
+func TestDisabledDiscoverySendsNoAddressFrame(t *testing.T) {
 	completed := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -67,7 +59,7 @@ func TestDisabledSnapshotIsSentOncePerSession(t *testing.T) {
 			return
 		}
 		_ = answerHello(c, frame, 1)
-		reports, networks := 0, 0
+		reports := 0
 		for reports < 2 {
 			_, data, err = c.ReadMessage()
 			if err != nil {
@@ -79,22 +71,11 @@ func TestDisabledSnapshotIsSentOncePerSession(t *testing.T) {
 				completed <- err
 				return
 			}
-			if frame.Report != nil {
-				reports++
-			} else if frame.Network != nil {
-				if frame.Network.IPv4.State != "disabled" {
-					completed <- fmt.Errorf("unexpected network report")
-					return
-				}
-				networks++
-			} else {
-				completed <- fmt.Errorf("unexpected frame")
+			if frame.Report == nil {
+				completed <- fmt.Errorf("an agent without discovery sent something other than a report")
 				return
 			}
-		}
-		if networks != 1 {
-			completed <- fmt.Errorf("disabled snapshot was missing or repeated per metric")
-			return
+			reports++
 		}
 		completed <- nil
 	}))
@@ -125,7 +106,7 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 		requestCanceled <- struct{}{}
 	}))
 	defer queryServer.Close()
-	worker := &testAddressWorker{value: networkState("warming_up")}
+	worker := &testAddressWorker{}
 	worker.run = func(ctx context.Context, notify func()) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, queryServer.URL, nil)
 		res, _ := queryServer.Client().Do(req)
@@ -231,7 +212,7 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	worker := &testAddressWorker{value: networkState("warming_up")}
+	worker := &testAddressWorker{}
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
@@ -248,15 +229,19 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 			return nil
 		}
 	}
-	report, initial := take(), take()
-	if report.Report == nil || initial.Network == nil {
-		t.Fatal("a session must open with the report, then the addresses")
+	if take().Report == nil {
+		t.Fatal("a session must open with the report")
+	}
+	select {
+	case f := <-frames:
+		t.Fatalf("a frame was sent before any address was found: %+v", f)
+	case <-time.After(100 * time.Millisecond):
 	}
 	sampled := s.current().generation
 	worker.set(networkReady("8.8.8.8"))
 	s.publishNetwork()
 	changed := take()
-	if changed.Network == nil || *changed.Network.IPv4.Address != "8.8.8.8" || s.current().generation != sampled {
+	if changed.Network == nil || changed.Network.IPv4 != "8.8.8.8" || s.current().generation != sampled {
 		t.Fatal("network update sampled/refreshed metrics or broke writer")
 	}
 	select {
@@ -322,6 +307,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	s.publishNetwork()
 	select {
 	case <-firstDone:
 	case <-time.After(time.Second):
@@ -333,7 +319,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	}
 	select {
 	case report := <-latest:
-		if *report.IPv4.Address != "8.8.8.8" {
+		if report.IPv4 != "8.8.8.8" {
 			t.Fatal("reconnect replayed old address or queued frames")
 		}
 	case <-time.After(5 * time.Second):
@@ -378,7 +364,7 @@ func TestConcurrentFamilyPublicationDoesNotRegressCache(t *testing.T) {
 			t.Fatal("family publication deadlocked")
 		}
 	}
-	if *s.currentNetwork().snapshot.IPv4.Address != "8.8.8.8" {
+	if s.currentNetwork().snapshot.IPv4 != "8.8.8.8" {
 		t.Fatal("older callback overwrote the latest family result")
 	}
 }

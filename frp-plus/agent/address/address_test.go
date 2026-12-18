@@ -22,127 +22,140 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func reply(body string) *http.Response {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
 }
-func fakeEngine() *Engine {
-	e := New(&shared.PublicIPConfig{Enabled: true})
+func answer(body string) roundTrip {
+	return func(*http.Request) (*http.Response, error) { return reply(body), nil }
+}
+
+// enabled is the section as the agent holds it once its configuration is complete.
+func enabled(t *testing.T) *shared.PublicIPConfig {
+	t.Helper()
+	cfg := &shared.PublicIPConfig{Enabled: true}
+	if err := cfg.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+func fakeEngine(t *testing.T) *Engine {
+	e := New(enabled(t))
 	e.endpoints = []string{"https://address.example.invalid/"}
 	for family, ip := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
-		e.clients[family] = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) { return reply(ip), nil })}
+		e.clients[family] = &http.Client{Transport: answer(ip)}
 	}
 	return e
 }
 
+var both = [2]bool{true, true}
+
 func TestPlainAndTracePublicAddressValidation(t *testing.T) {
+	// An empty want means the response is rejected.
 	for _, tt := range []struct {
-		text         string
-		family       int
-		want, reason string
+		text   string
+		family int
+		want   string
 	}{
-		{"1.1.1.1\n", 0, "1.1.1.1", ""},
-		{"fl=1\nip=8.8.8.8\nhttp=http/2\n", 0, "8.8.8.8", ""},
-		{"2606:4700:4700:0000:0000:0000:0000:1111", 1, "2606:4700:4700::1111", ""},
-		{"ip=2606:4700:4700::1111\nloc=US", 1, "2606:4700:4700::1111", ""},
-		{"", 0, "", "invalid_response"},
-		{"ip=1.1.1.1\nip=8.8.8.8", 0, "", "invalid_response"},
-		{"ip=\nip=1.1.1.1", 0, "", "invalid_response"},
-		{"fl=1\nloc=US", 0, "", "invalid_response"},
-		{"<html>1.1.1.1</html>", 0, "", "invalid_address"},
-		{"1.1.1.1\x00", 0, "", "invalid_response"},
-		{"2606:4700:4700::1111", 0, "", "address_family_mismatch"},
-		{"1.1.1.1", 1, "", "address_family_mismatch"},
-		{"::ffff:1.1.1.1", 1, "", "invalid_address"},
-		{"2606:4700:4700::1111%eth0", 1, "", "invalid_address"},
-		{"127.0.0.1", 0, "", "invalid_address"},
-		{"10.0.0.1", 0, "", "invalid_address"},
-		{"100.64.1.1", 0, "", "invalid_address"},
-		{"192.0.2.1", 0, "", "invalid_address"},
-		{"198.18.0.1", 0, "", "invalid_address"},
-		{"240.0.0.1", 0, "", "invalid_address"},
-		{"fe80::1", 1, "", "invalid_address"},
-		{"fc00::1", 1, "", "invalid_address"},
-		{"2001:db8::1", 1, "", "invalid_address"},
-		{"2002:0808:0808::1", 1, "", "invalid_address"},
-		{"3fff::1", 1, "", "invalid_address"},
+		{"1.1.1.1\n", 0, "1.1.1.1"},
+		{"fl=1\nip=8.8.8.8\nhttp=http/2\n", 0, "8.8.8.8"},
+		{"2606:4700:4700:0000:0000:0000:0000:1111", 1, "2606:4700:4700::1111"},
+		{"ip=2606:4700:4700::1111\nloc=US", 1, "2606:4700:4700::1111"},
+		{"", 0, ""},
+		{"ip=1.1.1.1\nip=8.8.8.8", 0, ""},
+		{"ip=\nip=1.1.1.1", 0, ""},
+		{"fl=1\nloc=US", 0, ""},
+		{"<html>1.1.1.1</html>", 0, ""},
+		{"1.1.1.1\x00", 0, ""},
+		{"2606:4700:4700::1111", 0, ""},
+		{"1.1.1.1", 1, ""},
+		{"::ffff:1.1.1.1", 1, ""},
+		{"2606:4700:4700::1111%eth0", 1, ""},
+		{"127.0.0.1", 0, ""},
+		{"10.0.0.1", 0, ""},
+		{"100.64.1.1", 0, ""},
+		{"192.0.2.1", 0, ""},
+		{"198.18.0.1", 0, ""},
+		{"240.0.0.1", 0, ""},
+		{"fe80::1", 1, ""},
+		{"fc00::1", 1, ""},
+		{"2001:db8::1", 1, ""},
+		{"2002:0808:0808::1", 1, ""},
+		{"3fff::1", 1, ""},
 	} {
 		t.Run(tt.text, func(t *testing.T) {
-			got, reason := parse([]byte(tt.text), tt.family)
-			if got != tt.want || reason != tt.reason {
-				t.Fatalf("got (%q, %q), want (%q, %q)", got, reason, tt.want, tt.reason)
+			got, ok := parse([]byte(tt.text), tt.family)
+			if got != tt.want || ok != (tt.want != "") {
+				t.Fatalf("got (%q, %v), want %q", got, ok, tt.want)
 			}
 		})
 	}
 }
 
-func TestSuccessFailureCacheAndIndependentFamilyPublication(t *testing.T) {
-	e := fakeEngine()
-	e.round(context.Background(), nil)
+func TestFailureKeepsLastAddressAndFamiliesAreIndependent(t *testing.T) {
+	e := fakeEngine(t)
+	var notified atomic.Int32
+	notify := func() { notified.Add(1) }
+	if e.round(context.Background(), notify, both) != both {
+		t.Fatal("missing initial success")
+	}
 	first := e.Snapshot()
 	if err := first.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if first.IPv4.State != "fresh" || first.IPv6.State != "fresh" {
-		t.Fatal("missing initial success")
+	if first.IPv4 != "1.1.1.1" || first.IPv6 != "2606:4700:4700::1111" || notified.Load() != 2 {
+		t.Fatal("initial addresses were not published once per family")
 	}
-	*first.IPv4.Address = "8.8.8.8"
-	if *e.Snapshot().IPv4.Address != "1.1.1.1" {
-		t.Fatal("Snapshot shared mutable pointer")
+	if e.round(context.Background(), notify, both) != both || notified.Load() != 2 {
+		t.Fatal("an unchanged address was announced again")
 	}
-	e.clients[0].Transport = roundTrip(func(*http.Request) (*http.Response, error) { return reply("10.0.0.1"), nil })
-	e.clients[1].Transport = roundTrip(func(*http.Request) (*http.Response, error) { return reply("2606:4700:4700::1001"), nil })
-	e.round(context.Background(), nil)
-	second := e.Snapshot()
-	if err := second.Validate(); err != nil {
-		t.Fatal(err)
+	e.clients[0].Transport = answer("10.0.0.1")
+	e.clients[1].Transport = answer("2606:4700:4700::1001")
+	if e.round(context.Background(), notify, both) != [2]bool{false, true} {
+		t.Fatal("a private answer counted as success")
 	}
-	if second.IPv4.State != "stale" || second.IPv4.Error != "invalid_address" || *second.IPv4.Address != "1.1.1.1" || *second.IPv4.LastSuccessAt != *first.IPv4.LastSuccessAt {
-		t.Fatal("failure overwrote last known success")
+	if second := e.Snapshot(); second.IPv4 != "1.1.1.1" || second.IPv6 != "2606:4700:4700::1001" || notified.Load() != 3 {
+		t.Fatal("a failure replaced the last address or held back the other family")
 	}
-	if second.IPv6.State != "fresh" || *second.IPv6.Address != "2606:4700:4700::1001" {
-		t.Fatal("IPv4 failure changed IPv6")
+	e.clients[0].Transport = answer("8.8.8.8")
+	e.clients[1].Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("a family outside the round was queried")
+		return reply("2606:4700:4700::1111"), nil
+	})
+	if e.round(context.Background(), notify, [2]bool{true, false}) != [2]bool{true, false} {
+		t.Fatal("selected family did not recover")
 	}
-	e.clients[0].Transport = roundTrip(func(*http.Request) (*http.Response, error) { return reply("8.8.8.8"), nil })
-	e.round(context.Background(), nil, [2]bool{true, false})
-	third := e.Snapshot()
-	if third.IPv4.State != "fresh" || third.IPv4.Error != "" || *third.IPv4.Address != "8.8.8.8" || *third.IPv6.LastAttemptAt != *second.IPv6.LastAttemptAt {
-		t.Fatal("selected-family recovery lost other-family cache")
+	if third := e.Snapshot(); third.IPv4 != "8.8.8.8" || third.IPv6 != "2606:4700:4700::1001" {
+		t.Fatal("selected-family recovery lost the other family's address")
 	}
 }
 
-func TestFirstFailureIsUnavailableAndNeverExposesErrorOrEndpoint(t *testing.T) {
-	e := fakeEngine()
+func TestFirstFailureLeavesAddressUnknown(t *testing.T) {
+	e := fakeEngine(t)
 	for _, client := range e.clients {
-		client.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("secret hostname and credentials") })
+		client.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("request failed") })
 	}
-	e.round(context.Background(), nil)
-	snapshot := e.Snapshot()
-	if err := snapshot.Validate(); err != nil {
-		t.Fatal(err)
+	if e.round(context.Background(), func() { t.Error("a failed round was announced") }, both) != [2]bool{} {
+		t.Fatal("a failed request counted as success")
 	}
-	if snapshot.IPv4.State != "unavailable" || snapshot.IPv4.Address != nil || snapshot.IPv4.LastSuccessAt != nil || snapshot.IPv4.Error != "request_failed" {
-		t.Fatal("invalid failure semantics")
+	if e.Snapshot() != (shared.NetworkSnapshot{}) {
+		t.Fatal("a failed round produced an address")
 	}
 }
 
 func TestFastFamilyPublishesBeforeSlowFamilyAndRoundBudget(t *testing.T) {
-	e := fakeEngine()
+	e := fakeEngine(t)
 	e.cfg.RoundTimeoutSeconds, e.cfg.TimeoutSeconds = 1, 1
 	e.endpoints = []string{"https://one.example.invalid/", "https://two.example.invalid/"}
 	e.clients[1].Transport = roundTrip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })
 	changes := make(chan shared.NetworkSnapshot, 8)
 	done := make(chan struct{})
 	begin := time.Now()
-	go func() { e.round(context.Background(), func() { changes <- e.Snapshot() }); close(done) }()
-	deadline := time.After(300 * time.Millisecond)
-	for {
-		select {
-		case s := <-changes:
-			if s.IPv4.State == "fresh" && s.IPv6.State == "warming_up" {
-				goto ready
-			}
-		case <-deadline:
-			t.Fatal("fast family waited for slow family")
+	go func() { e.round(context.Background(), func() { changes <- e.Snapshot() }, both); close(done) }()
+	select {
+	case s := <-changes:
+		if s.IPv4 != "1.1.1.1" || s.IPv6 != "" {
+			t.Fatal("unexpected first publication")
 		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("fast family waited for slow family")
 	}
-ready:
 	select {
 	case <-done:
 	case <-time.After(1300 * time.Millisecond):
@@ -151,13 +164,13 @@ ready:
 	if time.Since(begin) > 1300*time.Millisecond {
 		t.Fatal("round exceeded its hard budget")
 	}
-	if e.Snapshot().IPv6.Error != "timeout" {
-		t.Fatal("timeout did not remain unavailable")
+	if e.Snapshot().IPv6 != "" {
+		t.Fatal("a timed-out family produced an address")
 	}
 }
 
 func TestRunCancellationInterruptsRequests(t *testing.T) {
-	e := fakeEngine()
+	e := fakeEngine(t)
 	started := make(chan struct{}, 2)
 	for _, client := range e.clients {
 		client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -185,7 +198,7 @@ func TestRunCancellationInterruptsRequests(t *testing.T) {
 }
 
 func TestFailedFamilyRetriesWithoutRefreshingHealthyFamily(t *testing.T) {
-	e := fakeEngine()
+	e := fakeEngine(t)
 	var v4, v6 atomic.Int32
 	e.clients[0].Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 		v4.Add(1)
@@ -208,10 +221,10 @@ func TestFailedFamilyRetriesWithoutRefreshingHealthyFamily(t *testing.T) {
 	done := make(chan struct{})
 	go func() { e.Run(ctx, nil); close(done) }()
 	deadline := time.Now().Add(time.Second)
-	for e.Snapshot().IPv6.State != "fresh" && time.Now().Before(deadline) {
+	for e.Snapshot().IPv6 == "" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if e.Snapshot().IPv6.State != "fresh" || v6.Load() != 3 || v4.Load() != 1 {
+	if e.Snapshot().IPv6 != "2606:4700:4700::1111" || v6.Load() != 3 || v4.Load() != 1 {
 		t.Fatal("family retry rescheduled healthy address or did not recover")
 	}
 	cancel()
@@ -232,17 +245,14 @@ func TestDisabledDoesNotQuery(t *testing.T) {
 			})
 		}
 		e.Run(context.Background(), func() { t.Error("disabled worker notified") })
-		if err := e.Snapshot().Validate(); err != nil {
-			t.Fatal(err)
-		}
-		if e.Snapshot().IPv4.State != "disabled" {
-			t.Fatal("disabled state missing")
+		if e.Snapshot() != (shared.NetworkSnapshot{}) {
+			t.Fatal("a disabled worker holds an address")
 		}
 	}
 }
 
 func TestCandidateFallbackSizeStatusAndRedirectRejection(t *testing.T) {
-	e := fakeEngine()
+	e := fakeEngine(t)
 	e.endpoints = []string{"https://failed.example.invalid/", "https://good.example.invalid/"}
 	var calls atomic.Int32
 	e.clients[0].Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -252,20 +262,20 @@ func TestCandidateFallbackSizeStatusAndRedirectRejection(t *testing.T) {
 		}
 		return reply("8.8.8.8"), nil
 	})
-	if got, err := e.query(context.Background(), 0); got != "8.8.8.8" || err != "" || calls.Load() != 2 {
+	if got, ok := e.query(context.Background(), 0); got != "8.8.8.8" || !ok || calls.Load() != 2 {
 		t.Fatal("candidate fallback failed")
 	}
 	for _, tt := range []struct {
-		status       int
-		body, reason string
-	}{{503, "1.1.1.1", "http_status"}, {302, "1.1.1.1", "http_status"}, {200, strings.Repeat("x", responseLimit+1), "response_too_large"}} {
+		status int
+		body   string
+	}{{503, "1.1.1.1"}, {302, "1.1.1.1"}, {200, strings.Repeat("x", responseLimit+1)}} {
 		e.clients[0].Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 			r := reply(tt.body)
 			r.StatusCode = tt.status
 			return r, nil
 		})
-		if _, reason := request(context.Background(), e.clients[0], e.endpoints[0], 0); reason != tt.reason {
-			t.Fatalf("got %q want %q", reason, tt.reason)
+		if got, ok := request(context.Background(), e.clients[0], e.endpoints[0], 0); ok || got != "" {
+			t.Fatalf("status %d with %d bytes was accepted", tt.status, len(tt.body))
 		}
 	}
 }
@@ -281,24 +291,24 @@ func TestHTTPSUsesSystemTrustAndDoesNotFollowRedirect(t *testing.T) {
 		_, _ = w.Write([]byte("1.1.1.1"))
 	}))
 	defer server.Close()
-	e := New(&shared.PublicIPConfig{Enabled: true})
+	e := New(enabled(t))
 	transport := e.clients[0].Transport.(*http.Transport)
 	if transport.Proxy != nil || transport.TLSClientConfig.InsecureSkipVerify || transport.TLSClientConfig.RootCAs != nil {
 		t.Fatal("query transport replaced system trust or enabled proxy")
 	}
-	if _, reason := request(context.Background(), e.clients[0], server.URL+"/value", 0); reason != "request_failed" {
+	if _, ok := request(context.Background(), e.clients[0], server.URL+"/value", 0); ok {
 		t.Fatal("untrusted TLS accepted")
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
 	transport.TLSClientConfig.RootCAs = pool
-	if _, reason := request(context.Background(), e.clients[0], server.URL+"/redirect", 0); reason != "http_status" {
+	if _, ok := request(context.Background(), e.clients[0], server.URL+"/redirect", 0); ok {
 		t.Fatal("redirect was followed")
 	}
 	if redirects.Load() != 0 {
 		t.Fatal("redirect reached alternate path")
 	}
-	if got, reason := request(context.Background(), e.clients[0], server.URL+"/value", 0); got != "1.1.1.1" || reason != "" {
+	if got, ok := request(context.Background(), e.clients[0], server.URL+"/value", 0); got != "1.1.1.1" || !ok {
 		t.Fatal("trusted HTTPS did not read valid address")
 	}
 	for _, client := range e.clients {
@@ -307,7 +317,7 @@ func TestHTTPSUsesSystemTrustAndDoesNotFollowRedirect(t *testing.T) {
 }
 
 func TestDialAddressFamiliesAndRetrySchedule(t *testing.T) {
-	e := New(&shared.PublicIPConfig{Enabled: true})
+	e := New(enabled(t))
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

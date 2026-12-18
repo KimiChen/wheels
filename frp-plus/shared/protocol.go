@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"strings"
 	"unicode/utf8"
 )
@@ -45,8 +44,6 @@ type Facts struct {
 	CPUName      Field[string] `json:"cpu_name"`
 	CPUCores     Field[uint32] `json:"cpu_cores"`
 	AgentVersion Field[string] `json:"agent_version"`
-	IPv4         Field[string] `json:"ipv4"`
-	IPv6         Field[string] `json:"ipv6"`
 }
 
 type Metrics struct {
@@ -197,13 +194,7 @@ func (f Facts) Validate() error {
 			return err
 		}
 	}
-	if err := validateField("cpu_cores", f.CPUCores, func(n uint32) bool { return n > 0 }); err != nil {
-		return err
-	}
-	if err := validateField("ipv4", f.IPv4, func(s string) bool { return net.ParseIP(s) != nil && net.ParseIP(s).To4() != nil }); err != nil {
-		return err
-	}
-	return validateField("ipv6", f.IPv6, func(s string) bool { return net.ParseIP(s) != nil && net.ParseIP(s).To4() == nil })
+	return validateField("cpu_cores", f.CPUCores, func(n uint32) bool { return n > 0 })
 }
 func (m Metrics) Validate() error {
 	if err := validateField("cpu", m.CPU, func(n float64) bool { return nonnegative(n) && n <= 100 }); err != nil {

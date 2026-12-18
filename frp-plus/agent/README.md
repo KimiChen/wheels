@@ -1,6 +1,6 @@
 # Agent
 
-由 `collect/` 采样、`address/` 发现公网出口、`service/` 独立上报，上游补丁提供只读 FRP 适配器。
+由 `collect/` 采样、`address/` 查询出口地址、`service/` 独立上报，上游补丁提供只读 FRP 适配器。
 原生 frpc 的 `[telemetry]` 默认为关闭；在现有 TOML 中可加入：
 
 ```toml
@@ -11,7 +11,7 @@ tokenFile = "/path/to/private/agent.token"
 # caFile = "/path/to/private/monitor-ca.pem"
 iface = ""
 
-# 公网出口发现独立于主机指标，显式启用才会请求外部 HTTPS 服务。
+# 出口地址查询独立于主机指标，显式启用才会请求外部 HTTPS 服务。
 [telemetry.publicIP]
 enabled = true
 intervalSeconds = 1800
@@ -31,10 +31,10 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰�
 
 Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 仅保留只读运行状态，主控中的主机摘要显示是否连接、代理总数和运行数。客户端上报不决定当前 frps 代理的归属。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
 
-## 公网出口地址
+## 出口地址
 
-本机网卡地址仍由 `Facts()` 采集；公网出口由 `address/` 独立后台获取。公网出口用于描述
-Agent 发起连接时外部服务观测到的地址，NAT 下可与本机内网地址不同，不证明此地址能接收入站连接。
+出口地址是 Agent 访问外部服务时对方看到的地址，由 `address/` 在后台查询。NAT 下它与本机
+网卡地址不同，也不证明此地址能接收入站连接。Agent 不采集本机网卡地址。
 FRP 隧道的访问入口沿用原生配置和运行状态，节点身份只使用监控凭据。clientID 用于原生 FRP 登记。
 
 缺省未配置 `[telemetry.publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
@@ -49,11 +49,10 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 1–60；请求超时不能超过整轮预算。默认单请求 5 秒、整轮 10 秒，DNS、连接、TLS、读取和
 全部候选重试均受可取消的 context 约束；停机取消当前查询。外部请求不占用主机采样或心跳路径。
 
-地址通过 `network.addresses` 消息发送，关闭查询时也上报一次关闭状态。
-只保留最新地址缓存，变化/刷新与主机指标共用同一个 WebSocket writer；
-重连发送缓存而不重放离线消息。每族分别报告成功时间、尝试时间和固定错误枚举；来源仅为 `https`，
-不上传查询源 URL 或原始错误。首次未得到地址为 `warming_up`，首次失败为 `unavailable`，
-失败后保留上次成功地址为 `stale`；成功恢复为 `fresh`。查询时间与主机指标采样时间独立。
+每个地址族只保留最近一次查到的地址，通过 `network.addresses` 消息发送：查到新地址时发送，
+每条新连接开始时再发送一次。还没有查到任何地址时不发送，未启用查询的 Agent 因此从不发送。
+查询失败保留上一次的地址，不上报失败原因、查询时间或查询源。地址消息与主机指标共用
+同一个 WebSocket writer，查询时间与主机指标采样时间独立。
 
 主机指标的采样周期由主控在握手时下发（主控的 `reportIntervalSeconds`），Agent 一侧没有对应配置；
 握手前按 1 秒采样，让速率字段在首次上报前有基线。
@@ -92,8 +91,6 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
   网速用实际单调时差，向下取整，首次仍保留有效的内核累计字节数；时钟未前进时
   不替换基线，当次仍发布 boot ID 与累计字节数，仅速率为 unknown。
 - TCP 为 IPv4 inuse + tw + IPv6 inuse，UDP 为两族 inuse；不是 established 数。
-- 主机地址优先公网、再优先稳定 IPv6；屏蔽容器/隧道名称、未运行、回环及链路本地地址。
-  桥和 bond 可持有主机地址，地址选择不沿用流量叠加设备过滤。
 
 容器内可见数值不承诺是 cgroup 配额。虚拟化 `none` 只表示未发现已知标志，不是裸机证明。
 

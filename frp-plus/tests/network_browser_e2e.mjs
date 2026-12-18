@@ -38,32 +38,25 @@ try {
   report.stage = "directory";
   await page.goto(url + "/admin/#nodes"); await row.waitFor();
   assert.equal(await row.locator('[data-cell="ipv4"]').innerText(), "8.8.8.8");
-  assert.equal(await row.locator('[data-cell="ipv4"]').getAttribute("data-state"), "fresh");
-  report.completed.push("directory_public_egress");
+  report.completed.push("directory_egress");
   assert.equal(await row.locator('[data-cell="ipv6"]').innerText(), "—");
-  report.completed.push("independent_family_fallback");
+  report.completed.push("unknown_family_dash");
 
   report.stage = "detail";
   await row.locator('[data-node-action="settings"]').first().click();
   await page.locator('[data-editor-pane="resources"]').click();
   await detail.getByRole("heading", {name: "节点地址", exact: true}).waitFor();
-  assert.equal(await detailValue("显示 IPv4").innerText(), "8.8.8.8");
-  assert.equal(await detailValue("本机 IPv4").innerText(), "10.0.2.2 · 内网");
-  assert.equal(await detailValue("公网出口 IPv4").innerText(), "8.8.8.8 · 新鲜");
-  assert.notEqual(await detailValue("IPv4 最近成功").innerText(), "—");
-  assert.notEqual(await detailValue("IPv4 最近尝试").innerText(), "—");
-  assert.equal(await detailValue("IPv4 查询方式 / 原因").innerText(), "HTTPS 查询 / —");
-  assert.match(await detailValue("IPv6 查询方式 / 原因").innerText(), /查询失败/);
-  assert.equal(await detailValue("连接来源地址").innerText(), "127.0.0.1");
-  assert.equal(await detailValue("连接来源方式").innerText(), "直接连接对端");
-  assert.notEqual(await detailValue("连接建立时间").innerText(), "—");
-  report.completed.push("address_detail_sources");
+  assert.equal(await detailValue("出口 IPv4").innerText(), "8.8.8.8");
+  assert.equal(await detailValue("出口 IPv6").innerText(), "—");
+  // The peer address of the monitoring connection is not recorded or shown.
+  assert.equal((await detail.innerText()).includes("127.0.0.1"), false);
+  report.completed.push("address_detail");
   await layout("#editor-resources");
   await page.locator("#editor-cancel").click();
 
   report.stage = "search";
   const search = page.locator("#node-search");
-  for (const query of ["8.8.8.8", "10.0.2.2", "127.0.0.1"]) {
+  for (const query of ["8.8.8.8", "8.8.8"]) {
     await search.fill(query); assert(await row.isVisible());
     assert.equal(await page.locator("#nodes-empty").isVisible(), false);
   }
@@ -108,7 +101,7 @@ try {
   assert.equal(await detail.innerText(), ""); assert.equal(await search.inputValue(), "");
   assert.equal(await name.inputValue(), "");
   const visible = await page.locator("body").innerText();
-  for (const address of ["8.8.8.8", "10.0.2.2", "127.0.0.1"]) assert.equal(visible.includes(address), false);
+  assert.equal(visible.includes("8.8.8.8"), false);
   assert.equal(errors, 0); assert.equal(writes, 0); report.completed.push("logout_clears_addresses");
   report.ok = true; report.stage = "complete";
 } catch {

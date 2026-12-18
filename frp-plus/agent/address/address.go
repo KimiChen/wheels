@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -25,8 +24,8 @@ var defaultEndpoints = []string{
 	"https://api64.ipify.org",
 }
 
-// Engine retains only the latest result. Run has one owner; Snapshot may be
-// called concurrently by the sole telemetry writer and returns detached data.
+// Engine keeps the last address it found for each family. Run has one owner;
+// Snapshot may be called concurrently by the telemetry writer.
 type Engine struct {
 	cfg       shared.PublicIPConfig
 	endpoints []string
@@ -37,36 +36,18 @@ type Engine struct {
 	jitter    func(time.Duration) time.Duration
 }
 
+// New expects a completed configuration. Nil and disabled ones never query.
 func New(cfg *shared.PublicIPConfig) *Engine {
-	c := shared.PublicIPConfig{}
+	e := &Engine{endpoints: defaultEndpoints, clock: time.Now, jitter: jitter}
 	if cfg != nil {
-		c = *cfg
-		c.Endpoints = append([]string(nil), cfg.Endpoints...)
+		e.cfg = *cfg
 	}
-	// AgentConfig only completes a section that is present. A missing one still
-	// reports a disabled snapshot, which needs a refresh interval.
-	if c.IntervalSeconds == 0 {
-		c.IntervalSeconds = 1800
+	if len(e.cfg.Endpoints) != 0 {
+		e.endpoints = e.cfg.Endpoints
 	}
-	if c.TimeoutSeconds == 0 {
-		c.TimeoutSeconds = 5
-	}
-	if c.RoundTimeoutSeconds == 0 {
-		c.RoundTimeoutSeconds = 10
-	}
-	endpoints := append([]string(nil), c.Endpoints...)
-	if len(endpoints) == 0 {
-		endpoints = append(endpoints, defaultEndpoints...)
-	}
-	state := "disabled"
-	if c.Enabled {
-		state = "warming_up"
-	}
-	e := &Engine{cfg: c, endpoints: endpoints, clock: time.Now, jitter: jitter,
-		latest: shared.NetworkSnapshot{IPv4: shared.AddressObservation{State: state}, IPv6: shared.AddressObservation{State: state}, RefreshSeconds: uint32(c.IntervalSeconds)}}
+	timeout := time.Duration(e.cfg.TimeoutSeconds) * time.Second
 	for i, network := range []string{"tcp4", "tcp6"} {
-		dialer := &net.Dialer{Timeout: time.Duration(c.TimeoutSeconds) * time.Second, KeepAlive: 30 * time.Second,
-			Resolver: &net.Resolver{PreferGo: true}}
+		dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Resolver: &net.Resolver{PreferGo: true}}
 		transport := &http.Transport{
 			// Proxy deliberately remains nil: the service observes this host's
 			// direct egress even if HTTP_PROXY/HTTPS_PROXY is set.
@@ -74,14 +55,14 @@ func New(cfg *shared.PublicIPConfig) *Engine {
 				return dialer.DialContext(ctx, network, addr)
 			},
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout:    time.Duration(c.TimeoutSeconds) * time.Second,
-			ResponseHeaderTimeout:  time.Duration(c.TimeoutSeconds) * time.Second,
+			TLSHandshakeTimeout:    timeout,
+			ResponseHeaderTimeout:  timeout,
 			MaxResponseHeaderBytes: 8192,
 			DisableCompression:     true,
 			MaxIdleConnsPerHost:    1,
 			IdleConnTimeout:        30 * time.Second,
 		}
-		e.clients[i] = &http.Client{Transport: transport, Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
+		e.clients[i] = &http.Client{Transport: transport, Timeout: timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return e
@@ -90,27 +71,14 @@ func New(cfg *shared.PublicIPConfig) *Engine {
 func (e *Engine) Snapshot() shared.NetworkSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := e.latest
-	out.IPv4, out.IPv6 = clone(out.IPv4), clone(out.IPv6)
-	return out
-}
-
-func clone(v shared.AddressObservation) shared.AddressObservation {
-	copyString := func(p *string) *string {
-		if p == nil {
-			return nil
-		}
-		v := *p
-		return &v
-	}
-	v.Address, v.LastAttemptAt, v.LastSuccessAt = copyString(v.Address), copyString(v.LastAttemptAt), copyString(v.LastSuccessAt)
-	return v
+	return e.latest
 }
 
 // Run performs one immediate round, then refreshes independently. Both address
 // families have separate direct connections but share the complete round's hard
 // budget; an IPv6 failure cannot consume the IPv4 request budget or delay its
 // successful publication. Cancellation also reaches DNS and response reads.
+// notify is called whenever a family's address changes.
 func (e *Engine) Run(ctx context.Context, notify func()) {
 	defer func() {
 		for _, client := range e.clients {
@@ -174,25 +142,12 @@ func retryDelay(interval time.Duration, failures uint) time.Duration {
 	return interval
 }
 
-func (e *Engine) round(ctx context.Context, notify func(), selected ...[2]bool) [2]bool {
+// round queries the wanted families side by side and reports which of them
+// answered. A family publishes as soon as it has an address; one that fails
+// keeps the address it found earlier.
+func (e *Engine) round(ctx context.Context, notify func(), wanted [2]bool) [2]bool {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.cfg.RoundTimeoutSeconds)*time.Second)
 	defer cancel()
-	wanted := [2]bool{true, true}
-	if len(selected) != 0 {
-		wanted = selected[0]
-	}
-	at := e.clock().UTC().Format(time.RFC3339Nano)
-	e.mu.Lock()
-	if wanted[0] {
-		e.latest.IPv4.LastAttemptAt = &at
-	}
-	if wanted[1] {
-		e.latest.IPv6.LastAttemptAt = &at
-	}
-	e.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
 	type outcome struct {
 		family  int
 		success bool
@@ -205,30 +160,21 @@ func (e *Engine) round(ctx context.Context, notify func(), selected ...[2]bool) 
 		}
 		count++
 		go func() {
-			address, reason := e.query(ctx, family)
-			if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
-				results <- outcome{family, false}
-				return
-			}
-			now := e.clock().UTC().Format(time.RFC3339Nano)
-			e.mu.Lock()
-			observation := &e.latest.IPv4
-			if family == 1 {
-				observation = &e.latest.IPv6
-			}
-			if reason == "" {
-				observation.State, observation.Address, observation.LastSuccessAt, observation.Error, observation.Source = "fresh", &address, &now, "", "https"
-			} else {
-				observation.State, observation.Error = "unavailable", reason
-				if observation.Address != nil {
-					observation.State = "stale"
+			address, ok := e.query(ctx, family)
+			if ok {
+				e.mu.Lock()
+				current := &e.latest.IPv4
+				if family == 1 {
+					current = &e.latest.IPv6
+				}
+				changed := *current != address
+				*current = address
+				e.mu.Unlock()
+				if changed && notify != nil {
+					notify()
 				}
 			}
-			e.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
-			results <- outcome{family, reason == ""}
+			results <- outcome{family, ok}
 		}()
 	}
 	success := [2]bool{}
@@ -239,62 +185,50 @@ func (e *Engine) round(ctx context.Context, notify func(), selected ...[2]bool) 
 	return success
 }
 
-func (e *Engine) query(ctx context.Context, family int) (string, string) {
-	reason := "request_failed"
+// query asks each endpoint in turn until one returns a usable address.
+func (e *Engine) query(ctx context.Context, family int) (string, bool) {
 	for _, endpoint := range e.endpoints {
 		if ctx.Err() != nil {
-			return "", "timeout"
+			break
 		}
 		attempt, cancel := context.WithTimeout(ctx, time.Duration(e.cfg.TimeoutSeconds)*time.Second)
-		value, err := request(attempt, e.clients[family], endpoint, family)
+		value, ok := request(attempt, e.clients[family], endpoint, family)
 		cancel()
-		if err == "" {
-			return value, ""
+		if ok {
+			return value, true
 		}
-		reason = err
 	}
-	return "", reason
+	return "", false
 }
 
-func request(ctx context.Context, client *http.Client, endpoint string, family int) (string, string) {
+func request(ctx context.Context, client *http.Client, endpoint string, family int) (string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", "request_failed"
+		return "", false
 	}
 	req.Header.Set("Accept", "text/plain")
 	req.Header.Set("User-Agent", "frp-plus-public-address/1")
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", "timeout"
-		}
-		var timeout net.Error
-		if errors.As(err, &timeout) && timeout.Timeout() {
-			return "", "timeout"
-		}
-		return "", "request_failed"
+		return "", false
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", "http_status"
+		return "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", "timeout"
-		}
-		return "", "request_failed"
-	}
-	if len(data) > responseLimit {
-		return "", "response_too_large"
+	if err != nil || len(data) > responseLimit {
+		return "", false
 	}
 	return parse(data, family)
 }
 
-func parse(data []byte, family int) (string, string) {
+// parse accepts a bare address or a key=value trace with exactly one ip line.
+// The address must be a public one of the queried family.
+func parse(data []byte, family int) (string, bool) {
 	text := strings.TrimSpace(string(data))
 	if strings.ContainsAny(text, "\x00") || text == "" {
-		return "", "invalid_response"
+		return "", false
 	}
 	value := text
 	if strings.Contains(text, "\n") || strings.Contains(text, "=") {
@@ -304,28 +238,18 @@ func parse(data []byte, family int) (string, string) {
 			key, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 			if ok && key == "ip" {
 				if seen || strings.TrimSpace(v) == "" {
-					return "", "invalid_response"
+					return "", false
 				}
 				seen = true
 				value = strings.TrimSpace(v)
 			}
 		}
-		if value == "" {
-			return "", "invalid_response"
-		}
 	}
 	ip, err := netip.ParseAddr(value)
-	if err != nil || ip.Zone() != "" || ip.Is4In6() {
-		return "", "invalid_address"
+	if err != nil || ip.Is4In6() || ip.Is6() != (family == 1) || !shared.IsPublicAddr(ip) {
+		return "", false
 	}
-	if (family == 0 && !ip.Is4()) || (family == 1 && !ip.Is6()) {
-		return "", "address_family_mismatch"
-	}
-	value = ip.String()
-	if !shared.IsPublicAddress(value) {
-		return "", "invalid_address"
-	}
-	return value, ""
+	return ip.String(), true
 }
 
 func jitter(base time.Duration) time.Duration {

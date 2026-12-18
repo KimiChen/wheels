@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -34,17 +33,11 @@ type Config struct {
 }
 
 type diskStat struct{ Blocks, Bfree, Frsize, Bsize uint64 }
-type interfaceAddress struct {
-	Name string
-	Up   bool
-	IP   net.IP
-}
 type dependencies struct {
 	read      func(string) (string, error)
 	readDir   func(string) ([]string, error)
 	exists    func(string) (bool, error)
 	statvfs   func(string) (diskStat, error)
-	addresses func() ([]interfaceAddress, error)
 	now       func() time.Time
 	supported bool
 	arch      string
@@ -162,37 +155,7 @@ func nativeDependencies() dependencies {
 			return false, nil
 		}
 		return err == nil, err
-	}, statvfs: nativeStatvfs, addresses: nativeAddresses, now: time.Now, supported: nativeSupported, arch: runtime.GOARCH}
-}
-func nativeAddresses() ([]interfaceAddress, error) {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-	if len(interfaces) > maxInterfaces {
-		return nil, errors.New("too many interfaces")
-	}
-	out := make([]interfaceAddress, 0, len(interfaces))
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || skipIface(iface.Name) {
-			continue
-		}
-		addresses, err := iface.Addrs()
-		if err != nil {
-			return nil, err
-		}
-		if len(addresses) > maxInterfaces || len(out)+len(addresses) > maxInterfaces {
-			return nil, errors.New("too many addresses")
-		}
-		for _, address := range addresses {
-			ip, _, err := net.ParseCIDR(address.String())
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, interfaceAddress{iface.Name, true, ip})
-		}
-	}
-	return out, nil
+	}, statvfs: nativeStatvfs, now: time.Now, supported: nativeSupported, arch: runtime.GOARCH}
 }
 
 func (c *Collector) Metrics() shared.Metrics {
