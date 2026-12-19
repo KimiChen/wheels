@@ -113,6 +113,9 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             node = api.node()
             return node["session"] == "online" and node["freshness"] == "fresh"
 
+        def offline():
+            return api.node()["session"] == "offline"
+
         def launch_agent(server):
             instance = stack.enter_context(child("agent", [str(agent), "-c", str(client_config)], folder))
             wait_for("FRP tunnel", lambda: echo_matches(remote_port), (server, instance), timeout)
@@ -158,9 +161,13 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         print("PASS monitor: numeric node, private TLS, GitHub-only login and static/public access rules", flush=True)
 
         with child("FRP unavailable agent", [str(agent), "-c", str(failed_config)], folder) as failed:
-            wait_for("monitoring before first FRP login", lambda: online() and api.node()["frp"]["control_state"] in ("connecting", "disconnected"), (server, failed), timeout)
+            wait_for("monitoring before first FRP login", online, (server, failed), timeout)
+        # Each short-lived agent must be seen leaving, so the next "online" is
+        # the next agent's own session and not the previous one's.
+        wait_for("monitoring ends with the agent", offline, (server,), timeout)
         with child("no-proxy agent", [str(agent), "-c", str(empty_config)], folder) as empty:
-            wait_for("connected FRP without proxies", lambda: online() and api.node()["frp"]["control_state"] == "connected" and api.node()["frp"]["proxy_total"] == 0, (server, empty), timeout)
+            wait_for("monitoring without proxies", online, (server, empty), timeout)
+        wait_for("monitoring ends with the agent", offline, (server,), timeout)
         remote_socket.close()
         client = launch_agent(server)
         for payload in (api.snapshot(), api.event(), api.history()):
@@ -180,11 +187,14 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             wait_for("automatic-interface counter baseline", baseline, (server, client), timeout)
 
         frp_bridge.stop()
-        wait_for("independent FRP disconnect", lambda: online() and api.node()["frp"]["control_state"] == "disconnected", (server, client), timeout)
+        wait_for("FRP tunnel down", lambda: not echo_matches(remote_port), (server, client), timeout)
+        # A sample newer than the outage shows that monitoring carries on by itself.
+        sampled = api.node()["metrics_at"]
+        wait_for("independent FRP disconnect", lambda: online() and api.node()["metrics_at"] != sampled, (server, client), timeout)
         frp_bridge.start()
-        wait_for("FRP reconnect", lambda: echo_matches(remote_port) and api.node()["frp"]["control_state"] == "connected", (server, client), timeout)
+        wait_for("FRP reconnect", lambda: echo_matches(remote_port), (server, client), timeout)
         telemetry_bridge.stop()
-        wait_for("independent monitoring disconnect", lambda: api.node()["session"] == "offline", (server, client), timeout)
+        wait_for("independent monitoring disconnect", offline, (server, client), timeout)
         exercise_tunnel(1, remote_port, (server, client))
         wait_for("stale monitoring", lambda: api.node()["freshness"] == "stale", (server, client), max(timeout, 15))
         telemetry_bridge.start()

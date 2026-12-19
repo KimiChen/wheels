@@ -1,6 +1,6 @@
 import {adminClient, errorText, fieldText} from "./admin-data.mjs";
 import {settingsRequest, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
-import {sessionLabels, freshnessLabels, frpLabel, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
+import {sessionLabels, freshnessLabels, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
@@ -269,13 +269,6 @@ function renderDetail() {
     ["系统累计接收", bytes(decimal(node.metrics.net_rx_total))],
     ["系统累计发送", bytes(decimal(node.metrics.net_tx_total))]
   ]));
-  const health = node.frp_summary;
-  if (health) {
-    box.append(el("h3", "frpc 自报摘要"), rowList([
-      ["控制连接", frpLabel(health.control_state)],
-      ["运行 / 代理总数", `${health.proxy_running} / ${health.proxy_total}`]
-    ]), el("p", "仅显示本机进程报告。实际连接和流量请查看 FRP 连接。", "fa-detail-note"));
-  }
 }
 function setBusy(value) {
   busy = value;
@@ -301,7 +294,7 @@ function loadSettings(node) {
   $("settings-status").textContent = "";
   if (!settings) return;
   for (const key of ["name", "public_note", "private_note", "price", "renewal_note", "traffic_mode", "traffic_reset_day"]) form.elements[key].value = settings[key] ?? "";
-  for (const key of ["is_public", "publish_billing", "publish_traffic_plan"]) form.elements[key].checked = settings[key] === true;
+  form.elements.is_public.checked = settings.is_public === true;
   form.elements.expires_at_ms.value = localDateInput(settings.expires_at_ms);
   form.elements.traffic_quota.value = gibInput(settings.traffic_quota_bytes);
   form.elements.traffic_used.value = "";

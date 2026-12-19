@@ -68,9 +68,6 @@ export function dateTimeText(raw, missing = UNKNOWN) {
 }
 export const sessionLabels = {online: "监控在线", offline: "监控离线", waiting: "等待接入"};
 export const freshnessLabels = {fresh: "新鲜", stale: "已过期", waiting: "等待报告"};
-export function frpLabel(state) {
-  return ({connected: "已连接", disconnected: "已断开", connecting: "连接中", unknown: "未知", disabled: "未启用"})[state] ?? "未知";
-}
 
 // DOM helpers shared by every page. Text only ever reaches the page through textContent.
 export function el(tag, text, className) {

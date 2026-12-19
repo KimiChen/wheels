@@ -5,8 +5,6 @@ CREATE TABLE nodes (
  public_note TEXT NOT NULL DEFAULT '',
  private_note TEXT NOT NULL DEFAULT '',
  is_public INTEGER NOT NULL DEFAULT 1 CHECK (is_public IN (0,1)),
- publish_billing INTEGER NOT NULL DEFAULT 0 CHECK (publish_billing IN (0,1)),
- publish_traffic_plan INTEGER NOT NULL DEFAULT 1 CHECK (publish_traffic_plan IN (0,1)),
  price TEXT NOT NULL DEFAULT '',
  expires_at_ms INTEGER,
  renewal_note TEXT NOT NULL DEFAULT '',

@@ -65,22 +65,11 @@ type Metrics struct {
 	Procs      Field[uint64]    `json:"procs"`
 }
 
-// FRP summarizes the agent's own frpc. Proxy names, types and local targets
-// stay on the agent: these three values are all the monitor shows. It says
-// nothing about which frps client the host is; the monitor reads that from its
-// own frps.
-type FRP struct {
-	ControlState string `json:"control_state"`
-	ProxyTotal   uint32 `json:"proxy_total"`
-	ProxyRunning uint32 `json:"proxy_running"`
-}
-
 // Hello opens a session. One connection is one session, and the node it
 // belongs to comes from the token, so no frame carries an identity.
 type Hello struct {
 	Schema int   `json:"schema"`
 	Facts  Facts `json:"facts"`
-	FRP    *FRP  `json:"frp,omitempty"`
 }
 
 // HelloResult answers hello with the sampling interval the monitor expects.
@@ -91,7 +80,6 @@ type HelloResult struct {
 type Report struct {
 	Facts   *Facts   `json:"facts,omitempty"`
 	Metrics *Metrics `json:"metrics,omitempty"`
-	FRP     *FRP     `json:"frp,omitempty"`
 }
 
 // Frame contains exactly one message body. ID is the JSON-RPC request id that
@@ -232,28 +220,11 @@ func (m Metrics) Validate() error {
 	}
 	return nil
 }
-func (f *FRP) Validate() error {
-	if f == nil {
-		return nil
-	}
-	switch f.ControlState {
-	case "unknown", "connecting", "connected", "disconnected", "error":
-	default:
-		return errors.New("invalid FRP control state")
-	}
-	if f.ProxyRunning > f.ProxyTotal {
-		return errors.New("running proxies exceed the total")
-	}
-	return nil
-}
 func (h Hello) Validate() error {
 	if h.Schema != SchemaVersion {
 		return errors.New("unsupported schema")
 	}
-	if err := h.Facts.Validate(); err != nil {
-		return err
-	}
-	return h.FRP.Validate()
+	return h.Facts.Validate()
 }
 func (r Report) Validate() error {
 	if r.Facts != nil {
@@ -266,5 +237,5 @@ func (r Report) Validate() error {
 			return err
 		}
 	}
-	return r.FRP.Validate()
+	return nil
 }

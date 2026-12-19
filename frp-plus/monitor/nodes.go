@@ -20,7 +20,12 @@ type nodeSettings struct {
 	ConfigRevision int64 `json:"config_revision"`
 }
 
+// billingDTO is nil until the administrator has filled something in, so a node
+// without billing shows no empty block on its public page.
 func billingDTO(n *control.Node) *nodeBilling {
+	if n.Price == "" && n.ExpiresAtMS == nil && n.RenewalNote == "" {
+		return nil
+	}
 	return &nodeBilling{Price: n.Price, ExpiresAtMS: n.ExpiresAtMS, RenewalNote: n.RenewalNote}
 }
 

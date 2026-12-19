@@ -1,118 +1,23 @@
-diff --git a/client/monitor_snapshot_test.go b/client/monitor_snapshot_test.go
-new file mode 100644
---- /dev/null
-+++ b/client/monitor_snapshot_test.go
-@@ -0,0 +1,88 @@
-+package client
-+
-+import (
-+	"sync"
-+	"testing"
-+	"time"
-+
-+	"github.com/fatedier/frp/pkg/config/source"
-+	v1 "github.com/fatedier/frp/pkg/config/v1"
-+)
-+
-+func TestMonitorSnapshotCountsDisabledAndReloadedProxies(t *testing.T) {
-+	disabled := false
-+	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "disabled", Type: "tcp", Enabled: &disabled, ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 8000}}}
-+	src := source.NewConfigSource()
-+	if err := src.ReplaceAll([]v1.ProxyConfigurer{p}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	common := &v1.ClientCommonConfig{ClientID: "stable-test-client", User: "test-user"}
-+	svc, err := NewService(ServiceOptions{Common: common, ConfigSourceAggregator: source.NewAggregator(src)})
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	snap := svc.monitorSnapshot()
-+	if snap.ControlState != "connecting" || snap.ProxyTotal != 1 || snap.ProxyRunning != 0 {
-+		t.Fatalf("unexpected snapshot: %+v", snap)
-+	}
-+	if err := snap.Validate(); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := svc.UpdateConfigSource(common, []v1.ProxyConfigurer{p, &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "added", Type: "tcp"}}}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	if next := svc.monitorSnapshot(); next.ProxyTotal != 2 || next.ProxyRunning != 0 {
-+		t.Fatalf("reload did not refresh the snapshot: %+v", next)
-+	}
-+}
-+
-+func TestMonitorSnapshotAfterProxyOnlyReload(t *testing.T) {
-+	svc := newReloadTestService(t, nil)
-+	p := &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "web", Type: "tcp"}}
-+	// Native filtering treats a nil common config as an empty start list.
-+	if err := svc.UpdateConfigSource(nil, []v1.ProxyConfigurer{p}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	got := svc.monitorSnapshot()
-+	if got.ProxyTotal != 1 {
-+		t.Fatalf("lost proxy after source update: %+v", got)
-+	}
-+}
-+
-+func TestMonitorSnapshotWaitsForControlPublication(t *testing.T) {
-+	svc := newReloadTestService(t, nil)
-+	gate := &handoffProxyConfig{
-+		TCPProxyConfig: &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: "gate", Type: "tcp"}},
-+		started:        make(chan struct{}),
-+		resume:         make(chan struct{}),
-+	}
-+	svc.proxyCfgs = []v1.ProxyConfigurer{gate}
-+	loginDone := make(chan struct{})
-+	go func() {
-+		defer close(loginDone)
-+		svc.loopLoginUntilSuccess(time.Second, true)
-+	}()
-+	resume := sync.OnceFunc(func() { close(gate.resume) })
-+	t.Cleanup(func() {
-+		resume()
-+		waitLifecycleSignal(t, loginDone)
-+	})
-+	waitLifecycleSignal(t, gate.started)
-+	// Hold native control startup between reading the config and publishing ctl.
-+	state := make(chan string, 1)
-+	go func() { state <- svc.monitorSnapshot().ControlState }()
-+	select {
-+	case <-state:
-+		t.Fatal("observed an unpublished control")
-+	case <-time.After(20 * time.Millisecond):
-+	}
-+	resume()
-+	select {
-+	case got := <-state:
-+		if got != "connected" {
-+			t.Fatalf("observed stale control state after handoff: %s", got)
-+		}
-+	case <-time.After(5 * time.Second):
-+		t.Fatal("observation blocked after handoff")
-+	}
-+}
 diff --git a/client/service.go b/client/service.go
 --- a/client/service.go
 +++ b/client/service.go
-@@ -21,6 +21,8 @@
+@@ -21,6 +21,7 @@
  	"net"
  	"net/http"
  	"os"
 +	"reflect"
-+	"slices"
  	"sync"
  	"sync/atomic"
  	"time"
-@@ -29,6 +31,8 @@
+@@ -29,6 +30,7 @@
  	"github.com/samber/lo"
  
  	"github.com/fatedier/frp/client/proxy"
 +	agentmonitor "github.com/fatedier/frp/extension/frpmonitor/agent/service"
-+	"github.com/fatedier/frp/extension/frpmonitor/shared"
  	"github.com/fatedier/frp/pkg/auth"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
-@@ -55,6 +59,9 @@
+@@ -55,6 +57,9 @@
  	}
  }
  
@@ -122,7 +27,7 @@ diff --git a/client/service.go b/client/service.go
  type cancelErr struct {
  	Err error
  }
-@@ -261,6 +268,38 @@
+@@ -261,6 +266,38 @@
  		return err
  	}
  
@@ -138,7 +43,7 @@ diff --git a/client/service.go b/client/service.go
 +						log.Warnf("frp-plus telemetry stopped after an internal failure")
 +					}
 +				}()
-+				telemetry, err := agentmonitor.Start(svr.ctx, svr.common.Telemetry, svr.monitorSnapshot)
++				telemetry, err := agentmonitor.Start(svr.ctx, svr.common.Telemetry)
 +				if err != nil {
 +					log.Warnf("frp-plus telemetry initialization failed: %v", err)
 +					return
@@ -161,7 +66,7 @@ diff --git a/client/service.go b/client/service.go
  	// set custom DNSServer
  	if svr.common.DNSServer != "" {
  		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
-@@ -467,6 +506,9 @@
+@@ -467,6 +504,9 @@
  	proxyCfgs []v1.ProxyConfigurer,
  	visitorCfgs []v1.VisitorConfigurer,
  ) error {
@@ -171,64 +76,6 @@ diff --git a/client/service.go b/client/service.go
  	cfgSource := svr.configSource
  	if cfgSource == nil {
  		return fmt.Errorf("config source is not available")
-@@ -619,3 +661,57 @@
- 	}
- 	return nil
- }
-+
-+// monitorSnapshot is the only adapter from native client internals to monitoring.
-+// Only the control state and two proxy counts cross it.
-+func (svr *Service) monitorSnapshot() shared.FRP {
-+	out := shared.FRP{ControlState: "connecting"}
-+	// Follow the native reload transaction so a handoff cannot pair the
-+	// previous control with the newly published configuration. Release the
-+	// lock before cloning proxy definitions or consulting proxy status.
-+	svr.reloadMu.Lock()
-+	aggregator := svr.aggregator
-+	svr.cfgMu.RLock()
-+	common := svr.reloadCommon
-+	svr.cfgMu.RUnlock()
-+	svr.ctlMu.RLock()
-+	ctl := svr.ctl
-+	svr.ctlMu.RUnlock()
-+	svr.reloadMu.Unlock()
-+	connected := false
-+	if ctl != nil {
-+		select {
-+		case <-ctl.Done():
-+			out.ControlState = "disconnected"
-+		default:
-+			out.ControlState = "connected"
-+			connected = true
-+		}
-+	}
-+	if aggregator == nil {
-+		return out
-+	}
-+	configs, err := aggregator.MonitorProxies()
-+	if err != nil {
-+		out.ControlState = "unknown"
-+		return out
-+	}
-+	// The total includes proxies that are disabled or left out of the start list.
-+	out.ProxyTotal = uint32(len(configs))
-+	if !connected {
-+		return out
-+	}
-+	for _, cfg := range configs {
-+		base := cfg.GetBaseConfig()
-+		if base.Enabled != nil && !*base.Enabled {
-+			continue
-+		}
-+		if common != nil && len(common.Start) > 0 && !slices.Contains(common.Start, base.Name) {
-+			continue
-+		}
-+		if status, ok := ctl.pm.GetProxyStatus(base.Name); ok && status.Phase == proxy.ProxyPhaseRunning {
-+			out.ProxyRunning++
-+		}
-+	}
-+	return out
-+}
 diff --git a/client/telemetry_reload_test.go b/client/telemetry_reload_test.go
 new file mode 100644
 --- /dev/null
@@ -404,119 +251,6 @@ diff --git a/cmd/frps/root.go b/cmd/frps/root.go
  		if showVersion {
  			fmt.Println(version.Full())
  			return nil
-diff --git a/pkg/config/source/monitor.go b/pkg/config/source/monitor.go
-new file mode 100644
---- /dev/null
-+++ b/pkg/config/source/monitor.go
-@@ -0,0 +1,52 @@
-+package source
-+
-+import v1 "github.com/fatedier/frp/pkg/config/v1"
-+
-+// monitorAllProxies includes disabled entries and returns defensive copies.
-+func (s *baseSource) monitorAllProxies() ([]v1.ProxyConfigurer, error) {
-+	s.mu.RLock()
-+	defer s.mu.RUnlock()
-+	proxies := make([]v1.ProxyConfigurer, 0, len(s.proxies))
-+	for _, p := range s.proxies {
-+		proxies = append(proxies, p)
-+	}
-+	cloned, _, err := cloneConfigurers(proxies, nil)
-+	return cloned, err
-+}
-+
-+// MonitorProxies keeps native enabled-entry precedence and adds disabled-only names.
-+// It does not change Load or any forwarding configuration.
-+func (a *Aggregator) MonitorProxies() ([]v1.ProxyConfigurer, error) {
-+	a.mu.RLock()
-+	defer a.mu.RUnlock()
-+	active := make(map[string]v1.ProxyConfigurer)
-+	disabled := make(map[string]v1.ProxyConfigurer)
-+	for _, src := range a.getSourcesLocked() {
-+		var all []v1.ProxyConfigurer
-+		var err error
-+		switch s := src.(type) {
-+		case *ConfigSource:
-+			all, err = s.monitorAllProxies()
-+		case *StoreSource:
-+			all, err = s.monitorAllProxies()
-+		}
-+		if err != nil {
-+			return nil, err
-+		}
-+		for _, p := range all {
-+			b := p.GetBaseConfig()
-+			if b.Enabled != nil && !*b.Enabled {
-+				disabled[b.Name] = p
-+			} else {
-+				active[b.Name] = p
-+			}
-+		}
-+	}
-+	for name, p := range disabled {
-+		if _, ok := active[name]; !ok {
-+			active[name] = p
-+		}
-+	}
-+	proxies, _ := a.mapsToSortedSlices(active, nil)
-+	return proxies, nil
-+}
-diff --git a/pkg/config/source/monitor_test.go b/pkg/config/source/monitor_test.go
-new file mode 100644
---- /dev/null
-+++ b/pkg/config/source/monitor_test.go
-@@ -0,0 +1,51 @@
-+package source
-+
-+import (
-+	v1 "github.com/fatedier/frp/pkg/config/v1"
-+	"path/filepath"
-+	"testing"
-+)
-+
-+func TestMonitorProxiesPreservesEnabledPrecedenceAndClones(t *testing.T) {
-+	disabled := false
-+	entry := func(name string, port int, enabled *bool) v1.ProxyConfigurer {
-+		return &v1.TCPProxyConfig{ProxyBaseConfig: v1.ProxyBaseConfig{Name: name, Type: "tcp", Enabled: enabled, ProxyBackend: v1.ProxyBackend{LocalPort: port}}}
-+	}
-+	cfg := NewConfigSource()
-+	if err := cfg.ReplaceAll([]v1.ProxyConfigurer{entry("shared", 1001, nil), entry("disabled-only", 1002, &disabled)}, nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	store, err := NewStoreSource(StoreSourceConfig{Path: filepath.Join(t.TempDir(), "proxies.json")})
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := store.AddProxy(entry("shared", 2001, &disabled)); err != nil {
-+		t.Fatal(err)
-+	}
-+	a := NewAggregator(cfg)
-+	a.SetStoreSource(store)
-+	check := func(want int) {
-+		t.Helper()
-+		p, err := a.MonitorProxies()
-+		if err != nil {
-+			t.Fatal(err)
-+		}
-+		if len(p) != 2 || p[0].GetBaseConfig().Name != "disabled-only" || *p[0].GetBaseConfig().Enabled || p[1].GetBaseConfig().LocalPort != want {
-+			t.Fatalf("bad merged snapshot: %+v", p)
-+		}
-+		p[1].GetBaseConfig().LocalPort = 9999
-+	}
-+	check(1001)
-+	check(1001)
-+	if err := store.UpdateProxy(entry("shared", 2001, nil)); err != nil {
-+		t.Fatal(err)
-+	}
-+	check(2001)
-+	native, _, err := a.Load()
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if len(native) != 1 || native[0].GetBaseConfig().LocalPort != 2001 {
-+		t.Fatal("monitoring changed native load")
-+	}
-+}
 diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
 --- a/pkg/config/v1/client.go
 +++ b/pkg/config/v1/client.go

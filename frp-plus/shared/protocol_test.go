@@ -44,7 +44,7 @@ func TestGoldenFrames(t *testing.T) {
 		t.Run(name, func(t *testing.T) { fixtureFrame(t, name) })
 	}
 	hello := fixtureFrame(t, "hello")
-	if hello.ID != "hello-1" || hello.Hello.FRP.ProxyTotal != 2 {
+	if hello.ID != "hello-1" || *hello.Hello.Facts.CPUCores.Value != 4 {
 		t.Fatalf("hello lost a field: %+v", hello.Hello)
 	}
 	report := fixtureFrame(t, "report-first").Report
@@ -77,7 +77,7 @@ func TestEnvelopeRejection(t *testing.T) {
 		{"null_params", `{"jsonrpc":"2.0","method":"hello","id":"x","params":null}`},
 		{"response", `{"jsonrpc":"2.0","id":"x","result":{}}`},
 		{"missing_quality", strings.Replace(hello, `"quality": "ok"`, `"value": "x"`, 1)},
-		{"negative_count", strings.Replace(hello, `"proxy_total": 2`, `"proxy_total": -1`, 1)},
+		{"negative_count", strings.Replace(hello, `"value": 4`, `"value": -1`, 1)},
 		{"negative_uint", strings.Replace(report, `18446744073709551615`, `-1`, 1)},
 		{"uint_overflow", strings.Replace(report, `18446744073709551615`, `18446744073709551616`, 1)},
 		{"fractional_uint", strings.Replace(report, `18446744073709551615`, `0.5`, 1)},
@@ -113,8 +113,6 @@ func TestValidation(t *testing.T) {
 		{"unknown_quality", func(r *Report) { r.Metrics.CPU.Quality = "stale" }},
 		{"used_exceeds_total", func(r *Report) { r.Metrics.MemUsed = ok(uint64(math.MaxUint64)) }},
 		{"boot_id_missing", func(r *Report) { r.Metrics.BootID = missing[string](QualityUnavailable) }},
-		{"invalid_frp_state", func(r *Report) { r.FRP = &FRP{ControlState: "happy"} }},
-		{"running_exceeds_total", func(r *Report) { r.FRP = &FRP{ControlState: "connected", ProxyTotal: 1, ProxyRunning: 2} }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,7 +127,6 @@ func TestValidation(t *testing.T) {
 	r.Metrics.CPU = ok(0.0)
 	r.Metrics.NetRX = ok(uint64(0))
 	r.Metrics.NetTX = ok(uint64(0))
-	r.FRP = &FRP{ControlState: "connected", ProxyTotal: 2, ProxyRunning: 2}
 	if err := r.Validate(); err != nil {
 		t.Fatalf("genuine zero must be valid: %v", err)
 	}
@@ -148,8 +145,6 @@ func TestHelloLimits(t *testing.T) {
 		mutate func(*Hello)
 	}{
 		{"zero_cores", func(h *Hello) { h.Facts.CPUCores = ok(uint32(0)) }},
-		{"invalid_frp_state", func(h *Hello) { h.FRP.ControlState = "" }},
-		{"running_exceeds_total", func(h *Hello) { h.FRP.ProxyRunning = h.FRP.ProxyTotal + 1 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := fixtureFrame(t, "hello").Hello
@@ -158,11 +153,6 @@ func TestHelloLimits(t *testing.T) {
 				t.Fatal("accepted invalid hello")
 			}
 		})
-	}
-	h := fixtureFrame(t, "hello").Hello
-	h.FRP = nil
-	if _, err := DecodeFrame(encodeFrame(t, "hello", h)); err != nil {
-		t.Fatalf("a hello without an FRP summary must be valid: %v", err)
 	}
 }
 

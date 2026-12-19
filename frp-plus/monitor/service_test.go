@@ -164,19 +164,18 @@ func TestConnectionOwnershipAndRedaction(t *testing.T) {
 	}
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].Session == "offline" })
 }
-func TestFreshnessIndependentFromSessionAndFRP(t *testing.T) {
+func TestFreshnessIndependentFromSession(t *testing.T) {
 	s, token := testMonitor(t)
 	if got := s.snapshot(time.Now()).Nodes[0]; got.Session != "waiting" || got.Freshness != "waiting" {
 		t.Fatal(got)
 	}
 	c := dial(t, s, token)
 	r := fixture(t, "report-first").Report
-	r.FRP = fixture(t, "hello").Hello.FRP
 	send(t, c, "report", "", r)
 	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].Metrics != nil })
 	now := time.Now()
 	n := s.snapshot(now.Add(11 * time.Second)).Nodes[0]
-	if n.Session != "online" || n.Freshness != "stale" || n.FRP.ControlState != "disconnected" {
+	if n.Session != "online" || n.Freshness != "stale" {
 		t.Fatal(n)
 	}
 	s.mu.Lock()
@@ -277,17 +276,6 @@ func TestCloseTerminatesOpenSession(t *testing.T) {
 	}
 }
 
-func TestMissingFRPSummaryDoesNotKeepOldConnectedState(t *testing.T) {
-	s, token := testMonitor(t)
-	c := dial(t, s, token)
-	r := fixture(t, "report-first").Report
-	r.FRP = &shared.FRP{ControlState: "connected", ProxyTotal: 3, ProxyRunning: 2}
-	send(t, c, "report", "", r)
-	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].FRP == *r.FRP })
-	r.FRP = nil
-	send(t, c, "report", "", r)
-	eventually(t, func() bool { return s.snapshot(time.Now()).Nodes[0].FRP.ControlState == "unknown" })
-}
 func TestOversizedFrameAndSSELimit(t *testing.T) {
 	s, token := testMonitor(t)
 	c := dial(t, s, token)

@@ -27,12 +27,10 @@ type Config struct {
 // NodeConfig contains only administrator-editable values. Call DefaultNodeConfig
 // when creating a node; UpdateNode replaces this configuration atomically.
 type NodeConfig struct {
-	Name               string `json:"name"`
-	PublicNote         string `json:"public_note"`
-	PrivateNote        string `json:"private_note"`
-	IsPublic           bool   `json:"is_public"`
-	PublishBilling     bool   `json:"publish_billing"`
-	PublishTrafficPlan bool   `json:"publish_traffic_plan"`
+	Name        string `json:"name"`
+	PublicNote  string `json:"public_note"`
+	PrivateNote string `json:"private_note"`
+	IsPublic    bool   `json:"is_public"`
 	// Price is the administrator's own wording, such as "88 CNY / 年"; nothing
 	// computes with it.
 	Price             string  `json:"price"`
@@ -44,7 +42,7 @@ type NodeConfig struct {
 }
 
 func DefaultNodeConfig(name string) NodeConfig {
-	return NodeConfig{Name: name, IsPublic: true, PublishTrafficPlan: true, TrafficMode: "max", TrafficResetDay: 1}
+	return NodeConfig{Name: name, IsPublic: true, TrafficMode: "max", TrafficResetDay: 1}
 }
 
 type Node struct {

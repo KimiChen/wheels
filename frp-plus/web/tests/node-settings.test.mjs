@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {expiryText, billingText, todayText, planText, gibBytes, gibInput, settingsRequest, localDateInput} from "../src/node-settings.mjs";
 
-const form = {name: "测试节点", public_note: "公开", private_note: "私有", is_public: true, publish_billing: false, publish_traffic_plan: true,
+const form = {name: "测试节点", public_note: "公开", private_note: "私有", is_public: true,
   price: " 12.34 CNY / 月付 ", expires_at_ms: "", renewal_note: "人工续费",
   traffic_quota: "1024", traffic_mode: "max", traffic_reset_day: "31", traffic_used: ""};
 
@@ -46,7 +46,7 @@ test("the fee is shown as the administrator wrote it", () => {
 test("saving settings leaves current usage untouched unless the administrator enters calibration", () => {
   const request = settingsRequest(form, 3);
   assert.equal(request.config_revision, 3); assert.equal(request.traffic_quota_bytes, "1099511627776");
-  assert.equal(request.price, "12.34 CNY / 月付"); assert.equal(request.publish_billing, false); assert.equal(request.private_note, "私有");
+  assert.equal(request.price, "12.34 CNY / 月付"); assert.equal(request.is_public, true); assert.equal(request.private_note, "私有");
   assert.equal(request.traffic_reset_day, 31);
   assert.equal(Object.hasOwn(request, "traffic_used_bytes"), false);
   const changedMode = settingsRequest({...form, traffic_mode: "total"}, 3);

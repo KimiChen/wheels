@@ -7,7 +7,7 @@
     <section id="editor-settings" data-editor-panel="settings" aria-label="节点设置"><form id="settings-form" novalidate>
       <fieldset id="settings-basic" data-settings-pane="settings"><legend class="wsk-sr-only">基本信息</legend><div class="fa-settings-grid">
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">节点名称</span><input class="wsk-control" name="name" required maxlength="128" autocomplete="off"></label>
-        <div class="wsk-field fa-settings-wide"><span class="wsk-label" id="node-editor-visibility-label">公开策略</span><div class="wsk-choice-row fa-checks" role="group" aria-labelledby="node-editor-visibility-label"><label class="wsk-choice"><input name="is_public" type="checkbox">公开此节点</label><label class="wsk-choice"><input name="publish_traffic_plan" type="checkbox">公开套餐用量</label><label class="wsk-choice"><input name="publish_billing" type="checkbox">公开费用和到期</label></div></div>
+        <div class="wsk-field fa-settings-wide"><span class="wsk-label" id="node-editor-visibility-label">公开策略</span><div class="wsk-choice-row fa-checks" role="group" aria-labelledby="node-editor-visibility-label"><label class="wsk-choice"><input name="is_public" type="checkbox">公开此节点</label></div></div>
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">公开备注</span><textarea class="wsk-textarea" name="public_note" rows="3" maxlength="4096" placeholder="在公开节点页面显示"></textarea></label>
         <label class="wsk-field fa-settings-wide"><span class="wsk-label">私有备注</span><textarea class="wsk-textarea" name="private_note" rows="1" maxlength="4096" placeholder="仅管理员可见"></textarea></label>
       </div></fieldset>
@@ -16,7 +16,7 @@
         <label class="wsk-field"><span class="wsk-label">到期时间</span><input class="wsk-control" name="expires_at_ms" type="datetime-local" step="1" title="按浏览器时区显示"></label>
         <label class="wsk-field"><span class="wsk-label">周期额度（GiB）</span><input class="wsk-control" name="traffic_quota" inputmode="decimal" placeholder="留空表示无限流量" autocomplete="off"></label>
         <label class="wsk-field"><span class="wsk-label">计费类型</span><select class="wsk-control" name="traffic_mode"><option value="max">收发取较大值</option><option value="total">双向合计</option><option value="rx">仅接收</option><option value="tx">仅发送</option></select></label>
-        <label class="wsk-field fa-settings-wide"><span class="wsk-label">续费说明</span><textarea class="wsk-textarea" name="renewal_note" rows="2" maxlength="4096" placeholder="人工维护，不会自动续费"></textarea></label>
+        <label class="wsk-field fa-settings-wide"><span class="wsk-label">续费说明</span><textarea class="wsk-textarea" name="renewal_note" rows="2" maxlength="4096" placeholder="在公开节点页面显示，不会自动续费"></textarea></label>
         <div class="wsk-field fa-settings-wide"><span class="wsk-label">本周期已用</span><p id="settings-current" class="fa-editor-summary"></p></div>
       </div>
       <details class="fa-editor-advanced"><summary>高级设置 · 重置规则与用量校准</summary><div class="fa-settings-grid">

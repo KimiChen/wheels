@@ -88,7 +88,6 @@ type PublicNode struct {
 	LastSeen        *time.Time      `json:"last_seen"`
 	MetricsAt       *time.Time      `json:"metrics_at"`
 	IntervalSeconds int             `json:"interval_seconds"`
-	FRP             FRP             `json:"frp"`
 	Hardware        *PublicHardware `json:"hardware"`
 	Metrics         *PublicMetrics  `json:"metrics"`
 	PublicNote      string          `json:"public_note"`

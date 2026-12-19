@@ -4,7 +4,7 @@
 
 | 补丁 | 职责 |
 |---|---|
-| `0001-monitor-lifecycle.patch` | 两端配置段和生命周期、客户端只读状态、保留原生 reload 与禁用条目的统计 |
+| `0001-monitor-lifecycle.patch` | 两端配置段和生命周期，保留原生 reload |
 | `0002-storage-dependencies.patch` | SQLite 与内嵌 VictoriaMetrics 对应的 Go 模块和校验文件 |
 | `0003-persistence-shutdown.patch` | 监控启用时处理退出信号，关闭当前流量和可选时序存储 |
 | `0004-frps-observation.patch` | 从 frps 实际注册表取样，按每次代理登记累计连接和流量，附带入口和客户端上下线，含协议覆盖测试 |

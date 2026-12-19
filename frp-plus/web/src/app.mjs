@@ -95,7 +95,7 @@ function patchCard(card, node, now) {
   text("rx", bytes(decimal(metric.net_rx), true)); text("tx", bytes(decimal(metric.net_tx), true));
   const plan = planText(node.traffic_plan);
   text("traffic-capacity", plan.quota); text("traffic", plan.percent); meter("traffic", plan.meter);
-  const planTitle = node.traffic_plan ? `周期已用 ${plan.used} / ${plan.quota}` : "套餐未公开";
+  const planTitle = `周期已用 ${plan.used} / ${plan.quota}`;
   for (const key of ["traffic", "traffic-capacity"]) title(key, planTitle);
   const expiry = expiryText(node.billing?.expires_at_ms, now), expiryLabel = label("expiry");
   text("expiry", expiry);

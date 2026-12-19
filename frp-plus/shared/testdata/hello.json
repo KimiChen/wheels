@@ -37,11 +37,6 @@
         "value": "0.1.0-dev",
         "quality": "ok"
       }
-    },
-    "frp": {
-      "control_state": "disconnected",
-      "proxy_total": 2,
-      "proxy_running": 0
     }
   }
 }

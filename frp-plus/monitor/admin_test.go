@@ -88,7 +88,7 @@ func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 		expectStatus(t, private, 200)
 		data, _ = io.ReadAll(private.Body)
 		private.Body.Close()
-		return strings.Contains(string(data), `"hostname"`) && strings.Contains(string(data), `"frp_summary"`)
+		return strings.Contains(string(data), `"hostname"`)
 	})
 	for _, secret := range []string{"token_sha256", "raw_client_id", "local_target", "frp_binding", agent, admin, tokenHash(agent), tokenHash(admin)} {
 		if strings.Contains(string(data), secret) {
@@ -188,21 +188,19 @@ func TestStrictPrivateJSON(t *testing.T) {
 
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
 	s, _, _ := testAdmin(t)
-	report := fixture(t, "hello").Hello.FRP
 	raw, serverID := "example-client", "example-server"
 	online := true
 	count := "123"
 	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Counters: shared.ProxyCounters{RXBytes: &count}}}})
 	s.mu.Lock()
 	n := s.nodes["1"]
-	n.frp = report
 	n.conn = &websocket.Conn{}
 	n.metrics = fixture(t, "report-first").Report.Metrics
 	n.metricsAt = time.Now()
 	s.mu.Unlock()
 	out := s.snapshot(time.Now())
-	if out.Nodes[0].FRP != *report || len(s.adminSnapshot().FRP.Proxies) != 1 {
-		t.Fatalf("unexpected summary %+v", out.Nodes[0].FRP)
+	if len(s.adminSnapshot().FRP.Proxies) != 1 {
+		t.Fatal("the administrator snapshot lost the server observation")
 	}
 	data, _ := json.Marshal(out)
 	for _, private := range []string{raw, "secret-host", "192.0.2.44", "secret-tunnel"} {

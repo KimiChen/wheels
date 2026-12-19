@@ -159,12 +159,12 @@ API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发。管理
 [部署说明](../packaging/README.md#nginx-反代与来源限流)。来源限额不从转发头读取。程序保留 OAuth 回调出站请求的全站并发上限和 SSE 总并发限制；OAuth 的来源限额只由反代执行。模板未安装时，SSE 总量限制不能
 防止单一来源占满名额；多来源请求仍受全站容量上限约束。
 
-公开节点包括会话/新鲜度、硬件摘要、实时指标、`public_note`、`traffic_today` 和按公开
-策略裁剪的 `billing` / `traffic_plan`。费用默认不公开，套餐默认公开。`traffic_today`
+公开节点包括会话/新鲜度、硬件摘要、实时指标、`public_note`、`traffic_today`、
+`traffic_plan` 和 `billing`。费用、到期时间和续费说明都没填时不带 `billing`。`traffic_today`
 包含 `day/timezone/rx_bytes/tx_bytes`；`traffic_plan` 包含额度、类型、每月重置日、
 周期起止、RX/TX 和已用。系统累计仍在实时 metrics 中，FRP 流量保留自己的口径。
 `hardware` 只含 `os/arch/virt/cpu_name/cpu_cores/agent_version`，保留质量标记。
-地域主控不附带本地分组。Overview 对公开节点补充唯一的地域标签。`frp` 只保留主机自报的 `control_state`、`proxy_total`、`proxy_running`。
+地域主控不附带本地分组。Overview 对公开节点补充唯一的地域标签。
 
 公开投影不含私有备注、主机名、IP、精确内核、boot/interface 标识、FRP 身份/目标和凭据。
 实时 uint64 和流量字节值使用十进制字符串，缺样为 null。费用是管理员填写的一段文字，原样下发。

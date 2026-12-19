@@ -44,7 +44,6 @@ type node struct {
 	facts               *shared.Facts
 	network             shared.NetworkSnapshot
 	metrics             *shared.Metrics
-	frp                 *shared.FRP
 }
 
 type Service struct {
@@ -388,7 +387,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	// The egress of the previous session may no longer hold; the agent sends
 	// its current one right after the handshake.
 	n.network = shared.NetworkSnapshot{}
-	n.frp = hello.FRP
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
 	if old != nil {
@@ -498,7 +496,6 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		if report.Facts != nil {
 			n.facts = report.Facts
 		}
-		n.frp = report.FRP
 		s.mu.Unlock()
 	}
 }
@@ -529,19 +526,15 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 		if config == nil {
 			continue
 		}
-		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds, FRP: shared.FRP{ControlState: "unknown"}}
+		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
 		p.AccountingState = "ready"
 		if s.control != nil && !s.control.Healthy() {
 			p.AccountingState = "degraded"
 		}
 		p.PublicNote = config.PublicNote
 		p.TrafficToday = todayDTO(config, now, s.location)
-		if private || config.PublishBilling {
-			p.Billing = billingDTO(config)
-		}
-		if private || config.PublishTrafficPlan {
-			p.TrafficPlan = planDTO(config)
-		}
+		p.Billing = billingDTO(config)
+		p.TrafficPlan = planDTO(config)
 		if n.facts != nil {
 			p.Hardware = &PublicHardware{
 				OS: n.facts.OS, Arch: n.facts.Arch, Virt: n.facts.Virt,
@@ -570,9 +563,6 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 			if now.Sub(n.metricsAt) > age {
 				p.Freshness = "stale"
 			}
-		}
-		if n.frp != nil {
-			p.FRP = *n.frp
 		}
 		out.Nodes = append(out.Nodes, p)
 	}

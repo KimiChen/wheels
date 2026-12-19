@@ -266,11 +266,13 @@ func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 func TestBillingPublicAllowlist(t *testing.T) {
 	s, _, _ := testAdmin(t)
 	ctx := context.Background()
+	if data, _ := json.Marshal(s.snapshot(time.Now())); strings.Contains(string(data), `"billing"`) {
+		t.Fatal("a node without billing published an empty block")
+	}
 	n, _ := s.control.Get(ctx, "1")
 	cfg := n.NodeConfig
 	cfg.Price = "88 USD / year"
 	cfg.PrivateNote = "never-public"
-	cfg.PublishBilling = true
 	if _, err := s.control.UpdateNode(ctx, "1", cfg, nil, false, n.ConfigRevision); err != nil {
 		t.Fatal(err)
 	}

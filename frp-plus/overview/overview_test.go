@@ -689,7 +689,6 @@ func TestPublicProjectionHidesPrivateFields(t *testing.T) {
         "public_note":"visible","private_note":"secret","token":"secret",
         "hardware":{"hostname":"secret","ip":"secret"},
         "metrics":{"boot_id":"secret","net_rx_total":{"value":"9007199254740993","quality":"ok","private":"secret"}},
-        "frp":{"control_state":"connected","proxies":[{"name":"secret"}]},
         "traffic_plan":{"mode":"sum","private":"secret"},"billing":{"price":"88 USD","private":"secret"}}`
 	view, err := transform(2, "地域", []byte(snapshotJSON(first)))
 	if err != nil || view.count != 1 {

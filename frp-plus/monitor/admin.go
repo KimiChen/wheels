@@ -178,7 +178,6 @@ type adminNode struct {
 	MetricsAt       *time.Time             `json:"metrics_at"`
 	IntervalSeconds int                    `json:"interval_seconds"`
 	Metrics         *PublicMetrics         `json:"metrics"`
-	FRPSummary      shared.FRP             `json:"frp_summary"`
 	Facts           *shared.Facts          `json:"facts"`
 	Network         shared.NetworkSnapshot `json:"network"`
 	Settings        *nodeSettings          `json:"settings"`
@@ -262,7 +261,7 @@ func (s *Service) adminSnapshotLocked() adminSnapshot {
 		if n == nil {
 			continue
 		}
-		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, FRPSummary: p.FRP, Facts: n.facts, Network: n.network, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
+		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, Metrics: p.Metrics, Facts: n.facts, Network: n.network, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		if configs := s.configs.Load(); configs != nil {
 			if config := (*configs)[p.ID]; config != nil {
 				row.Settings = &nodeSettings{config.NodeConfig, config.ConfigRevision}

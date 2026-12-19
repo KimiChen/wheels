@@ -61,7 +61,7 @@ export function planText(plan) {
   const percent = tenths === null ? UNKNOWN : `${tenths / 10n}.${tenths % 10n}%`;
   return {used: bytes(used), quota: unlimited ? "∞" : bytes(quota), percent,
     meter: tenths === null ? null : Number(tenths > 1000n ? 1000n : tenths) / 10,
-    note: plan ? `${trafficModes[plan.mode] ?? "未知类型"} · 每月 ${plan.reset_day} 日重置` : "套餐未公开"};
+    note: plan ? `${trafficModes[plan.mode] ?? "未知类型"} · 每月 ${plan.reset_day} 日重置` : "套餐数据暂不可用"};
 }
 
 // Values are read from the form before controls are disabled by a mutation.
@@ -75,7 +75,7 @@ export function settingsRequest(values, revision) {
   const expires = values.expires_at_ms === "" ? null : new Date(values.expires_at_ms).getTime();
   if (expires !== null && !Number.isSafeInteger(expires)) throw new Error("到期时间无效。");
   const result = {config_revision: revision, name, public_note: values.public_note, private_note: values.private_note,
-    is_public: Boolean(values.is_public), publish_billing: Boolean(values.publish_billing), publish_traffic_plan: Boolean(values.publish_traffic_plan),
+    is_public: Boolean(values.is_public),
     price: values.price.trim(), expires_at_ms: expires, renewal_note: values.renewal_note,
     traffic_quota_bytes: values.traffic_quota.trim() === "" ? null : gibBytes(values.traffic_quota), traffic_mode: values.traffic_mode,
     traffic_reset_day: resetDay};

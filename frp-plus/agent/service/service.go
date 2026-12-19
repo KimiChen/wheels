@@ -48,7 +48,6 @@ type sampler interface {
 type observation struct {
 	facts      shared.Facts
 	metrics    shared.Metrics
-	frp        *shared.FRP
 	generation uint64
 }
 type addressWorker interface {
@@ -66,7 +65,6 @@ type Service struct {
 	token           string
 	dialer          websocket.Dialer
 	collector       sampler
-	snapshot        func() shared.FRP
 	mu              sync.Mutex
 	latest          observation
 	addresses       addressWorker
@@ -84,7 +82,7 @@ type Service struct {
 	connectWarn     warnEvery
 }
 
-func Start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP) (*Service, error) {
+func Start(ctx context.Context, cfg shared.AgentConfig) (*Service, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -92,10 +90,10 @@ func Start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 	if err != nil {
 		return nil, errors.New("telemetry collector unavailable")
 	}
-	return start(ctx, cfg, snapshot, c)
+	return start(ctx, cfg, c)
 }
 
-func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.FRP, c sampler, workers ...addressWorker) (*Service, error) {
+func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...addressWorker) (*Service, error) {
 	token, err := readToken(cfg.TokenFile)
 	if err != nil {
 		return nil, err
@@ -105,7 +103,7 @@ func start(ctx context.Context, cfg shared.AgentConfig, snapshot func() shared.F
 		return nil, errors.New("telemetry CA unavailable")
 	}
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, snapshot: snapshot, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
+	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
 	s.addresses = address.New(cfg.PublicIP)
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
@@ -164,7 +162,7 @@ func (s *Service) Close() {
 	}
 }
 func (s *Service) sample() {
-	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), frp: s.frpSnapshot()}
+	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics()}
 	if value.facts.Validate() != nil || value.metrics.Validate() != nil {
 		if s.sampleWarn.allow(time.Now(), 5*time.Minute) {
 			log.Warnf("frp-plus telemetry keeps dropping invalid local samples")
@@ -180,13 +178,6 @@ func (s *Service) sample() {
 	case s.notify <- struct{}{}:
 	default:
 	}
-}
-func (s *Service) frpSnapshot() *shared.FRP {
-	if s.snapshot == nil {
-		return nil
-	}
-	got := s.snapshot()
-	return &got
 }
 
 func (s *Service) sampleLoop() {
@@ -319,7 +310,7 @@ func (s *Service) connect() (bool, bool) {
 	}()
 	c.SetReadLimit(shared.MaxFrameBytes)
 	current := s.current()
-	hello := shared.Hello{Schema: shared.SchemaVersion, Facts: current.facts, FRP: current.frp}
+	hello := shared.Hello{Schema: shared.SchemaVersion, Facts: current.facts}
 	if writeFrame(c, "hello", "hello", hello) != nil {
 		return false, false
 	}
@@ -356,7 +347,7 @@ func (s *Service) connect() (bool, bool) {
 	var lastGeneration, lastNetworkGeneration uint64
 	send := func() bool {
 		if latest := s.current(); latest.generation != lastGeneration {
-			if writeFrame(c, "report", "", shared.Report{Facts: &latest.facts, Metrics: &latest.metrics, FRP: latest.frp}) != nil {
+			if writeFrame(c, "report", "", shared.Report{Facts: &latest.facts, Metrics: &latest.metrics}) != nil {
 				return false
 			}
 			lastGeneration = latest.generation

@@ -129,8 +129,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 	if err := os.WriteFile(cfg.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	summary := shared.FRP{ControlState: "connected", ProxyTotal: 2, ProxyRunning: 1}
-	s, err := start(context.Background(), cfg, func() shared.FRP { return summary }, samples)
+	s, err := start(context.Background(), cfg, samples)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +143,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 			return nil
 		}
 	}
-	first := take()
+	take()
 	for i := 0; i < 100; i++ {
 		s.sample()
 	}
@@ -152,7 +151,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 		t.Fatal("latest notification queue grew")
 	}
 	second := take()
-	if connections.Load() != 2 || *first.FRP != summary || *second.FRP != summary || *second.Metrics.Uptime.Value < 101 {
+	if connections.Load() != 2 || *second.Metrics.Uptime.Value < 101 {
 		t.Fatalf("reconnect did not send newest sample: %+v", second)
 	}
 	if bad.Load() {
@@ -164,7 +163,7 @@ func TestClientRejectsUntrustedTLS(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("untrusted TLS reached HTTP handler") }))
 	defer server.Close()
 	cfg.Endpoint = "wss" + strings.TrimPrefix(server.URL, "https") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +222,7 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 	defer mon.Close()
 	cfg.Endpoint = "wss://" + mon.Address() + "/agent/v1/ws"
 	cfg.CAFile = certFile
-	agent, err := start(context.Background(), cfg, nil, fixtures(t))
+	agent, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +284,7 @@ func TestSlowSamplingStillHeartbeats(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +303,7 @@ func TestTokenPermissionsAndCloseDuringOutage(t *testing.T) {
 	}
 	os.Chmod(cfg.TokenFile, 0600)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,13 +317,13 @@ func TestTokenPermissionsAndCloseDuringOutage(t *testing.T) {
 func TestStartUsesPlatformCollector(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := Start(context.Background(), cfg, nil)
+	s, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
 	cfg.Enabled = false
-	if s, err := Start(context.Background(), cfg, nil); s != nil || err != nil {
+	if s, err := Start(context.Background(), cfg); s != nil || err != nil {
 		t.Fatalf("disabled telemetry started: %v", err)
 	}
 }
@@ -346,7 +345,7 @@ func TestSlowCollectorDoesNotBlockStartOrShutdown(t *testing.T) {
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
 	unblock := make(chan struct{})
 	begin := time.Now()
-	s, err := start(context.Background(), cfg, nil, slowSampler{unblock, fixtures(t)})
+	s, err := start(context.Background(), cfg, slowSampler{unblock, fixtures(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +367,7 @@ func TestSlowCollectorDoesNotBlockStartOrShutdown(t *testing.T) {
 func TestCollectorPanicIsLocal(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, panicSampler{fixtures(t)})
+	s, err := start(context.Background(), cfg, panicSampler{fixtures(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +426,7 @@ func TestPinnedCARejectsOtherIssuers(t *testing.T) {
 	if err := os.WriteFile(cfg.CAFile, pinnedPEM, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +464,7 @@ func TestShortSessionsKeepBackingOff(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +503,7 @@ func TestStableSessionsResetBackoff(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +560,7 @@ func TestNegotiatedIntervalReplacesPendingLongTimer(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}

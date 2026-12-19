@@ -65,8 +65,9 @@ def run(agent, server, overview, timeout, browser):
             secrets.extend([private, (folder / "agent.token").read_text().strip(),
                             (folder / "frp.token").read_text().strip(), "local-demo"])
             with closing(sqlite3.connect(folder / "control.sqlite")) as db, db:
-                db.execute("UPDATE nodes SET private_note=?,public_note=?,publish_billing=?,publish_traffic_plan=?",
-                           (private, f"public-{number}", int(index == 0), int(index != 1)))
+                # Only the first region fills in billing; a node without any shows none.
+                db.execute("UPDATE nodes SET private_note=?,public_note=?,price=?",
+                           (private, f"public-{number}", "88 USD" if index == 0 else ""))
             regions.append({"id": number, "name": name, "endpoint": f"https://{LOOPBACK}:{web_port}",
                             "caFile": str(folder / "local.crt")})
             control.close()
@@ -106,7 +107,7 @@ def run(agent, server, overview, timeout, browser):
             for index, row in enumerate(snapshot["nodes"]):
                 if (row["groups"] != [{"id": str(index+1), "name": names[index]}] or
                         row["public_note"] != f"public-{index+1}" or
-                        ("billing" in row) != (index == 0) or ("traffic_plan" in row) != (index != 1)):
+                        ("billing" in row) != (index == 0) or "traffic_plan" not in row):
                     raise SmokeFailure("regional public fields or filters differ")
         for key in keys:
             code, _, raw = api.get(f"/api/public/v1/nodes/{key}/history?window=6h")

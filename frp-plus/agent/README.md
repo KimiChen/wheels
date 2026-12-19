@@ -26,7 +26,7 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰�
 
 ## 原生配置与监控
 
-Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 仅保留只读运行状态，主控中的主机摘要显示是否连接、代理总数和运行数。客户端上报不决定当前 frps 代理的归属。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
+Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 不读取也不上报它们的状态。frps 上的连接和代理由主控独立观测，不和节点对应。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
 
 ## 出口地址
 
@@ -108,6 +108,6 @@ statfs，避免远程存储阻塞；本地内核 I/O 不保证硬超时。服务
 `FRP_MONITOR_COLLECT_FIXTURES` 为它的绝对路径，不复制第二份。补充测试覆盖错误恢复、
 缺失数据、范围/时钟/重启变化、地址优先级、饱和、并发及非 Linux 合法输出。
 
-生命周期在首次 FRP 登录前启动，每进程仅一个实例，reload 更新配置快照。
+生命周期在首次 FRP 登录前启动，每进程仅一个实例。
 默认每秒采样，经独立 WSS 主动上报；无 Proxy 或 FRP 登录失败也能采集。
 协议见 [shared](../shared/README.md)。

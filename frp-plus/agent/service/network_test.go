@@ -82,7 +82,7 @@ func TestDisabledDiscoverySendsNoAddressFrame(t *testing.T) {
 	defer server.Close()
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestSlowAddressRequestDoesNotBlockMetricsAndCloseCancelsIt(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	cfg.PublicIP = &shared.PublicIPConfig{Enabled: true}
-	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
+	s, err := start(context.Background(), cfg, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 	worker := &testAddressWorker{}
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
+	s, err := start(context.Background(), cfg, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	worker := &testAddressWorker{value: networkReady("1.1.1.1")}
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, nil, fixtures(t), worker)
+	s, err := start(context.Background(), cfg, fixtures(t), worker)
 	if err != nil {
 		t.Fatal(err)
 	}

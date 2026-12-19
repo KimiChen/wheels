@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const columns = `id,name,public_note,private_note,is_public,publish_billing,publish_traffic_plan,
+const columns = `id,name,public_note,private_note,is_public,
 price,expires_at_ms,renewal_note,traffic_quota_bytes,traffic_mode,
 traffic_reset_day,traffic_period_start_at_ms,
 traffic_period_end_at_ms,traffic_period_rx_bytes,traffic_period_tx_bytes,traffic_adjustment_bytes,
@@ -23,7 +23,7 @@ type scanner interface{ Scan(...any) error }
 
 func scanNode(row scanner) (*Node, error) {
 	n := new(Node)
-	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic, &n.PublishBilling, &n.PublishTrafficPlan,
+	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic,
 		&n.Price, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
 		&n.TrafficResetDay, &n.TrafficPeriodStartAtMS,
 		&n.TrafficPeriodEndAtMS, &n.TrafficPeriodRXBytes, &n.TrafficPeriodTXBytes, &n.TrafficAdjustmentBytes,
@@ -44,7 +44,7 @@ func readNode(tx *sql.Tx, id string) (*Node, error) {
 }
 
 func nodeArgs(n *Node) []any {
-	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic, n.PublishBilling, n.PublishTrafficPlan,
+	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic,
 		n.Price, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
 		n.TrafficResetDay, n.TrafficPeriodStartAtMS,
 		n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes,

@@ -99,16 +99,10 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 本目录只验证表示与范围，不实现 CPU、内存、磁盘、网卡算法。算法与覆盖范围以
 根 README 及 `tests/fixtures/collect/` 为准。
 
-## FRP 摘要
+## frpc 状态
 
-`frp` 可附在 hello/report 上，只有三个值：
-
-- `control_state`：`unknown/connecting/connected/disconnected/error`。
-- `proxy_total`：本机配置的代理数，包括被禁用或未列入 `start` 的。
-- `proxy_running`：已启用且处于运行状态的代理数，不超过 `proxy_total`。
-
-代理的名称、类型和本地目标留在 Agent 本机，不上报。摘要不声明主机对应哪个 frps 客户端；
-原生注册表与代理计数由主控在本机 frps 上独立采集。公开数据里的 `frp` 就是这三个值。
+hello 和 report 不带 frpc 的任何状态：代理的名称、类型、数量和控制连接是否连上都留在
+Agent 本机。实际连接、代理和流量由主控在本机 frps 上独立采集，不和节点对应。
 
 ## JSON、大小限制与浏览器边界
 
