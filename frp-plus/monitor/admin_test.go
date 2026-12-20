@@ -178,7 +178,11 @@ func TestNodeKeepsItsStateAcrossSettingsAndLosesItWithTheToken(t *testing.T) {
 	cookie, session := login(t, s, admin)
 	c := dial(t, s, agent)
 	deliver(t, s, c, "report", fixture(t, "report-first").Report)
-	state := func() PublicNode { return s.snapshotFor(time.Now(), true).Nodes[0] }
+	state := func() PublicNode {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.publicNode(s.nodes["1"], time.Now())
+	}
 	n, err := s.control.Get(context.Background(), "1")
 	if err != nil {
 		t.Fatal(err)

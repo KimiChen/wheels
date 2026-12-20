@@ -533,59 +533,64 @@ type PublicSnapshot struct {
 	GeneratedAt time.Time    `json:"generated_at"`
 }
 
-func (s *Service) snapshot(now time.Time) PublicSnapshot { return s.snapshotFor(now, false) }
-func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
+// snapshot holds the published nodes only.
+func (s *Service) snapshot(now time.Time) PublicSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC()}
 	for _, n := range s.nodes {
-		config := n.config
-		// The public snapshot holds the published nodes, the private one all.
-		if !private && !config.IsPublic {
-			continue
+		if n.config.IsPublic {
+			out.Nodes = append(out.Nodes, s.publicNode(n, now))
 		}
-		p := PublicNode{ID: config.ID, Name: config.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
-		p.AccountingState = "ready"
-		if s.control != nil && !s.control.Healthy() {
-			p.AccountingState = "degraded"
-		}
-		p.PublicNote = config.PublicNote
-		p.TrafficToday = todayDTO(config, now, s.location)
-		p.Billing = billingDTO(config)
-		p.TrafficPlan = planDTO(config)
-		if n.facts != nil {
-			p.Hardware = &PublicHardware{
-				OS: n.facts.OS, Arch: n.facts.Arch, Virt: n.facts.Virt,
-				CPUName: n.facts.CPUName, CPUCores: n.facts.CPUCores,
-				AgentVersion: n.facts.AgentVersion,
-			}
-		}
-		if n.seen {
-			p.Session = "offline"
-			if n.conn != nil {
-				p.Session = "online"
-			}
-			v := n.lastSeen.UTC()
-			p.LastSeen = &v
-		}
-		if n.metrics != nil {
-			m := n.metrics.Public()
-			p.Metrics = &m
-			v := n.metricsAt.UTC()
-			p.MetricsAt = &v
-			p.Freshness = "fresh"
-			age := time.Duration(s.cfg.ReportIntervalSeconds*3) * time.Second
-			if age < 10*time.Second {
-				age = 10 * time.Second
-			}
-			if now.Sub(n.metricsAt) > age {
-				p.Freshness = "stale"
-			}
-		}
-		out.Nodes = append(out.Nodes, p)
 	}
 	sort.Slice(out.Nodes, func(i, j int) bool { return nodeIDLess(out.Nodes[i].ID, out.Nodes[j].ID) })
 	return out
+}
+
+// publicNode is the one place that decides what visitors see of a node. The
+// administrators' row starts from these values and adds the private ones, so
+// nothing reaches a visitor that is not written here. Caller holds s.mu.
+func (s *Service) publicNode(n *node, now time.Time) PublicNode {
+	config := n.config
+	p := PublicNode{ID: config.ID, Name: config.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
+	p.AccountingState = "ready"
+	if s.control != nil && !s.control.Healthy() {
+		p.AccountingState = "degraded"
+	}
+	p.PublicNote = config.PublicNote
+	p.TrafficToday = todayDTO(config, now, s.location)
+	p.Billing = billingDTO(config)
+	p.TrafficPlan = planDTO(config)
+	if n.facts != nil {
+		p.Hardware = &PublicHardware{
+			OS: n.facts.OS, Arch: n.facts.Arch, Virt: n.facts.Virt,
+			CPUName: n.facts.CPUName, CPUCores: n.facts.CPUCores,
+			AgentVersion: n.facts.AgentVersion,
+		}
+	}
+	if n.seen {
+		p.Session = "offline"
+		if n.conn != nil {
+			p.Session = "online"
+		}
+		v := n.lastSeen.UTC()
+		p.LastSeen = &v
+	}
+	if n.metrics != nil {
+		m := n.metrics.Public()
+		p.Metrics = &m
+		v := n.metricsAt.UTC()
+		p.MetricsAt = &v
+		p.Freshness = "fresh"
+		age := time.Duration(s.cfg.ReportIntervalSeconds*3) * time.Second
+		if age < 10*time.Second {
+			age = 10 * time.Second
+		}
+		if now.Sub(n.metricsAt) > age {
+			p.Freshness = "stale"
+		}
+	}
+	return p
 }
 func publicHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")

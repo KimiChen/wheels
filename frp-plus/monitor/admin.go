@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -196,22 +197,20 @@ func (s *Service) adminSnapshot() adminSnapshot {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	now := time.Now()
-	public := s.snapshotFor(now, true)
-	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready"}
+	out := adminSnapshot{GeneratedAt: now.UTC(), CredentialsState: "ready"}
 	if s.credentialError.Load() {
 		out.CredentialsState = "degraded"
 	}
 	s.mu.Lock()
-	for _, p := range public.Nodes {
-		n := s.nodes[p.ID]
-		if n == nil {
-			continue
-		}
+	out.Nodes = make([]adminNode, 0, len(s.nodes))
+	for _, n := range s.nodes {
+		p := s.publicNode(n, now)
 		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, AccountingState: p.AccountingState, Metrics: p.Metrics, Facts: n.facts, Network: n.network, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		row.Settings = &nodeSettings{n.config.NodeConfig, n.config.ConfigRevision}
 		out.Nodes = append(out.Nodes, row)
 	}
 	s.mu.Unlock()
+	sort.Slice(out.Nodes, func(i, j int) bool { return nodeIDLess(out.Nodes[i].ID, out.Nodes[j].ID) })
 	out.FRP = s.currentServerSnapshot(now)
 	return out
 }
