@@ -148,7 +148,7 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 		t.Fatalf("last credential revoke: %v", err)
 	}
 	expectStatus(t, adminRequest(t, s, "GET", "/api/public/v1/nodes/1/history", "", nil, "", nil), 404)
-	if len(s.public.Load().Nodes) != 0 {
+	if publicNodes(t, s) != 0 {
 		t.Fatal("revoked node remains publicly cached")
 	}
 	response = adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement","frp_binding":{"server_id":"example","user":"public-user","raw_client_id":"stable-client"}}`, cookie, session.CSRF, nil)

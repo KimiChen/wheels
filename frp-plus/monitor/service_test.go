@@ -65,6 +65,18 @@ func dial(t *testing.T, s *Service, token string) *websocket.Conn {
 	return c
 }
 
+// publicNodes counts the nodes visitors are currently served.
+func publicNodes(t *testing.T, s *Service) int {
+	t.Helper()
+	var snapshot struct {
+		Nodes []json.RawMessage `json:"nodes"`
+	}
+	if err := json.Unmarshal(*s.publicJSON.Load(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return len(snapshot.Nodes)
+}
+
 // deliver sends one frame and waits until the monitor has handled it.
 func deliver(t *testing.T, s *Service, c *websocket.Conn, method string, p any) {
 	t.Helper()
@@ -357,10 +369,6 @@ func TestPublishedSnapshotSharesEncodedBytes(t *testing.T) {
 	cached := s.publicJSON.Load()
 	if cached == nil {
 		t.Fatal("publish did not cache encoded bytes")
-	}
-	want, err := json.Marshal(s.public.Load())
-	if err != nil || string(*cached) != string(want) {
-		t.Fatal("cached bytes diverge from published snapshot")
 	}
 	before := *cached
 	r, err := http.Get("http://" + s.Address() + "/api/public/v1/nodes")

@@ -267,8 +267,8 @@ func TestTransform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.count != 2 {
-		t.Fatalf("count = %d", snapshot.count)
+	if len(snapshot.visible) != 2 {
+		t.Fatalf("count = %d", len(snapshot.visible))
 	}
 	var live, stale []mergedNode
 	if err := json.Unmarshal([]byte("["+string(snapshot.live)+"]"), &live); err != nil {
@@ -293,7 +293,7 @@ func TestTransform(t *testing.T) {
 	}
 
 	empty, err := transform(3, "香港", []byte(snapshotJSON()))
-	if err != nil || empty.count != 0 || len(empty.live) != 0 {
+	if err != nil || len(empty.visible) != 0 || len(empty.live) != 0 {
 		t.Fatalf("empty snapshot: %+v, %v", empty, err)
 	}
 
@@ -691,8 +691,8 @@ func TestPublicProjectionHidesPrivateFields(t *testing.T) {
         "metrics":{"boot_id":"secret","net_rx_total":{"value":"9007199254740993","quality":"ok","private":"secret"}},
         "traffic_plan":{"mode":"sum","private":"secret"},"billing":{"price":"88 USD","private":"secret"}}`
 	view, err := transform(2, "地域", []byte(snapshotJSON(first)))
-	if err != nil || view.count != 1 {
-		t.Fatalf("count=%d err=%v", view.count, err)
+	if err != nil || len(view.visible) != 1 {
+		t.Fatalf("count=%d err=%v", len(view.visible), err)
 	}
 	for _, b := range [][]byte{view.live, view.stale} {
 		data := string(b)

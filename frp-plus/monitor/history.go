@@ -82,16 +82,8 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	query := r.URL.Query()
-	window := query.Get("window")
-	if window == "" {
-		window = "1h"
-	}
-	b, valid := shared.HistoryWindows[window]
-	// window is the only parameter. Anything else is refused instead of being
-	// silently ignored, so a mistyped name cannot pass for the default window.
-	given := query["window"]
-	if !valid || len(given) > 1 || len(query) != len(given) {
+	window, b, ok := shared.ParseHistoryWindow(r.URL.Query())
+	if !ok {
 		http.Error(w, "invalid history window", http.StatusBadRequest)
 		return
 	}

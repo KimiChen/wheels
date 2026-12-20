@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -137,4 +138,18 @@ type PublicHistory struct {
 	StepSeconds int64          `json:"step_seconds"`
 	Storage     StorageState   `json:"storage"`
 	Points      []HistoryPoint `json:"points"`
+}
+
+// ParseHistoryWindow reads the query of a public history request. window is
+// the only parameter and an absent one means one hour. Anything else is refused
+// instead of being silently ignored, so a mistyped name cannot pass for the
+// default window.
+func ParseHistoryWindow(query url.Values) (string, HistoryWindow, bool) {
+	name := query.Get("window")
+	if name == "" {
+		name = "1h"
+	}
+	given := query["window"]
+	window, valid := HistoryWindows[name]
+	return name, window, valid && len(given) <= 1 && len(query) == len(given)
 }

@@ -76,7 +76,6 @@ type Service struct {
 	rateMu          sync.Mutex
 	rateTokens      float64
 	rateAt          time.Time
-	public          atomic.Pointer[PublicSnapshot]
 	publicJSON      atomic.Pointer[[]byte]
 	publishMu       sync.Mutex
 	control         *control.Store
@@ -615,12 +614,9 @@ func (s *Service) handleNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
-	// Reuse the encoding produced at publish time instead of marshaling per request.
-	if data := s.publicJSON.Load(); data != nil {
-		_, _ = w.Write(*data)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(s.public.Load())
+	// Reuse the encoding produced at publish time instead of marshaling per
+	// request. New publishes before the listener serves, so it is always set.
+	_, _ = w.Write(*s.publicJSON.Load())
 }
 func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 	publicHeaders(w)
@@ -637,16 +633,14 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 // overwrite the immediate post-revocation snapshot in the public cache.
 // The snapshot is encoded once here; the public API and every public SSE
 // client reuse the cached bytes. A marshal failure (none of the DTOs can
-// produce one) keeps the previous consistent snapshot/bytes pair.
+// produce one) keeps the previous bytes.
 func (s *Service) publishSnapshot(now time.Time) {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
-	next := s.snapshot(now)
-	data, err := json.Marshal(next)
+	data, err := json.Marshal(s.snapshot(now))
 	if err != nil {
 		return
 	}
-	s.public.Store(&next)
 	s.publicJSON.Store(&data)
 }
 

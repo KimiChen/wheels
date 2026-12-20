@@ -175,7 +175,7 @@ func (r *region) view(staleAfter time.Duration) ([]byte, regionStatus) {
 		return nil, status
 	}
 	at := r.received.UTC()
-	status.LastSnapshotAt, status.Nodes = &at, r.snapshot.count
+	status.LastSnapshotAt, status.Nodes = &at, len(r.snapshot.visible)
 	source := r.snapshot.generated
 	status.SourceGeneratedAt = &source
 	// time.Since uses the monotonic reading, so a wall-clock step cannot make

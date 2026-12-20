@@ -79,7 +79,6 @@ type regionalSnapshot struct {
 	visible   map[string]struct{} // immutable set of global IDs, used to gate history
 	live      []byte              // comma-separated node objects while the monitor answers
 	stale     []byte              // the same nodes relabelled once the monitor stopped answering
-	count     int
 }
 
 type groupRef struct {
@@ -158,5 +157,5 @@ func transform(regionID int, name string, body []byte) (regionalSnapshot, error)
 		live.Write(current)
 		stale.Write(outdated)
 	}
-	return regionalSnapshot{live: live.Bytes(), stale: stale.Bytes(), count: len(seen), visible: seen, generated: generated.UTC()}, nil
+	return regionalSnapshot{live: live.Bytes(), stale: stale.Bytes(), visible: seen, generated: generated.UTC()}, nil
 }

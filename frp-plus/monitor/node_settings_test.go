@@ -76,7 +76,7 @@ func TestNodeSettingsCalibrationVisibilityAndRevision(t *testing.T) {
 	settings.IsPublic = false
 	settings.PrivateNote = "private-billing-note"
 	expectStatus(t, patch(settings, nil), 200)
-	if len(s.public.Load().Nodes) != 0 || len(s.adminSnapshot().Nodes) != 1 {
+	if publicNodes(t, s) != 0 || len(s.adminSnapshot().Nodes) != 1 {
 		t.Fatal("visibility did not take effect")
 	}
 	expectStatus(t, adminRequest(t, s, "GET", "/api/public/v1/nodes/1/history", "", nil, "", nil), 404)
@@ -249,7 +249,7 @@ func TestCommittedRevocationRefreshFailureClosesOldSession(t *testing.T) {
 	s.control.Close()
 	s.refreshCommitted()
 	s.configMu.Unlock()
-	if !s.credentialError.Load() || len(s.public.Load().Nodes) != 0 {
+	if !s.credentialError.Load() || publicNodes(t, s) != 0 {
 		t.Fatal("stale authorization survived failed refresh")
 	}
 	c.SetReadDeadline(time.Now().Add(time.Second))
