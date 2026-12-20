@@ -212,14 +212,32 @@ def render_telemetry(config, directory, *, endpoint, ca_file="", allow_insecure_
             + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
 
 
+def new_directory(destination: Path, write):
+    """Write a new directory beside its final place, then move it there in one step.
+
+    A failed write leaves nothing behind and never touches an existing directory."""
+    if destination.exists() or not destination.parent.is_dir():
+        raise ValueError("destination must be new, with an existing parent directory")
+    stage = Path(tempfile.mkdtemp(prefix=".frp-init-", dir=destination.parent))
+    try:
+        write(stage, destination)
+        if destination.exists():
+            raise ValueError("destination already exists")
+        os.rename(stage, destination)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+    return destination
+
+
 def initialize(destination: Path, *, plain_http=False, config=None):
     c = settings() if config is None else config
     if destination.exists():
         raise ValueError("demo directory exists; use it or select another --directory")
+    # Unlike a deployment, the demo may create the folders above its directory.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".init-", dir=destination.parent))
-    staging.chmod(0o700)
-    try:
+
+    def write(staging, _):
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         private(staging / "agent.token", token + "\n")
         private(staging / "frp.token", secrets.token_hex(32) + "\n")
@@ -245,12 +263,7 @@ def initialize(destination: Path, *, plain_http=False, config=None):
             + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
                 ca_file="" if plain_http else "local.crt", allow_insecure_loopback=plain_http))
         private(staging / "installation.json", installation_metadata(["server", "agent"]))
-        os.rename(staging, destination)
-    finally:
-        # Remove only files created by this failed initialization, never an existing installation.
-        if staging.exists():
-            shutil.rmtree(staging)
-    return destination
+    return new_directory(destination, write)
 
 
 def main():

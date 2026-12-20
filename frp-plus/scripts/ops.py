@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from local import (private, read_private, settings, control_database, github_config,
                    _history_directory, toml_value, render_auth, render_monitor, render_telemetry,
-                   installation_metadata)
+                   installation_metadata, new_directory)
 
 FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'agent.token',
                    'local.crt', 'local.key', 'tls.crt', 'tls.key', 'ca.crt',
@@ -55,22 +55,6 @@ def literal(value, name, maximum=128, empty=False):
     return toml_value(value)
 
 
-def new_directory(value, write):
-    destination = absolute_path(value)
-    if destination.exists() or not destination.parent.is_dir():
-        raise ValueError('destination must be new, with an existing parent directory')
-    stage = Path(tempfile.mkdtemp(prefix='.frp-init-', dir=destination.parent))
-    try:
-        write(stage, destination)
-        if destination.exists():
-            raise ValueError('destination already exists')
-        os.rename(stage, destination)
-    finally:
-        if stage.exists():
-            shutil.rmtree(stage)
-    return destination
-
-
 def server_init(args):
     config = settings()
     literal(args.server_id, 'server ID')
@@ -91,7 +75,7 @@ def server_init(args):
                 + render_auth(final) + render_monitor(config, final, bind=address, server_id=args.server_id,
                     cert_file="tls.crt", key_file="tls.key", oauth=oauth))
         private(stage / 'installation.json', installation_metadata(['server']))
-    return new_directory(args.directory, write)
+    return new_directory(absolute_path(args.directory), write)
 
 
 def agent_init(args):
@@ -122,7 +106,7 @@ def agent_init(args):
         if ca:
             private(stage / 'ca.crt', ca.decode('utf-8'))
         private(stage / 'installation.json', installation_metadata(['agent']))
-    return new_directory(args.directory, write)
+    return new_directory(absolute_path(args.directory), write)
 
 
 def installation_files(folder, reference_directory=None):
@@ -324,7 +308,7 @@ def restore(archive_path, directory):
                 path.write_text(text, encoding='utf-8')
         (stage / 'BACKUP.json').unlink()
         installation_files(stage, final)
-    return new_directory(directory, write)
+    return new_directory(absolute_path(directory), write)
 
 
 def systemd_unit(role, directory, binary_directory, user='frp-plus'):
