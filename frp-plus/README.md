@@ -148,7 +148,7 @@ Max 对整周期累计收发取较大值。手工校准不改原始 RX/TX、今�
 
 ## 多地域部署
 
-方案覆盖六个地域：广州、香港、东京、圣何塞、伦敦、新加坡。每个地域一台独立主控，另外单独准备一台 Overview，共七台机器；现有设备池只运行 Agent 和原有业务。每个地域有独立的控制库、历史目录、FRP 认证材料、节点令牌、GitHub OAuth App 和管理会话，互不共享。单个主控最多 1,024 个监控节点。
+方案覆盖六个地域：广州、香港、东京、圣何塞、伦敦、新加坡。每个地域一台独立主控，另外单独准备一台 Overview，共七台机器；现有设备池只运行 Agent 和原有业务。每个地域有独立的控制库、历史目录、FRP 认证材料、节点令牌和管理会话，互不共享；GitHub OAuth App 可以由同一根域下的地域共用。单个主控最多 1,024 个监控节点。
 
 ```mermaid
 flowchart LR
@@ -183,11 +183,23 @@ flowchart LR
 |---|---|
 | 机器 | 一台 Linux amd64 或 arm64，规格按节点数、业务并发和历史保留期核对 |
 | 域名与证书 | 一个精确域名和匹配的证书；需要 HTTP 业务时再加地域泛域名和证书 |
-| GitHub OAuth App | 每个地域单独注册，回调为 `https://<地域域名>/api/admin/v1/auth/github/callback`；管理员数字账户 ID 各地域可以相同 |
+| GitHub OAuth App | 回调为 `https://<地域域名>/api/admin/v1/auth/github/callback`。同一根域下的地域可以[共用一个 App](#github-登录)，根域不同的单独注册；管理员数字账户 ID 各地域可以相同 |
 | `serverID` | 每个地域一个固定值，例如 `hk`、`tyo`；香港沿用原值 |
 | 凭据 | FRP token 和节点令牌由该地域的初始化工具和管理页生成，不跨地域复用 |
 | 时区 | 今日流量和套餐重置按主控机器的系统时区划日。六台主控分属六个时区，安装前定好每台的时区（建议用当地时区），之后保持不变 |
 | 备份 | `ops.py backup` 的结果保存到本机之外，按[一致备份与恢复](packaging/README.md#一致备份与恢复)演练 |
+
+### GitHub 登录
+
+管理登录在各地域主控上完成，会话只在该地域有效，六个地域各登录一次。Overview 没有登录，在汇总机上配置 OAuth 不起作用。
+
+同一根域下的地域可以共用一个 GitHub OAuth App：
+
+- GitHub 上登记的回调地址填根域上的固定路径，例如 `https://example.invalid/api/admin/v1/auth/github/callback`。
+- 各主控填同一个 Client ID 和同一份 Client Secret。`FRP_GITHUB_CALLBACK_URL` 仍填本地域自己的地址，例如 `https://hk.example.invalid/api/admin/v1/auth/github/callback`。
+- 按 [GitHub 文档](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，回调地址的主机匹配不计子域名，端口和路径必须一致。上线前在第一批地域用真实登录验证，不通过时改回每个地域单独注册。
+- 同一份 Secret 保存在多台主控上。任何一台泄露都要在 GitHub 重新生成，并在所有共用的主控上更换。
+- 根域不同的地域单独注册，例如使用单独备案域名的广州入口。
 
 ### 端口与入口
 
@@ -246,7 +258,7 @@ tokenFile = "/var/lib/frp-plus/agent.token"
 4. 原地域的旧历史保留在原库。跨区新节点会有新的全局 ID。手工校准只还原本期已用数值，无法重建双向基线或旧时序。精确账期衔接优先选择重置边界。
 5. 单个节点回退时先停新连接，恢复原配置、凭据、入口及原可见性，核对首报与账本后再撤销失败端凭据。地域主控失败按[一致备份与恢复](packaging/README.md#一致备份与恢复)成套还原。演练应计入入口切换和业务重连耗时。
 
-跨地域部署前复核到 GitHub 的访问、数据可见范围、公开字段和当地网络要求。任务状态见 [O-01 至 O-10](todo.md#8-多地域部署与汇总面板2026-12-16)。
+跨地域部署前复核到 GitHub 的访问、数据可见范围、公开字段和当地网络要求。任务状态见 [O-01 至 O-11](todo.md#8-多地域部署与汇总面板2026-12-16)。
 
 ## 多主控汇总
 
