@@ -24,6 +24,7 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/store"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/extension/frpmonitor/web"
+	flog "github.com/fatedier/frp/pkg/util/log"
 	"github.com/gorilla/websocket"
 )
 
@@ -64,6 +65,7 @@ type Service struct {
 	stopped         bool
 	wg              sync.WaitGroup
 	closeOnce       sync.Once
+	closeDeadline   time.Time
 	done            chan struct{}
 	handshakes      chan struct{}
 	streamsPublic   chan struct{}
@@ -204,11 +206,20 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 }
 
 func (s *Service) Address() string { return s.listener.Addr().String() }
+
+// ShutdownTimeout is the one budget for stopping the monitor. Close returns
+// within it, frps waits that long plus a second before it exits, and the
+// systemd unit written by scripts/ops.py kills the process only after that.
+const ShutdownTimeout = 8 * time.Second
+
+// Close writes what was already accepted, the accounting first and the history
+// after it, and says so in the log when the budget or the disk did not allow it.
 func (s *Service) Close() {
 	if s == nil {
 		return
 	}
 	s.closeOnce.Do(func() {
+		s.closeDeadline = time.Now().Add(ShutdownTimeout)
 		s.cancel()
 		_ = s.server.Close()
 		s.mu.Lock()
@@ -217,19 +228,32 @@ func (s *Service) Close() {
 		}
 		s.mu.Unlock()
 		if s.control != nil {
-			_ = s.control.Close()
+			// A write that outlasts the budget keeps running in the background;
+			// the process may end before it commits.
+			written := make(chan error, 1)
+			go func() { written <- s.control.Close() }()
+			select {
+			case err := <-written:
+				if err != nil {
+					flog.Warnf("frp-plus accounting was not fully written at shutdown: %v", err)
+				}
+			case <-time.After(time.Until(s.closeDeadline)):
+				flog.Warnf("frp-plus accounting is still being written after %s; the last samples may be lost", ShutdownTimeout)
+			}
 		}
 		if s.store != nil {
-			// TSDB 排空与关闭在慢盘上可能超过预算。超时只结束等待，后台
-			// worker 仍继续关闭；旧实例关闭完成前进程内不得重新打开历史。
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// The store goes on closing in the background after the deadline;
+			// history must not be reopened in this process before it is done.
+			ctx, cancel := context.WithDeadline(context.Background(), s.closeDeadline)
 			defer cancel()
-			_ = s.store.Close(ctx)
+			if err := s.store.Close(ctx); err != nil {
+				flog.Warnf("frp-plus history was not fully written at shutdown: %v", err)
+			}
 		}
 	})
 	select {
 	case <-s.done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Until(s.closeDeadline)):
 	}
 }
 

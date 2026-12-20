@@ -337,6 +337,8 @@ def systemd_unit(role, directory, binary_directory, user='frp-plus'):
     if role not in ('server', 'agent'):
         raise ValueError('invalid service role')
     filesystem_policy = f'ProtectSystem=strict\nProtectHome=true\nReadWritePaths={directory}\n' if role == 'server' else ''
+    # TimeoutStopSec stays above the 9 seconds frps gives the monitor to write
+    # what it already accepted (ShutdownTimeout in monitor/service.go plus one).
     return f'''[Unit]
 Description=FRP Plus {role}
 Wants=network-online.target

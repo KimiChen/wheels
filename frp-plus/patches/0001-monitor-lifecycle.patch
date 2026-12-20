@@ -320,7 +320,7 @@ diff --git a/server/service.go b/server/service.go
  	"github.com/fatedier/frp/pkg/auth"
  	v1 "github.com/fatedier/frp/pkg/config/v1"
  	"github.com/fatedier/frp/pkg/config/v1/validation"
-@@ -429,6 +430,32 @@
+@@ -429,6 +430,34 @@
  	stopClose := context.AfterFunc(ctx, func() { _ = svr.Close() })
  	defer stopClose()
  
@@ -341,11 +341,13 @@ diff --git a/server/service.go b/server/service.go
 +			<-ctx.Done()
 +			monitor.Close()
 +		}()
++		// The monitor writes what it already accepted before the process ends.
 +		defer func() {
 +			cancel()
 +			select {
 +			case <-done:
-+			case <-time.After(2 * time.Second):
++			case <-time.After(frpmonitor.ShutdownTimeout + time.Second):
++				log.Warnf("frp-plus monitor did not stop in time; its last samples may be lost")
 +			}
 +		}()
 +	}

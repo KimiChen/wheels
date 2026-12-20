@@ -887,7 +887,7 @@ diff --git a/server/service.go b/server/service.go
  			if err != nil {
  				log.Warnf("frp-plus listener initialization failed: %v", err)
  				return
-@@ -967,6 +975,7 @@
+@@ -969,6 +977,7 @@
  	ctl, err := NewControl(ctx, &SessionContext{
  		RC:             svr.rc,
  		PxyManager:     svr.pxyManager,
