@@ -547,7 +547,8 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 		if configs != nil {
 			config = (*configs)[n.credential.AgentID]
 		}
-		if config == nil {
+		// The public snapshot holds the published nodes, the private one all.
+		if config == nil || !private && !config.IsPublic {
 			continue
 		}
 		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
@@ -589,15 +590,6 @@ func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
 			}
 		}
 		out.Nodes = append(out.Nodes, p)
-	}
-	if !private {
-		visible := make([]PublicNode, 0, len(out.Nodes))
-		for _, p := range out.Nodes {
-			if (*configs)[p.ID].IsPublic {
-				visible = append(visible, p)
-			}
-		}
-		out.Nodes = visible
 	}
 	sort.Slice(out.Nodes, func(i, j int) bool { return nodeIDLess(out.Nodes[i].ID, out.Nodes[j].ID) })
 	return out
