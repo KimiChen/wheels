@@ -38,8 +38,8 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 
 | 方法 | 方向 | params | 行为 |
 |---|---|---|---|
-| `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema`、Facts，可带 FRP 摘要 |
-| `report` | agent → monitor | `Report` | Facts、Metrics、FRP 摘要，三者都可省略 |
+| `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema` 和 Facts |
+| `report` | agent → monitor | `Report` | Facts 和 Metrics，两者都可省略 |
 | `network.addresses` | agent → monitor | `NetworkSnapshot` | 节点出口地址，见下文 |
 
 `hello` 带字符串请求 `id`，主控在成功响应里原样返回，并给出采样周期：
@@ -135,26 +135,27 @@ IPv4 映射地址都不合法，收到后连接关闭。地址消息不更新资
 
 解码使用标准库 `encoding/json`，由 `StrictJSON` 附加三条规则：拒绝未知字段、拒绝尾随的
 第二个 JSON 值、拒绝非法 UTF-8。主控的管理请求体和 Overview 的配置文件用同一个函数。
-省略的字段取零值，再由 `Validate` 判断是否可接受：缺 `quality`、缺 `schema`、任务版本为 0
+省略的字段取零值，再由 `Validate` 判断是否可接受：缺 `quality`、缺 `schema`
 都会被拒绝。负整数、uint 溢出、非有限浮点和类型不符在解码时即失败。
 
 agent ↔ monitor 的 uint64 使用 JSON 整数，由 Go 精确解析；浏览器不得直接消费这些
 原始帧。`Metrics.Public()` 把所有 uint64 读数转成十进制 JSON 字符串（仍保留质量和 null），
 包括容量、速率、计数器、uptime 和 socket/进程数，同时去掉 `boot_id` 和 `iface`。
-uint32 CPU 核数、CPU/load 等有限浮点仍为 JSON number。对其他 uint64（如任务 version），
+uint32 CPU 核数、CPU/load 等有限浮点仍为 JSON number。对其他 uint64，
 前端解析和提交必须保持整数精度，不能先经过 JavaScript Number。控制库中的字节数、
 API 流量同样使用十进制字符串；TSDB 曲线样本的浮点精度不等于业务账本精度。
 
-Facts 含 IP、主机名和内核版本，只出现在管理员 API 里；公开数据只取 `PublicHardware`
+Facts 含主机名和内核版本，只出现在管理员 API 里；出口地址由 `network.addresses`
+单独上报，同样只给管理员看；公开数据只取 `PublicHardware`
 列出的硬件与系统摘要。公开裁剪与管理鉴权由 monitor 在服务端完成。
 
 ## 测试与 fixture
 
-`testdata/` 的四个 JSON 为自行构造的脱敏协议样例，使用文档保留地址与
+`testdata/` 的两个 JSON 为自行构造的脱敏协议样例，使用文档保留地址与
 `example.invalid`；没有参考项目实现代码或生产信息。首报 fixture 故意包含 CPU/网速
 未知、MemAvailable=0 对应的 mem_used=mem_total，以及超过 JS 安全整数范围、达到 uint64
 上界的计数器读数。
 
 上游 Overlay 测试运行 `go test ./extension/frpmonitor/shared`。
-表驱动测试覆盖正确帧、畸形 JSON、身份冒充字段、其他协议修订的字段、数值范围、
-任务列表、FRP 摘要及浏览器精度，并提供 `FuzzDecodeFrame` 入口。
+表驱动测试覆盖正确帧、畸形 JSON、身份冒充字段、其他协议修订的字段、数值范围
+及浏览器精度，并提供 `FuzzDecodeFrame` 入口。
