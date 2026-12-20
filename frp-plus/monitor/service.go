@@ -485,40 +485,51 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			closeProtocol(c)
 			return
 		}
-		if frame.Network != nil {
-			if !s.acceptNetwork(id, c, *frame.Network) {
-				closeProtocol(c)
-				return
-			}
-			continue
-		}
-		report := frame.Report
-		s.mu.Lock()
-		if s.nodes[id] != n || n.conn != c {
-			s.mu.Unlock()
+		if !s.accept(n, c, now, frame) {
 			closeProtocol(c)
 			return
 		}
-		n.lastSeen = now
-		if report.Metrics != nil {
-			n.metrics = report.Metrics
-			n.metricsAt = now
-			// Lock order: s.mu is held while calling into both stores, so
-			// control.Accept and store.Accept must remain non-blocking (bounded
-			// queue, drop when full) and must never acquire s.mu; otherwise the
-			// report loop deadlocks or stalls behind database backpressure.
-			if s.control != nil {
-				s.control.Accept(id, now, *report.Metrics)
-			}
-			if s.store != nil {
-				s.store.Accept(id, now, *report.Metrics)
-			}
-		}
-		if report.Facts != nil {
-			n.facts = report.Facts
-		}
-		s.mu.Unlock()
 	}
+}
+
+// accept applies a report or an address frame to the node its connection
+// authenticated as. It refuses the frame when that node is no longer served by
+// this connection: the node was removed, its token was rotated, or a newer
+// session took over.
+func (s *Service) accept(n *node, c *websocket.Conn, now time.Time, frame *shared.Frame) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := n.config.ID
+	if s.nodes[id] != n || n.conn != c {
+		return false
+	}
+	// The egress addresses are shown to administrators only: they neither bind
+	// node identity nor turn an exit IP into an inbound FRP endpoint. An address
+	// frame does not advance metricsAt or lastSeen.
+	if frame.Network != nil {
+		n.network = *frame.Network
+		return true
+	}
+	report := frame.Report
+	n.lastSeen = now
+	if report.Metrics != nil {
+		n.metrics = report.Metrics
+		n.metricsAt = now
+		// Lock order: s.mu is held while calling into both stores, so
+		// control.Accept and store.Accept must remain non-blocking (bounded
+		// queue, drop when full) and must never acquire s.mu; otherwise the
+		// report loop deadlocks or stalls behind database backpressure.
+		if s.control != nil {
+			s.control.Accept(id, now, *report.Metrics)
+		}
+		if s.store != nil {
+			s.store.Accept(id, now, *report.Metrics)
+		}
+	}
+	if report.Facts != nil {
+		n.facts = report.Facts
+	}
+	return true
 }
 func closeProtocol(c *websocket.Conn) {
 	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid monitor frame"), time.Now().Add(time.Second))

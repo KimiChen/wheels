@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
 )
@@ -50,13 +51,36 @@ func TestEgressReportIsPrivateAndLeavesFreshnessAlone(t *testing.T) {
 	}
 }
 
-func TestEgressReportBelongsToCurrentConnection(t *testing.T) {
-	c, other := &websocket.Conn{}, &websocket.Conn{}
-	s := &Service{nodes: map[string]*node{"1": {conn: c}}}
-	if s.acceptNetwork("1", other, testEgress) || s.acceptNetwork("2", c, testEgress) {
-		t.Fatal("a replaced connection or unknown node was accepted")
+// Both frame kinds belong to the connection that currently serves the node.
+func TestFramesBelongToTheCurrentConnection(t *testing.T) {
+	metrics := fixture(t, "report-first").Report.Metrics
+	frames := map[string]*shared.Frame{
+		"address": {Network: &testEgress},
+		"report":  {Report: &shared.Report{Metrics: metrics}},
 	}
-	if !s.acceptNetwork("1", c, testEgress) || s.nodes["1"].network != testEgress {
-		t.Fatal("the current connection's report was rejected")
+	for name, frame := range frames {
+		c, other := &websocket.Conn{}, &websocket.Conn{}
+		config := &control.Node{ID: "1"}
+		n := &node{config: config, conn: c}
+		s := &Service{nodes: map[string]*node{"1": n}}
+		untouched := func() bool { return n.network == (shared.NetworkSnapshot{}) && n.metrics == nil && n.lastSeen.IsZero() }
+		// A newer session took over.
+		if s.accept(n, other, time.Now(), frame) || !untouched() {
+			t.Fatalf("%s: a replaced connection was accepted", name)
+		}
+		// The token was rotated: the node starts over as a new object.
+		s.nodes["1"] = &node{config: config}
+		if s.accept(n, c, time.Now(), frame) || !untouched() {
+			t.Fatalf("%s: a session under a rotated token was accepted", name)
+		}
+		// The node was removed.
+		delete(s.nodes, "1")
+		if s.accept(n, c, time.Now(), frame) || !untouched() {
+			t.Fatalf("%s: a removed node was accepted", name)
+		}
+		s.nodes["1"] = n
+		if !s.accept(n, c, time.Now(), frame) || untouched() {
+			t.Fatalf("%s: the current connection was rejected", name)
+		}
 	}
 }
