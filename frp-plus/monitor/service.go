@@ -31,13 +31,18 @@ import (
 const heartbeat = 5 * time.Second
 const readTimeout = 15 * time.Second
 
+// credential is what a connection was authorized with. It stays with the
+// connection, so a later change of the node's token can tell old sockets apart.
 type credential struct {
-	AgentID     string `json:"agent_id"`
-	Name        string `json:"name"`
-	TokenSHA256 string `json:"token_sha256"`
+	AgentID     string
+	TokenSHA256 string
 }
+
+// node is the runtime state of one configured node. config is its committed
+// configuration, replaced as a whole and never changed in place; like every
+// other field it is read under Service.mu.
 type node struct {
-	credential          credential
+	config              *control.Node
 	conn                *websocket.Conn
 	seen                bool
 	lastSeen, metricsAt time.Time
@@ -78,7 +83,6 @@ type Service struct {
 	adminGeneration atomic.Uint64
 	adminJSON       atomic.Pointer[adminEncodedSnapshot]
 	control         *control.Store
-	configs         atomic.Pointer[nodeConfigs]
 	store           *store.Store
 	storeFailed     bool
 	queries         chan struct{}
@@ -289,9 +293,8 @@ func (s *Service) authenticateCredential(r *http.Request) credential {
 	defer s.mu.Unlock()
 	// Constant-time digest comparisons; neither credential values nor client identifiers are logged.
 	for _, n := range s.nodes {
-		c := n.credential
-		if subtle.ConstantTimeCompare([]byte(c.TokenSHA256), []byte(want)) == 1 {
-			match = c
+		if subtle.ConstantTimeCompare([]byte(n.config.TokenSHA256), []byte(want)) == 1 {
+			match = credential{AgentID: n.config.ID, TokenSHA256: n.config.TokenSHA256}
 		}
 	}
 	return match
@@ -363,7 +366,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		c.Close()
 		return
 	}
-	if n := s.nodes[id]; n == nil || n.credential.TokenSHA256 != grant.TokenSHA256 {
+	if n := s.nodes[id]; n == nil || n.config.TokenSHA256 != grant.TokenSHA256 {
 		s.mu.Unlock()
 		c.Close()
 		return
@@ -397,7 +400,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	hello := frame.Hello
 	s.mu.Lock()
 	n := s.nodes[id]
-	if n == nil || n.credential.TokenSHA256 != grant.TokenSHA256 {
+	if n == nil || n.config.TokenSHA256 != grant.TokenSHA256 {
 		s.mu.Unlock()
 		c.Close()
 		return
@@ -537,20 +540,16 @@ type PublicSnapshot struct {
 
 func (s *Service) snapshot(now time.Time) PublicSnapshot { return s.snapshotFor(now, false) }
 func (s *Service) snapshotFor(now time.Time, private bool) PublicSnapshot {
-	configs := s.configs.Load()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC()}
 	for _, n := range s.nodes {
-		var config *control.Node
-		if configs != nil {
-			config = (*configs)[n.credential.AgentID]
-		}
+		config := n.config
 		// The public snapshot holds the published nodes, the private one all.
-		if config == nil || !private && !config.IsPublic {
+		if !private && !config.IsPublic {
 			continue
 		}
-		p := PublicNode{ID: n.credential.AgentID, Name: n.credential.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
+		p := PublicNode{ID: config.ID, Name: config.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
 		p.AccountingState = "ready"
 		if s.control != nil && !s.control.Healthy() {
 			p.AccountingState = "degraded"

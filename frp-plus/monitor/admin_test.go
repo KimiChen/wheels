@@ -170,6 +170,32 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 	}
 	expectStatus(t, adminRequest(t, s, "DELETE", "/api/admin/v1/nodes/"+created["id"]+"/binding", "", cookie, session.CSRF, nil), 404)
 }
+
+// A configuration change keeps what the agent last reported. A new token starts
+// the node over: nothing of the session under the old token stays visible.
+func TestNodeKeepsItsStateAcrossSettingsAndLosesItWithTheToken(t *testing.T) {
+	s, agent, admin := testAdmin(t)
+	cookie, session := login(t, s, admin)
+	c := dial(t, s, agent)
+	deliver(t, s, c, "report", fixture(t, "report-first").Report)
+	state := func() PublicNode { return s.snapshotFor(time.Now(), true).Nodes[0] }
+	n, err := s.control.Get(context.Background(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := nodeSettings{n.NodeConfig, n.ConfigRevision}
+	settings.Name = "Renamed"
+	body, _ := json.Marshal(settings)
+	expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", string(body), cookie, session.CSRF, nil), 200)
+	if p := state(); p.Name != "Renamed" || p.Session != "online" || p.Metrics == nil || p.Hardware == nil {
+		t.Fatalf("a settings change dropped the session: %+v", p)
+	}
+	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes/1/rotate", "", cookie, session.CSRF, nil), 200)
+	if p := state(); p.Name != "Renamed" || p.Session != "waiting" || p.Metrics != nil || p.Hardware != nil || p.LastSeen != nil {
+		t.Fatalf("rotation kept the old session: %+v", p)
+	}
+}
+
 func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 	s, agent, _ := testAdmin(t)
 	s.control.Close()
@@ -377,9 +403,7 @@ func TestAdminSnapshotEncodingSharedByConcurrentReaders(t *testing.T) {
 	// An independent service has no periodic publisher, making concurrent cache
 	// misses deterministic without sleeping across ticker boundaries.
 	s := &Service{cfg: shared.MonitorConfig{ReportIntervalSeconds: 1}, location: time.UTC,
-		admin: &adminState{}, nodes: map[string]*node{"1": {credential: credential{AgentID: "1", Name: n.Name}}}}
-	configs := nodeConfigs{"1": n}
-	s.configs.Store(&configs)
+		admin: &adminState{}, nodes: map[string]*node{"1": {config: n}}}
 	start := make(chan struct{})
 	results := make(chan []byte, 64)
 	for i := 0; i < cap(results); i++ {

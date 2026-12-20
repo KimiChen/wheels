@@ -10,7 +10,6 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-type nodeConfigs map[string]*control.Node
 type nodeBilling = shared.PublicBilling
 type nodeToday = shared.PublicToday
 type nodePlan = shared.PublicPlan
@@ -59,16 +58,32 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 }
 
 // Caller holds configMu across the database read that produced nodes, so the
-// published state never goes back behind a committed management write.
+// published state never goes back behind a committed management write. A node
+// whose token is unchanged keeps what its agent last reported. A rotated or
+// removed token starts the node over and closes every socket the old one
+// authorized, pending hellos included.
 func (s *Service) applyNodes(nodes []*control.Node) {
-	configs := make(nodeConfigs, len(nodes))
-	creds := make([]credential, 0, len(nodes))
-	for _, n := range nodes {
-		configs[n.ID] = n
-		creds = append(creds, credential{AgentID: n.ID, Name: n.Name, TokenSHA256: n.TokenSHA256})
+	s.mu.Lock()
+	next := make(map[string]*node, len(nodes))
+	for _, config := range nodes {
+		n := s.nodes[config.ID]
+		if n == nil || n.config.TokenSHA256 != config.TokenSHA256 {
+			n = &node{}
+		}
+		n.config = config
+		next[config.ID] = n
 	}
-	s.configs.Store(&configs)
-	s.applyCredentials(creds)
+	for conn, grant := range s.connections {
+		if n := next[grant.AgentID]; n == nil || n.config.TokenSHA256 != grant.TokenSHA256 {
+			_ = conn.Close()
+		}
+	}
+	s.nodes = next
+	s.mu.Unlock()
+	s.credentialError.Store(false)
+	s.invalidateAdminSnapshot()
+	// Remove stale cached public rows immediately when authorization is revoked.
+	s.publishSnapshot(time.Now())
 }
 func controlError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
@@ -156,9 +171,7 @@ func (s *Service) refreshCommitted() {
 }
 
 func (s *Service) invalidateCredentials() {
-	empty := nodeConfigs{}
-	s.configs.Store(&empty)
-	s.applyCredentials(nil)
+	s.applyNodes(nil)
 	s.credentialError.Store(true)
 	s.invalidateAdminSnapshot()
 }

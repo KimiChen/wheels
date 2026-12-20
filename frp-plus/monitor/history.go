@@ -57,6 +57,14 @@ func projectPoint(p store.Point) historyPoint {
 	}
 	return out
 }
+
+// published reports whether a node exists and is shown to visitors.
+func (s *Service) published(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.nodes[id]
+	return n != nil && n.config.IsPublic
+}
 func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	publicHeaders(w)
 	if r.Method != http.MethodGet {
@@ -70,11 +78,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[0]
-	s.mu.Lock()
-	_, exists := s.nodes[id]
-	s.mu.Unlock()
-	configs := s.configs.Load()
-	if !exists || configs == nil || (*configs)[id] == nil || !(*configs)[id].IsPublic {
+	if !s.published(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -113,12 +117,8 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// A credential may be revoked while the bounded database queries run.
-	s.mu.Lock()
-	_, stillAuthorized := s.nodes[id]
-	s.mu.Unlock()
-	configs = s.configs.Load()
-	if !stillAuthorized || configs == nil || (*configs)[id] == nil || !(*configs)[id].IsPublic {
+	// A node may be removed or unpublished while the bounded queries run.
+	if !s.published(id) {
 		http.NotFound(w, r)
 		return
 	}

@@ -263,11 +263,7 @@ func (s *Service) adminSnapshotLocked() adminSnapshot {
 			continue
 		}
 		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, AccountingState: p.AccountingState, Metrics: p.Metrics, Facts: n.facts, Network: n.network, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
-		if configs := s.configs.Load(); configs != nil {
-			if config := (*configs)[p.ID]; config != nil {
-				row.Settings = &nodeSettings{config.NodeConfig, config.ConfigRevision}
-			}
-		}
+		row.Settings = &nodeSettings{n.config.NodeConfig, n.config.ConfigRevision}
 		out.Nodes = append(out.Nodes, row)
 	}
 	s.mu.Unlock()
