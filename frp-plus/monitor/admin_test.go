@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -411,4 +412,42 @@ func TestAdminAuthorizationFollowsIDAfterRename(t *testing.T) {
 	}
 	// The admin page reads the node snapshot on a timer; it has no event stream.
 	expectStatus(t, adminRequest(t, s, "GET", "/events/admin", "", cookie, "", nil), 404)
+}
+
+// The node detail of the admin page warns that today's and the plan's usage
+// may be short while accounting cannot be written, so the admin interface has
+// to say so.
+func TestAdminNodesCarryAccountingState(t *testing.T) {
+	s, agent, admin := testAdmin(t)
+	cookie, _ := login(t, s, admin)
+	state := func(want string) func() bool {
+		return func() bool {
+			res := adminRequest(t, s, "GET", "/api/admin/v1/nodes", "", cookie, "", nil)
+			defer res.Body.Close()
+			var out struct {
+				Nodes []struct {
+					AccountingState string `json:"accounting_state"`
+				} `json:"nodes"`
+			}
+			return res.StatusCode == 200 && json.NewDecoder(res.Body).Decode(&out) == nil && len(out.Nodes) == 1 && out.Nodes[0].AccountingState == want
+		}
+	}
+	eventually(t, state("ready"))
+	direct, err := sql.Open("sqlite", s.cfg.DatabaseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if _, err = direct.Exec("CREATE TRIGGER reject_sample BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'test failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, s, agent)
+	report := fixture(t, "report-first").Report
+	deliver(t, s, c, "report", report)
+	eventually(t, state("degraded"))
+	if _, err = direct.Exec("DROP TRIGGER reject_sample"); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, c, "report", report)
+	eventually(t, state("ready"))
 }
