@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,8 +93,8 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 		t.Fatal("missing bucket filled")
 	}
 	if err = s.scan(context.Background(), "frpmonitor_", 64, at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
-		if name == "net_rx_total" || name == "net_tx_total" {
-			t.Errorf("unused lifetime counter stored in TSDB: %s", name)
+		if !slices.Contains(fieldNames, name) && name != "reports" {
+			t.Errorf("a metric no chart reads is stored in TSDB: %s", name)
 		}
 		return nil
 	}, tag{name: "node_id", value: "1"}); err != nil {

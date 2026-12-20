@@ -19,7 +19,15 @@ import (
 )
 
 var ErrClosed = errors.New("history store closed")
-var fieldNames = []string{"cpu", "load1", "load2", "load3", "mem_total", "mem_used", "disk_total", "disk_used", "net_rx", "net_tx", "uptime", "tcp", "udp", "procs"}
+
+// fieldNames are the metrics kept as history. The live page also shows uptime,
+// sockets and processes; no chart reads those, so they are not stored.
+var fieldNames = []string{"cpu", "load1", "load2", "load3", "mem_total", "mem_used", "disk_total", "disk_used", "net_rx", "net_tx"}
+
+// maxNodeSeries bounds the series one node's query may match. It is a cap
+// rather than the number of fields above: a directory keeps a series for its
+// whole retention, also one that is no longer written.
+const maxNodeSeries = 15
 
 // VictoriaMetrics cache settings are process global. The monitor owns one store.
 var instanceMu sync.Mutex
@@ -64,13 +72,10 @@ func Open(cfg Config) (out *Store, err error) {
 	if cfg.RetentionDays == 0 {
 		cfg.RetentionDays = 7
 	}
-	if cfg.ReportInterval == 0 {
-		cfg.ReportInterval = time.Second
-	}
 	if cfg.QueueCapacity == 0 {
 		cfg.QueueCapacity = 4096
 	}
-	if cfg.RetentionDays < 1 || cfg.RetentionDays > 365 || cfg.ReportInterval < time.Second || cfg.ReportInterval > time.Hour || cfg.QueueCapacity < 1 || cfg.QueueCapacity > 65536 {
+	if cfg.RetentionDays < 1 || cfg.RetentionDays > 365 || cfg.QueueCapacity < 1 || cfg.QueueCapacity > 65536 {
 		return nil, errors.New("invalid history limits")
 	}
 	if cfg.Path == "" || strings.ContainsAny(cfg.Path, "\x00\r\n") {
@@ -191,7 +196,7 @@ func (s *Store) Accept(nodeID string, at time.Time, m shared.Metrics) bool {
 	for _, f := range []struct {
 		name string
 		f    shared.Field[uint64]
-	}{{"mem_total", m.MemTotal}, {"mem_used", m.MemUsed}, {"disk_total", m.DiskTotal}, {"disk_used", m.DiskUsed}, {"net_rx", m.NetRX}, {"net_tx", m.NetTX}, {"uptime", m.Uptime}, {"tcp", m.TCP}, {"udp", m.UDP}, {"procs", m.Procs}} {
+	}{{"mem_total", m.MemTotal}, {"mem_used", m.MemUsed}, {"disk_total", m.DiskTotal}, {"disk_used", m.DiskUsed}, {"net_rx", m.NetRX}, {"net_tx", m.NetTX}} {
 		addUint(f.name, f.f)
 	}
 	return s.offer(event{node: nodeID, at: at.UTC(), values: values})
@@ -389,9 +394,9 @@ var errQueryTooLarge = errors.New("history sample limit exceeded")
 
 // maxScanSamples bounds one query. The densest ordinary one is the longest
 // window, a week widened to whole minutes at both ends, of one sample a second
-// in every series of a node; an frps scope has fewer series. Twice that leaves
-// room for bursts.
-var maxScanSamples = 2 * (len(fieldNames) + 1) * (7*24*3600 + 2*60)
+// in every series a node may have; an frps scope has fewer series. Twice that
+// leaves room for bursts.
+var maxScanSamples = 2 * maxNodeSeries * (7*24*3600 + 2*60)
 
 // tag selects series by one label; an empty name matches the metric name.
 type tag struct{ name, value string }
@@ -491,7 +496,7 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		result.Points = append(result.Points, p)
 		means[i] = map[string]*average{}
 	}
-	err := s.scan(ctx, "frpmonitor_", len(fieldNames)+1, from, to, func(name string, at int64, v float64) error {
+	err := s.scan(ctx, "frpmonitor_", maxNodeSeries, from, to, func(name string, at int64, v float64) error {
 		idx := int((at - first.UnixMilli()) / step.Milliseconds())
 		p := &result.Points[idx]
 		if name == "reports" {

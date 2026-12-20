@@ -157,7 +157,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 		s.server.TLSConfig = tlsCfg
 	}
 	if cfg.HistoryDataPath != "" {
-		s.store, err = store.Open(store.Config{Path: cfg.HistoryDataPath, RetentionDays: cfg.RetentionDays, ReportInterval: time.Duration(cfg.ReportIntervalSeconds) * time.Second})
+		s.store, err = store.Open(store.Config{Path: cfg.HistoryDataPath, RetentionDays: cfg.RetentionDays})
 		s.storeFailed = err != nil
 	}
 	s.publishSnapshot(time.Now())
