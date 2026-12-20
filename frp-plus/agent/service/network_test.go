@@ -239,19 +239,21 @@ func TestNetworkChangesShareWriterWithoutRefreshingMetrics(t *testing.T) {
 	}
 	sampled := s.current().generation
 	worker.set(networkReady("8.8.8.8"))
-	s.publishNetwork()
+	s.wake()
 	changed := take()
 	if changed.Network == nil || changed.Network.IPv4 != "8.8.8.8" || s.current().generation != sampled {
 		t.Fatal("network update sampled/refreshed metrics or broke writer")
 	}
+	// A wake without a new sample or address sends nothing.
+	s.wake()
 	select {
 	case f := <-frames:
-		t.Fatalf("network update emitted duplicate metric frame: %+v", f)
+		t.Fatalf("an unchanged address or sample was sent again: %+v", f)
 	case <-time.After(100 * time.Millisecond):
 	}
 	for i := 0; i < 100; i++ {
 		worker.set(networkReady("1.1.1.1"))
-		s.publishNetwork()
+		s.wake()
 	}
 	if len(s.notify) > 1 {
 		t.Fatal("address notification queue grew")
@@ -307,7 +309,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	s.publishNetwork()
+	s.wake()
 	select {
 	case <-firstDone:
 	case <-time.After(time.Second):
@@ -315,7 +317,7 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 	}
 	for i := 0; i < 100; i++ {
 		worker.set(networkReady("8.8.8.8"))
-		s.publishNetwork()
+		s.wake()
 	}
 	select {
 	case report := <-latest:
@@ -324,47 +326,5 @@ func TestReconnectSendsLatestAddressWithoutOfflineQueue(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("reconnect did not send cache")
-	}
-}
-
-type scriptedAddressWorker struct{ snapshot func() shared.NetworkSnapshot }
-
-func (w scriptedAddressWorker) Snapshot() shared.NetworkSnapshot { return w.snapshot() }
-func (scriptedAddressWorker) Run(context.Context, func())        {}
-
-func TestConcurrentFamilyPublicationDoesNotRegressCache(t *testing.T) {
-	firstRead, releaseFirst, secondRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var reads atomic.Int32
-	worker := scriptedAddressWorker{snapshot: func() shared.NetworkSnapshot {
-		if reads.Add(1) == 1 {
-			old := networkReady("1.1.1.1")
-			close(firstRead)
-			<-releaseFirst
-			return old
-		}
-		close(secondRead)
-		return networkReady("8.8.8.8")
-	}}
-	s := &Service{addresses: worker, notify: make(chan struct{}, 1)}
-	done := make(chan struct{}, 2)
-	go func() { s.publishNetwork(); done <- struct{}{} }()
-	<-firstRead
-	go func() { s.publishNetwork(); done <- struct{}{} }()
-	// With an unlocked detached read, the second callback publishes the new
-	// result while the first still holds the old one, which then regresses it.
-	select {
-	case <-secondRead:
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(releaseFirst)
-	for i := 0; i < 2; i++ {
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("family publication deadlocked")
-		}
-	}
-	if s.currentNetwork().snapshot.IPv4 != "8.8.8.8" {
-		t.Fatal("older callback overwrote the latest family result")
 	}
 }

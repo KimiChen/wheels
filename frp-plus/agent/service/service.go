@@ -56,10 +56,6 @@ type addressWorker interface {
 	Snapshot() shared.NetworkSnapshot
 	Run(context.Context, func())
 }
-type networkObservation struct {
-	snapshot   shared.NetworkSnapshot
-	generation uint64
-}
 type Service struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -70,7 +66,6 @@ type Service struct {
 	mu              sync.Mutex
 	latest          observation
 	addresses       addressWorker
-	latestNetwork   networkObservation
 	conn            *websocket.Conn
 	interval        atomic.Int64
 	notify          chan struct{}
@@ -176,6 +171,12 @@ func (s *Service) sample() {
 	s.latest = value
 	s.mu.Unlock()
 	s.readyOnce.Do(func() { close(s.ready) })
+	s.wake()
+}
+
+// wake tells the writer that a sample or an address is new. One pending signal
+// is enough: the writer reads the latest of both when it runs.
+func (s *Service) wake() {
 	select {
 	case s.notify <- struct{}{}:
 	default:
@@ -205,27 +206,8 @@ func (s *Service) sampleLoop() {
 	}
 }
 func (s *Service) current() observation { s.mu.Lock(); defer s.mu.Unlock(); return s.latest }
-func (s *Service) currentNetwork() networkObservation {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.latestNetwork
-}
 func (s *Service) addressLoop() {
-	s.addresses.Run(s.ctx, s.publishNetwork)
-}
-func (s *Service) publishNetwork() {
-	// Both address families may finish together. Read and publish under the
-	// same lock so an earlier detached snapshot cannot overwrite a newer one
-	// after another callback has already published it.
-	s.mu.Lock()
-	value := networkObservation{snapshot: s.addresses.Snapshot()}
-	value.generation = s.latestNetwork.generation + 1
-	s.latestNetwork = value
-	s.mu.Unlock()
-	select {
-	case s.notify <- struct{}{}:
-	default:
-	}
+	s.addresses.Run(s.ctx, s.wake)
 }
 func (s *Service) connectLoop() {
 	select {
@@ -346,7 +328,8 @@ func (s *Service) connect() (bool, bool) {
 		_, _, _ = c.ReadMessage()
 	}()
 	defer func() { c.Close(); <-readDone }()
-	var lastGeneration, lastNetworkGeneration uint64
+	var lastGeneration uint64
+	var sentNetwork shared.NetworkSnapshot
 	// A new connection starts with the latest sample, so a restarted monitor
 	// shows metrics at once. The monitor dates a report by its arrival, though:
 	// a sample the collector has not replaced for two intervals stays unsent,
@@ -362,13 +345,14 @@ func (s *Service) connect() (bool, bool) {
 			}
 			lastGeneration = latest.generation
 		}
-		// Generation zero means no egress has been found yet, so nothing is
-		// sent. A new connection starts by sending the latest one again.
-		if latest := s.currentNetwork(); latest.generation != lastNetworkGeneration {
-			if writeFrame(c, "network.addresses", "", latest.snapshot) != nil {
+		// The address worker holds the only copy of the egress addresses. A
+		// connection starts from the empty value: what is known goes out again,
+		// and nothing is sent while no egress has been found yet.
+		if network := s.addresses.Snapshot(); network != sentNetwork {
+			if writeFrame(c, "network.addresses", "", network) != nil {
 				return false
 			}
-			lastNetworkGeneration = latest.generation
+			sentNetwork = network
 		}
 		return true
 	}

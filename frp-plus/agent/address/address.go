@@ -156,40 +156,33 @@ func retryDelay(failures uint) time.Duration {
 func (e *Engine) round(ctx context.Context, notify func(), wanted [2]bool) [2]bool {
 	ctx, cancel := context.WithTimeout(ctx, e.budget)
 	defer cancel()
-	type outcome struct {
-		family  int
-		success bool
-	}
-	results := make(chan outcome, 2)
-	count := 0
-	for family := 0; family < 2; family++ {
+	var success [2]bool
+	var queries sync.WaitGroup
+	for family := range wanted {
 		if !wanted[family] {
 			continue
 		}
-		count++
-		go func() {
+		queries.Go(func() {
 			address, ok := e.query(ctx, family)
-			if ok {
-				e.mu.Lock()
-				current := &e.latest.IPv4
-				if family == 1 {
-					current = &e.latest.IPv6
-				}
-				changed := *current != address
-				*current = address
-				e.mu.Unlock()
-				if changed && notify != nil {
-					notify()
-				}
+			// Each query writes only its own family's element.
+			success[family] = ok
+			if !ok {
+				return
 			}
-			results <- outcome{family, ok}
-		}()
+			e.mu.Lock()
+			current := &e.latest.IPv4
+			if family == 1 {
+				current = &e.latest.IPv6
+			}
+			changed := *current != address
+			*current = address
+			e.mu.Unlock()
+			if changed && notify != nil {
+				notify()
+			}
+		})
 	}
-	success := [2]bool{}
-	for i := 0; i < count; i++ {
-		result := <-results
-		success[result.family] = result.success
-	}
+	queries.Wait()
 	return success
 }
 
