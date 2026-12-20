@@ -60,6 +60,8 @@ type Collector struct {
 	deps    dependencies
 	cpu     *cpuReading
 	network *netReading
+	// networkResets counts the times a counted interface restarted its counters.
+	networkResets uint64
 }
 
 func New(config Config) (*Collector, error) { return newCollector(config, nativeDependencies()) }

@@ -558,22 +558,31 @@ func TestSilentNodeStartsNewDayOnRead(t *testing.T) {
 // the first of the next, or across a counter that went backwards: such a report
 // only becomes the new baseline.
 func TestBootChangeAndCounterRollbackOnlyRestartTheBaseline(t *testing.T) {
-	for _, discontinuity := range []string{"boot change", "counter rollback"} {
+	for discontinuity, next := range map[string]struct {
+		boot   string
+		rx, tx uint64
+	}{
+		"boot change":      {"boot-b", 10, 20},
+		"counter rollback": {"", 10, 20},
+		// One interface restarted its counters while another carried more than
+		// it lost. The totals grew; only the agent's new epoch marks the break.
+		"restart hidden by a busier interface": {"boot-b", 2500, 3000},
+	} {
 		t.Run(discontinuity, func(t *testing.T) {
 			at := utc("2026-10-01T00:00:00Z")
 			f := setup(t, at, time.UTC)
 			n := f.create(DefaultNodeConfig("node"))
 			f.sample(n.ID, at, 1000, 2000)
 			f.sample(n.ID, at.Add(time.Second), 1100, 2050)
-			m := metrics(10, 20)
-			if discontinuity == "boot change" {
-				m.BootID.Value = ptr("boot-b")
+			m := metrics(next.rx, next.tx)
+			if next.boot != "" {
+				m.BootID.Value = ptr(next.boot)
 			}
 			n = f.report(n.ID, at.Add(2*time.Second), m)
 			if n.TrafficPeriodRXBytes != "100" || n.TrafficPeriodTXBytes != "50" {
 				t.Fatal(n)
 			}
-			m.NetRXTotal.Value, m.NetTXTotal.Value = ptr(uint64(60)), ptr(uint64(45))
+			m.NetRXTotal.Value, m.NetTXTotal.Value = ptr(next.rx+50), ptr(next.tx+25)
 			n = f.report(n.ID, at.Add(3*time.Second), m)
 			if n.TrafficPeriodRXBytes != "150" || n.TrafficPeriodTXBytes != "75" || n.TrafficTodayRXBytes != "150" {
 				t.Fatal(n)

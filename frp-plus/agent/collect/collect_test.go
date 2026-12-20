@@ -155,13 +155,37 @@ func TestIfaceValidationAndTopology(t *testing.T) {
 	expectValue(t, c.Metrics().NetRXTotal, uint64(0))
 }
 func TestEpochCanonicalSet(t *testing.T) {
-	if epoch("boot", map[string]counters{}) != "boot/cbf29ce484222325" {
+	if epoch("boot", map[string]counters{}, 0) != "boot/cbf29ce484222325" {
 		t.Fatal("wrong FNV-1a basis")
 	}
-	a := epoch("boot", map[string]counters{"eth0": {1, 2}, "eth1": {3, 4}})
-	b := epoch("boot", map[string]counters{"eth1": {30, 40}, "eth0": {10, 20}})
-	if a != b || a == epoch("boot", map[string]counters{"eth0": {1, 2}}) {
+	a := epoch("boot", map[string]counters{"eth0": {1, 2}, "eth1": {3, 4}}, 0)
+	b := epoch("boot", map[string]counters{"eth1": {30, 40}, "eth0": {10, 20}}, 0)
+	if a != b || a == epoch("boot", map[string]counters{"eth0": {1, 2}}, 0) {
 		t.Fatal("epoch must identify the set, independently of counters/order")
+	}
+}
+
+// The totals alone would show growth: one interface restarted its counters
+// while the other carried more than the first one lost.
+func TestCounterRestartOnOneInterfaceStartsANewEpoch(t *testing.T) {
+	fake := newFake()
+	c := fake.collector(t, "")
+	sample := func(a, b uint64) shared.Metrics {
+		t.Helper()
+		fake.now = fake.now.Add(time.Second)
+		fake.files["/proc/net/dev"] = netText(map[string][2]uint64{"eth0": {a, a}, "eth1": {b, b}})
+		return c.Metrics()
+	}
+	first, second, third := sample(1000, 1000), sample(100, 2400), sample(110, 2420)
+	expectValue(t, second.NetRXTotal, uint64(2500))
+	if *second.BootID.Value == *first.BootID.Value || second.NetRX.Quality != shared.QualityWarmingUp {
+		t.Fatalf("a restarted counter kept the old baseline: %+v", second)
+	}
+	expectValue(t, third.BootID, *second.BootID.Value)
+	expectValue(t, third.NetRX, uint64(30))
+	// Another collector on the same boot sees no restart and names the plain set again.
+	if again := fake.collector(t, "").Metrics(); *again.BootID.Value == *third.BootID.Value {
+		t.Fatal("the restart count outlived its collector")
 	}
 }
 func TestFactsAndVirtualization(t *testing.T) {

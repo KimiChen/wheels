@@ -86,14 +86,16 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 | Metrics | `mem_total, mem_used, disk_total, disk_used` | uint64，字节；两者有效时 used≤total |
 | Metrics | `net_rx, net_tx` | uint64，B/s，除以实际单调时差后向下取整；无基线为 warming_up |
 | Metrics | `net_rx_total, net_tx_total` | uint64，所计网卡内核 lifetime 字节计数器，不能当今日新增 |
-| Metrics | `boot_id` | 参考范围标识：内核 boot ID 加所计网卡集合摘要；字符串视为不透明值 |
+| Metrics | `boot_id` | 参考范围标识：内核 boot ID 加所计网卡集合摘要，采集器见到某张网卡计数回退后摘要随之改变；字符串视为不透明值 |
 | Metrics | `iface` | 原始接口筛选 spec；空串表示默认筛选，空串+ok 是有效状态 |
 | Metrics | `uptime` | uint64，秒 |
 | Metrics | `tcp, udp, procs` | uint64，socket 汇总/进程数；TCP 包括 TIME_WAIT，不是 established 数 |
 
 参考 boot_id 的网卡集合摘要使用 FNV-1a；具体确定性集合构造由采集器按固定
-参考源码实现。boot_id 的变化包含主机重启/所计集合改变，不能据此判定 agent 进程
-或监控会话是否重启。有效 lifetime 计数器必须同时有有效 boot_id 和 iface；缺失读数
+参考源码实现。boot_id 的变化包含主机重启、所计集合改变和单张网卡计数回退，不能据此
+判定 agent 进程或监控会话是否重启。累计值是各网卡之和，一张网卡回退可能被另一张的增长
+盖住，所以回退由采集器逐张网卡判断并体现在 boot_id 上。回退次数只记在采集器内存里：
+没发生过回退时，Agent 重启前后的 boot_id 相同，停机期间的流量照常补记。有效 lifetime 计数器必须同时有有效 boot_id 和 iface；缺失读数
 不得用 0 改写流量基线。相同范围的差分、计数器回退、同事务累计由 monitor/control 实现。
 
 本目录只验证表示与范围，不实现 CPU、内存、磁盘、网卡算法。算法与覆盖范围以

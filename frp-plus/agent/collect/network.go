@@ -149,7 +149,11 @@ func (c *Collector) readNetwork(text string) (map[string]counters, error) {
 	}
 	return out, nil
 }
-func epoch(boot string, values map[string]counters) string {
+
+// epoch names the baseline the lifetime totals count from: the boot, the set of
+// counted interfaces, and how often one of them restarted its counters while
+// this collector watched. The monitor starts a new baseline when it changes.
+func epoch(boot string, values map[string]counters, resets uint64) string {
 	names := make([]string, 0, len(values))
 	for name := range values {
 		names = append(names, name)
@@ -157,6 +161,10 @@ func epoch(boot string, values map[string]counters) string {
 	sort.Strings(names)
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(strings.Join(names, "\n")))
+	if resets != 0 {
+		// NUL cannot occur in an interface name.
+		_, _ = hash.Write(strconv.AppendUint([]byte{0}, resets, 10))
+	}
 	return fmt.Sprintf("%s/%016x", boot, hash.Sum64())
 }
 func (c *Collector) networkMetrics(m *shared.Metrics) {
@@ -177,8 +185,22 @@ func (c *Collector) networkMetrics(m *shared.Metrics) {
 	if err != nil || !validText(boot) || len(boot) > shared.MaxStringBytes-17 {
 		return
 	}
-	current := netReading{values: values, epoch: epoch(boot, values), at: c.deps.now()}
 	previous := c.network
+	// The totals are sums over the interfaces, so growth on one would hide a
+	// counter that restarted on another from the monitor. A restart therefore
+	// changes the epoch. The count starts over with the agent, which costs one
+	// more baseline after such a restart and never a wrong difference.
+	restarted := false
+	if previous != nil {
+		for name, value := range values {
+			if before, ok := previous.values[name]; ok && (value.rx < before.rx || value.tx < before.tx) {
+				restarted = true
+				c.networkResets++
+				break
+			}
+		}
+	}
+	current := netReading{values: values, epoch: epoch(boot, values, c.networkResets), at: c.deps.now()}
 	// Totals and the boot epoch do not depend on the rate baseline: publish
 	// them even when this sample cannot produce a rate.
 	m.BootID = good(current.epoch)
@@ -192,22 +214,16 @@ func (c *Collector) networkMetrics(m *shared.Metrics) {
 	// reading; only the rates of this sample stay unknown.
 	if previous != nil && !current.at.After(previous.at) {
 		m.NetRX, m.NetTX = unavailable[uint64](), unavailable[uint64]()
+		if restarted {
+			// The kept readings no longer describe these counters.
+			c.network = nil
+		}
 		return
 	}
 	c.network = &current
-	// Without an earlier sample, or once a counter went backwards, this sample
-	// only becomes the new baseline.
-	rebased := previous == nil || previous.epoch != current.epoch
-	if !rebased {
-		for name, value := range values {
-			before := previous.values[name]
-			if value.rx < before.rx || value.tx < before.tx {
-				rebased = true
-				break
-			}
-		}
-	}
-	if rebased {
+	// Without an earlier sample, or under a new epoch, this sample only
+	// becomes the new baseline.
+	if previous == nil || previous.epoch != current.epoch {
 		m.NetRX, m.NetTX = warming[uint64](), warming[uint64]()
 		return
 	}
