@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -21,35 +20,26 @@ type frpStorage struct {
 	MaxEvents     int    `json:"max_events,omitempty"`
 }
 
-// frpResponse adds the state of both stores, which the page shows next to a
-// trend or an event list. The value is a trend or an event page: the JSON
-// conversion never receives a native configuration, credential or error.
-func (s *Service) frpResponse(value any) map[string]any {
-	data, _ := json.Marshal(value)
-	out := map[string]any{}
-	_ = json.Unmarshal(data, &out)
+// frpMeta is the part a trend and an event list share: the state of both
+// stores, which the page shows next to either. Each response embeds it beside
+// its own data.
+type frpMeta struct {
+	Code          string     `json:"code"`
+	GeneratedAtMS int64      `json:"generated_at_ms"`
+	EventStorage  frpStorage `json:"event_storage"`
+	MetricStorage frpStorage `json:"metric_storage"`
+}
+
+func (s *Service) frpMeta() frpMeta {
 	event := frpStorage{State: "ready", RetentionDays: 30, MaxEvents: control.MaxClientEvents}
 	if s.clientEventsFailed.Load() {
 		event.State = "degraded"
 	}
-	metric := frpStorage{State: "disabled", RetentionDays: s.cfg.RetentionDays}
+	metric := frpStorage{State: s.storageStatus().State, RetentionDays: s.cfg.RetentionDays}
 	if metric.RetentionDays == 0 {
 		metric.RetentionDays = 7
 	}
-	if s.storeFailed {
-		metric.State = "degraded"
-	}
-	if s.store != nil {
-		metric.State = "ready"
-		if s.store.Status().Degraded {
-			metric.State = "degraded"
-		}
-	}
-	out["code"] = "ok"
-	out["generated_at_ms"] = time.Now().UnixMilli()
-	out["event_storage"] = event
-	out["metric_storage"] = metric
-	return out
+	return frpMeta{Code: "ok", GeneratedAtMS: time.Now().UnixMilli(), EventStorage: event, MetricStorage: metric}
 }
 
 func frpHTTPError(w http.ResponseWriter, err error) {
@@ -133,7 +123,10 @@ func (s *Service) handleFRPAdmin(w http.ResponseWriter, r *http.Request, path st
 			frpHTTPError(w, err)
 			return true
 		}
-		adminJSON(w, 200, s.frpResponse(page))
+		adminJSON(w, 200, struct {
+			frpMeta
+			*control.ClientEventPage
+		}{s.frpMeta(), page})
 		return true
 	}
 	q, err := frpQuery(r, "client_key", "proxy", "window")
@@ -152,8 +145,10 @@ func (s *Service) handleFRPAdmin(w http.ResponseWriter, r *http.Request, path st
 			return true
 		}
 	}
-	out := s.frpResponse(history)
-	out["client_key"] = q.clientKey
-	adminJSON(w, 200, out)
+	adminJSON(w, 200, struct {
+		frpMeta
+		store.FRPSTrend
+		ClientKey string `json:"client_key"`
+	}{s.frpMeta(), history, q.clientKey})
 	return true
 }

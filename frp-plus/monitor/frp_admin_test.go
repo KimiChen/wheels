@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,19 @@ func TestFRPHistoryAndEventsArePrivateReadOnlyAndScoped(t *testing.T) {
 	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&out) != nil || out.ClientKey != key ||
 		out.MetricStorage.State != "disabled" || out.Points == nil || len(out.Points) != 0 {
 		t.Fatalf("history when disabled: %d %+v", res.StatusCode, out)
+	}
+	// Both answers share the storage states; only a trend names its client.
+	for path, want := range map[string][]string{
+		"frp/history?window=1h": {"client_key", "code", "event_storage", "generated_at_ms", "metric_storage", "points", "precision", "step_seconds"},
+		"frp/events":            {"code", "event_storage", "generated_at_ms", "items", "metric_storage", "next_cursor"},
+	} {
+		res := adminRequest(t, s, "GET", "/api/admin/v1/"+path, "", cookie, "", nil)
+		var fields map[string]json.RawMessage
+		err := json.NewDecoder(res.Body).Decode(&fields)
+		res.Body.Close()
+		if got := slices.Sorted(maps.Keys(fields)); err != nil || !slices.Equal(got, want) || string(fields["code"]) != `"ok"` {
+			t.Fatalf("%s: %v %v", path, err, got)
+		}
 	}
 }
 
