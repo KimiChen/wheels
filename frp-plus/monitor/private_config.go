@@ -33,6 +33,5 @@ func (s *Service) reloadCredentials() {
 	defer cancel()
 	if s.refreshNodes(ctx) != nil {
 		s.credentialError.Store(true)
-		s.invalidateAdminSnapshot()
 	}
 }

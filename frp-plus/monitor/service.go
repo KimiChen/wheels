@@ -79,9 +79,6 @@ type Service struct {
 	public          atomic.Pointer[PublicSnapshot]
 	publicJSON      atomic.Pointer[[]byte]
 	publishMu       sync.Mutex
-	adminPublishMu  sync.Mutex
-	adminGeneration atomic.Uint64
-	adminJSON       atomic.Pointer[adminEncodedSnapshot]
 	control         *control.Store
 	store           *store.Store
 	storeFailed     bool
@@ -164,7 +161,6 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 		s.storeFailed = err != nil
 	}
 	s.publishSnapshot(time.Now())
-	s.publishAdminSnapshot()
 	s.wg.Add(6)
 	// Agent handlers join wg for as long as they run. This reference keeps the
 	// counter above zero until admission is closed under s.mu, so a handler's
@@ -189,7 +185,6 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 				return
 			case <-ticker.C:
 				s.publishSnapshot(time.Now())
-				s.publishAdminSnapshot()
 			}
 		}
 	}()

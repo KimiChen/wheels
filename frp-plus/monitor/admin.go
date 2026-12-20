@@ -146,13 +146,7 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	case "nodes":
 		if r.Method == http.MethodGet {
-			data := s.adminSnapshotBytes()
-			if data == nil {
-				http.Error(w, "snapshot unavailable", 503)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			_, _ = w.Write(data)
+			adminJSON(w, 200, s.adminSnapshot())
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -193,63 +187,14 @@ type adminSnapshot struct {
 	FRP              shared.ServerSnapshot `json:"frp"`
 }
 
-type adminEncodedSnapshot struct {
-	generation uint64
-	data       []byte
-}
-
-// Configuration mutations invalidate without acquiring the publishing lock.
-// Readers must match generations even if a previous encoder finishes late.
-func (s *Service) invalidateAdminSnapshot() { s.adminGeneration.Add(1) }
-
-func (s *Service) publishAdminSnapshot() { s.encodeAdminSnapshot(true) }
-
-func (s *Service) encodeAdminSnapshot(force bool) {
-	if s.admin == nil {
-		return
-	}
-	// Lock order: adminPublishMu -> configMu -> mu. Mutations never acquire
-	// adminPublishMu while holding configMu; they only advance the generation.
-	s.adminPublishMu.Lock()
-	defer s.adminPublishMu.Unlock()
-	if cached := s.adminJSON.Load(); !force && cached != nil && cached.generation == s.adminGeneration.Load() {
-		return
-	}
-	s.configMu.Lock()
-	generation := s.adminGeneration.Load()
-	next := s.adminSnapshotLocked()
-	s.configMu.Unlock()
-	data, err := json.Marshal(next)
-	if err == nil && generation == s.adminGeneration.Load() {
-		s.adminJSON.Store(&adminEncodedSnapshot{generation: generation, data: data})
-	}
-}
-
-func (s *Service) adminSnapshotBytes() []byte {
-	// Retry a concurrent invalidation once. Continuous mutations must not leave
-	// a request generating snapshots forever or make it serve stale private data.
-	for attempt := 0; attempt < 2; attempt++ {
-		if cached := s.adminJSON.Load(); cached != nil && cached.generation == s.adminGeneration.Load() {
-			return cached.data
-		}
-		s.encodeAdminSnapshot(false)
-	}
-	if cached := s.adminJSON.Load(); cached != nil && cached.generation == s.adminGeneration.Load() {
-		return cached.data
-	}
-	return nil
-}
-
+// adminSnapshot is built for every request and never cached: only signed-in
+// administrators ask for it, once a second at most per open page, and a
+// request right after a configuration change has to show that change.
 func (s *Service) adminSnapshot() adminSnapshot {
 	// Settings/revision and billing/usage must describe the same configuration.
 	// Otherwise an editor could submit old calibrated usage with a newer revision.
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	return s.adminSnapshotLocked()
-}
-
-// Caller holds configMu so settings/revisions and derived usage agree.
-func (s *Service) adminSnapshotLocked() adminSnapshot {
 	now := time.Now()
 	public := s.snapshotFor(now, true)
 	out := adminSnapshot{GeneratedAt: now.UTC(), Nodes: []adminNode{}, CredentialsState: "ready"}

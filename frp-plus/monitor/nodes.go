@@ -81,7 +81,6 @@ func (s *Service) applyNodes(nodes []*control.Node) {
 	s.nodes = next
 	s.mu.Unlock()
 	s.credentialError.Store(false)
-	s.invalidateAdminSnapshot()
 	// Remove stale cached public rows immediately when authorization is revoked.
 	s.publishSnapshot(time.Now())
 }
@@ -173,5 +172,4 @@ func (s *Service) refreshCommitted() {
 func (s *Service) invalidateCredentials() {
 	s.applyNodes(nil)
 	s.credentialError.Store(true)
-	s.invalidateAdminSnapshot()
 }

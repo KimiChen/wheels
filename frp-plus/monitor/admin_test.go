@@ -374,51 +374,25 @@ func TestAdminHEADHasAllowAndCannotMutateWithoutCSRF(t *testing.T) {
 	expectStatus(t, adminRequest(t, s, http.MethodGet, "/api/admin/v1/session", "", cookie, "", nil), 200)
 }
 
-func TestAdminCacheDoesNotServeDeletedNode(t *testing.T) {
+func TestAdminNodesDropADeletedNodeAtOnce(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
-	s.publishAdminSnapshot()
-	before := s.adminJSON.Load()
-	if before == nil || len(s.adminSnapshotBytes()) == 0 {
-		t.Fatal("admin cache was not published")
+	nodes := func() int {
+		res := adminRequest(t, s, http.MethodGet, "/api/admin/v1/nodes", "", cookie, "", nil)
+		defer res.Body.Close()
+		var snapshot adminSnapshot
+		if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&snapshot) != nil {
+			t.Fatal("admin node list unavailable")
+		}
+		return len(snapshot.Nodes)
+	}
+	if nodes() != 1 {
+		t.Fatal("fixture node missing")
 	}
 	expectStatus(t, adminRequest(t, s, http.MethodDelete, "/api/admin/v1/nodes/1", "", cookie, session.CSRF, nil), 204)
-	// Model an old encoder completing after invalidation. The generation check
-	// must reject these bytes, not leak the deleted node until the next tick.
-	s.adminJSON.Store(before)
-	res := adminRequest(t, s, http.MethodGet, "/api/admin/v1/nodes", "", cookie, "", nil)
-	defer res.Body.Close()
-	var snapshot adminSnapshot
-	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&snapshot) != nil || len(snapshot.Nodes) != 0 {
-		t.Fatal("GET reused a revoked admin snapshot")
-	}
-}
-
-func TestAdminSnapshotEncodingSharedByConcurrentReaders(t *testing.T) {
-	fixture, _, _ := testAdmin(t)
-	n, err := fixture.control.Get(context.Background(), "1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// An independent service has no periodic publisher, making concurrent cache
-	// misses deterministic without sleeping across ticker boundaries.
-	s := &Service{cfg: shared.MonitorConfig{ReportIntervalSeconds: 1}, location: time.UTC,
-		admin: &adminState{}, nodes: map[string]*node{"1": {config: n}}}
-	start := make(chan struct{})
-	results := make(chan []byte, 64)
-	for i := 0; i < cap(results); i++ {
-		go func() { <-start; results <- s.adminSnapshotBytes() }()
-	}
-	close(start)
-	first := <-results
-	if len(first) == 0 {
-		t.Fatal("snapshot encoding unavailable")
-	}
-	for i := 1; i < cap(results); i++ {
-		next := <-results
-		if len(next) == 0 || &next[0] != &first[0] {
-			t.Fatal("concurrent readers did not share one encoding")
-		}
+	// The list is built for each request, so the next one cannot show the node.
+	if nodes() != 0 {
+		t.Fatal("GET listed a deleted node")
 	}
 }
 
