@@ -122,7 +122,8 @@ git show 6d41d588b3537b2d2460d73f999d958fd37eb00d:web-standard-kit/script.js
 `id` 是 SQLite 自增正整数，以十进制字符串传输，范围不超过有符号 64 位整数。
 节点路由拒绝 0、前导零、负数、溢出值和额外路径片段。
 `name` 是管理员保存的名称。仅 Overview 补充含一个地域的 `groups`。
-`accounting_state` 由服务端随快照下发（`ready` / `degraded`）。控制库写不进去时为 `degraded`，
+`accounting_state` 由服务端随快照下发（`ready` / `degraded`），管理接口 `/api/admin/v1/nodes` 的节点带同一个字段。
+控制库写不进去时为 `degraded`，
 管理页的节点资源详情据此提示今日和套餐用量可能偏小；公开首页和节点详情不显示。
 硬件与其他实时指标使用 `{value, quality}`：CPU、load 和逻辑核心数为
 number，硬件文本为 string，uint64 指标为十进制 string。容量和流量单位为 bytes，
