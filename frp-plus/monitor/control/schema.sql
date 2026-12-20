@@ -46,6 +46,8 @@ CREATE TABLE frps_client_events (
 );
 CREATE INDEX frps_client_events_client ON frps_client_events(server_id,client_key,event_id DESC);
 -- Database identity; must match the restore check in scripts/ops.py
--- and the startup check in monitor/control/store.go.
+-- and the startup check in monitor/control/store.go. Every change to the
+-- tables above takes a new user_version: the version is the only thing that
+-- tells a database of this build from one whose columns mean something else.
 PRAGMA application_id=1179798836;
-PRAGMA user_version=13;
+PRAGMA user_version=14;

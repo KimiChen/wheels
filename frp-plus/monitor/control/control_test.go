@@ -802,9 +802,9 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 // wrote may open; anything else is refused without being changed.
 func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
 	for name, prepare := range map[string]string{
-		"older schema":   schema + "PRAGMA user_version=12;",
-		"newer schema":   schema + "PRAGMA user_version=14;",
-		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=13;",
+		"older schema":   schema + "PRAGMA user_version=13;",
+		"newer schema":   schema + "PRAGMA user_version=15;",
+		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=14;",
 		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
 	} {
 		t.Run(name, func(t *testing.T) {

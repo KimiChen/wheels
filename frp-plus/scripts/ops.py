@@ -32,7 +32,7 @@ FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'a
 MAX_FILE = 1024 * 1024 * 1024
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
-DATABASE_IDENTITY = ((1179798836,), (13,))
+DATABASE_IDENTITY = ((1179798836,), (14,))
 PATH_KEYS = frozenset(('path', 'tokenFile', 'caFile', 'certFile', 'keyFile',
                        'githubClientSecretFile', 'databaseFile', 'historyDataPath'))
 
