@@ -299,43 +299,7 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !allowGet(w, r) {
 		return
 	}
-	select {
-	case s.streams <- struct{}{}:
-		defer func() { <-s.streams }()
-	default:
-		http.Error(w, "try later", http.StatusServiceUnavailable)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("X-Accel-Buffering", "no")
-	controller := http.NewResponseController(w)
-	send := func() bool {
-		data := s.public.Load()
-		if data == nil || controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", *data); err != nil {
-			return false
-		}
-		return controller.Flush() == nil
-	}
-	if !send() {
-		return
-	}
-	ticker := time.NewTicker(s.push)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			if !send() {
-				return
-			}
-		}
-	}
+	web.ServeEvents(w, r, s.ctx.Done(), s.streams, s.push, s.public.Load)
 }
 
 // handleHistory forwards a node's history query to the monitor that owns the

@@ -55,6 +55,7 @@
 | `admin/node-panel.html`、`admin/admin-node-row.html` | 节点编辑弹窗与目录行模板 |
 
 `handler.go` 在启动时解析嵌入的模板，组合三页并缓存结果。浏览器首次响应即包含完整 DOM。
+`events.go` 是主控和 Overview 共用的公开事件流发送函数：占用并发名额，立刻发首帧，之后按各自的间隔发送，写超时 5 秒。
 不需要前端片段加载器、额外请求或新依赖。
 片段使用明确的 `define` 名称，例如 `admin/nodes.html`，通过 `template` 引用。
 新增片段时保持现有 ID、表单关联、初始 hidden 状态和事件属性，避免重复 ID。

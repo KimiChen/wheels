@@ -619,38 +619,9 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	select {
-	case s.streamsPublic <- struct{}{}:
-		defer func() { <-s.streamsPublic }()
-	default:
-		http.Error(w, "try later", http.StatusServiceUnavailable)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("X-Accel-Buffering", "no")
-	controller := http.NewResponseController(w)
 	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
 	// bandwidth independently of the one-second in-memory publication cadence.
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
-	// One snapshot at once and another on every tick, until the client leaves
-	// or the service stops.
-	for {
-		data := s.publicJSON.Load()
-		if data == nil || controller.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
-			return
-		}
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", *data); err != nil || controller.Flush() != nil {
-			return
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-s.ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
+	web.ServeEvents(w, r, s.ctx.Done(), s.streamsPublic, 2*time.Second, s.publicJSON.Load)
 }
 
 // Serialize computing and publishing so a pre-revocation snapshot cannot
