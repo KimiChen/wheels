@@ -83,8 +83,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if window == "" {
 		window = "1h"
 	}
-	type bounds struct{ span, step time.Duration }
-	b, valid := map[string]bounds{"1h": {time.Hour, time.Minute}, "6h": {6 * time.Hour, time.Minute}, "24h": {24 * time.Hour, 5 * time.Minute}, "7d": {7 * 24 * time.Hour, 30 * time.Minute}}[window]
+	b, valid := shared.HistoryWindows[window]
 	// window is the only parameter. Anything else is refused instead of being
 	// silently ignored, so a mistyped name cannot pass for the default window.
 	given := query["window"]
@@ -100,11 +99,11 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	out := publicHistory{NodeID: id, GeneratedAt: now, Window: window, StepSeconds: int64(b.step / time.Second), Storage: s.storageStatus(), Points: []historyPoint{}}
+	out := publicHistory{NodeID: id, GeneratedAt: now, Window: window, StepSeconds: int64(b.Step / time.Second), Storage: s.storageStatus(), Points: []historyPoint{}}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if s.store != nil {
-		h, err := s.store.History(ctx, id, now.Add(-b.span), now, b.step)
+		h, err := s.store.History(ctx, id, now.Add(-b.Span), now, b.Step)
 		if err != nil {
 			out.Storage.State = "degraded"
 		} else {

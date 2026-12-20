@@ -130,7 +130,7 @@ func (s *Service) handleFRPAdmin(w http.ResponseWriter, r *http.Request, path st
 		return true
 	}
 	q, err := frpQuery(r, "client_key", "proxy", "window")
-	duration, ok := map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}[q.window]
+	window, ok := shared.HistoryWindows[q.window]
 	// A proxy is only known under its client.
 	if err != nil || !ok || q.proxy != "" && q.clientKey == "" {
 		frpHTTPError(w, control.ErrInvalid)
@@ -139,7 +139,7 @@ func (s *Service) handleFRPAdmin(w http.ResponseWriter, r *http.Request, path st
 	history := store.FRPSTrend{StepSeconds: 60, Precision: "approximate", Points: []store.FRPSPoint{}}
 	if s.store != nil {
 		now := time.Now()
-		history, err = s.store.FRPSHistory(ctx, s.cfg.ServerID, q.clientKey, q.proxy, now.Add(-duration), now)
+		history, err = s.store.FRPSHistory(ctx, s.cfg.ServerID, q.clientKey, q.proxy, now.Add(-window.Span), now)
 		if err != nil {
 			frpHTTPError(w, err)
 			return true

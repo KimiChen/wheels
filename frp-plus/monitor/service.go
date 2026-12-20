@@ -28,7 +28,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const maxNodes = 1024
 const heartbeat = 5 * time.Second
 const readTimeout = 15 * time.Second
 

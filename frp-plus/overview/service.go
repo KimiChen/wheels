@@ -36,8 +36,6 @@ var regionsHTML string
 
 var regionsPage = template.Must(template.New("regions").Parse(regionsHTML))
 
-var historyWindows = map[string]struct{}{"1h": {}, "6h": {}, "24h": {}, "7d": {}}
-
 // Service serves the merged view. The pages and scripts are the regional
 // monitor's own public web application; only the three public data routes are
 // implemented here, in the monitor's wire format.
@@ -329,7 +327,7 @@ func (s *Service) handleHistory(w http.ResponseWriter, r *http.Request) {
 	// window is the only parameter. Anything else is refused instead of being
 	// silently ignored, so a mistyped name cannot pass for the default window.
 	given := query["window"]
-	if _, valid := historyWindows[window]; !valid || len(given) > 1 || len(query) != len(given) {
+	if _, valid := shared.HistoryWindows[window]; !valid || len(given) > 1 || len(query) != len(given) {
 		http.Error(w, "invalid history window", http.StatusBadRequest)
 		return
 	}

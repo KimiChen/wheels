@@ -97,6 +97,23 @@ type PublicNode struct {
 	AccountingState string          `json:"accounting_state"`
 }
 
+// HistoryWindow is one of the windows a history query may ask for.
+type HistoryWindow struct {
+	Span time.Duration
+	// Step is the bucket width of a node's history in this window. An frps
+	// trend takes the narrowest step that keeps the window within 500 buckets.
+	Step time.Duration
+}
+
+// HistoryWindows are the windows every history endpoint accepts, on the
+// monitor and on the overview that forwards to it.
+var HistoryWindows = map[string]HistoryWindow{
+	"1h":  {time.Hour, time.Minute},
+	"6h":  {6 * time.Hour, time.Minute},
+	"24h": {24 * time.Hour, 5 * time.Minute},
+	"7d":  {7 * 24 * time.Hour, 30 * time.Minute},
+}
+
 type HistoryPoint struct {
 	At        time.Time `json:"at"`
 	Samples   int       `json:"samples"`
