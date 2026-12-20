@@ -6,8 +6,8 @@
 ```mermaid
 flowchart LR
     S1[香港主控] -->|/api/public/v1/nodes| O[frp-plus-overview]
-    S2[日本主控] -->|/api/public/v1/nodes| O
-    S3[美国主控] -->|/api/public/v1/nodes| O
+    S2[东京主控] -->|/api/public/v1/nodes| O
+    S3[其余地域主控] -->|/api/public/v1/nodes| O
     O -->|同源 API / SSE / 网页| B[浏览器]
     B -.->|节点历史| O -.->|按 ID 转发| S2
 ```
@@ -36,15 +36,33 @@ flowchart LR
     },
     {
       "id": 2,
-      "name": "日本",
-      "endpoint": "https://jp.example.invalid",
-      "adminURL": "https://jp.example.invalid/admin/"
+      "name": "东京",
+      "endpoint": "https://tyo.example.invalid",
+      "adminURL": "https://tyo.example.invalid/admin/"
     },
     {
       "id": 3,
-      "name": "美国",
-      "endpoint": "https://us.example.invalid",
-      "adminURL": "https://us.example.invalid/admin/"
+      "name": "圣何塞",
+      "endpoint": "https://sjc.example.invalid",
+      "adminURL": "https://sjc.example.invalid/admin/"
+    },
+    {
+      "id": 4,
+      "name": "新加坡",
+      "endpoint": "https://sin.example.invalid",
+      "adminURL": "https://sin.example.invalid/admin/"
+    },
+    {
+      "id": 5,
+      "name": "伦敦",
+      "endpoint": "https://lon.example.invalid",
+      "adminURL": "https://lon.example.invalid/admin/"
+    },
+    {
+      "id": 6,
+      "name": "广州",
+      "endpoint": "https://gz.example.invalid",
+      "adminURL": "https://gz.example.invalid/admin/"
     }
   ]
 }

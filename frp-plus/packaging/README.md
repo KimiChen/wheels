@@ -2,7 +2,7 @@
 
 `python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含三个二进制
 （`frp-plus-agent`、`frp-plus-server` 及可选使用的 `frp-plus-overview`）、
-固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、三地 Overview 和反代模板及 `.env.example`。
+固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、六地 Overview 和反代模板及 `.env.example`。
 包不包含运行时目录、Token、证书、数据库或本地 `.env`。
 二进制运行不需要 Node、Python 或 SQLite CLI。初始化和备份工具需要 Python 3.11+
 及其标准库 sqlite3。运行前校验发布目录和包内的 `SHA256SUMS`。
@@ -130,7 +130,7 @@ Agent 将两处 `server` 改为 `agent`。生成器只输出unit，安装/启用
 
 ## 多主控汇总面板
 
-单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/etc/frp-plus/overview.json`。只加入已可用的地域，保留香港 1、日本 2、美国 3 的编号。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
+单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/etc/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、圣何塞 3、新加坡 4、伦敦 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
 
 ```sh
 /opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json

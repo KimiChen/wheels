@@ -12,15 +12,33 @@
     },
     {
       "id": 2,
-      "name": "日本",
-      "endpoint": "https://jp.example.invalid",
-      "adminURL": "https://jp.example.invalid/admin/"
+      "name": "东京",
+      "endpoint": "https://tyo.example.invalid",
+      "adminURL": "https://tyo.example.invalid/admin/"
     },
     {
       "id": 3,
-      "name": "美国",
-      "endpoint": "https://us.example.invalid",
-      "adminURL": "https://us.example.invalid/admin/"
+      "name": "圣何塞",
+      "endpoint": "https://sjc.example.invalid",
+      "adminURL": "https://sjc.example.invalid/admin/"
+    },
+    {
+      "id": 4,
+      "name": "新加坡",
+      "endpoint": "https://sin.example.invalid",
+      "adminURL": "https://sin.example.invalid/admin/"
+    },
+    {
+      "id": 5,
+      "name": "伦敦",
+      "endpoint": "https://lon.example.invalid",
+      "adminURL": "https://lon.example.invalid/admin/"
+    },
+    {
+      "id": 6,
+      "name": "广州",
+      "endpoint": "https://gz.example.invalid",
+      "adminURL": "https://gz.example.invalid/admin/"
     }
   ]
 }
