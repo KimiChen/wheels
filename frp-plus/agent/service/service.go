@@ -193,16 +193,11 @@ func (s *Service) sampleLoop() {
 			return
 		case <-timer.C:
 			s.sample()
-			timer.Reset(time.Duration(s.interval.Load()) * time.Second)
 		case <-s.intervalChanged:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(time.Duration(s.interval.Load()) * time.Second)
 		}
+		// A reset timer delivers no tick of its earlier schedule, so a changed
+		// interval needs no stop and drain first.
+		timer.Reset(time.Duration(s.interval.Load()) * time.Second)
 	}
 }
 func (s *Service) current() observation { s.mu.Lock(); defer s.mu.Unlock(); return s.latest }
@@ -234,12 +229,7 @@ func (s *Service) connectLoop() {
 					log.Warnf("frp-plus telemetry cannot hold a monitor session; reconnecting with backoff")
 				}
 			}
-			if delay < 30*time.Second {
-				delay *= 2
-				if delay > 30*time.Second {
-					delay = 30 * time.Second
-				}
-			}
+			delay = min(2*delay, 30*time.Second)
 		}
 		wait := jitter(delay)
 		if unauthorized {
