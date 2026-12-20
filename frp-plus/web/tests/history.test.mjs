@@ -24,6 +24,17 @@ test("SVG paths leave explicit and implicit sample gaps without turning zero int
   assert.match(graph.summaries[0], /范围 0.0% – 80.0%/);
   assert.equal(graph.empty, false);
 });
+test("the bucket that starts just before the window is drawn at its left edge", () => {
+  // The monitor aligns buckets to whole minutes; this window starts at 12:00:30.
+  const options = {window: "7d", generatedAt: "2026-09-27T12:00:30Z", step: 1260, ceiling: 100};
+  const first = {at: "2026-09-20T12:00:00Z", cpu: 42, samples: 1};
+  const graph = chart([first], resourceCharts[0].series, options);
+  assert.equal(graph.empty, false);
+  assert.deepEqual(graph.paths[0].dots, [{x: "0.00", y: "63.80"}]);
+  assert.match(graph.summaries[0], /最近有效值 42\.0%/);
+  // A bucket that ended before the window began stays out.
+  assert.equal(chart([{...first, at: "2026-09-20T11:39:00Z"}], resourceCharts[0].series, options).empty, true);
+});
 test("network chart scales BigInts only after taking a bounded ratio", () => {
   const rows = [point("59", null, {net_rx: "9007199254740993", net_tx: "18014398509481986"})];
   const graph = chart(rows, resourceCharts.find(spec => spec.key === "network").series, {window: "1h", generatedAt: generated_at, step: 60});

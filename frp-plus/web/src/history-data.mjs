@@ -43,7 +43,10 @@ export function drawSeries(group, {path, dots}, radius) {
 }
 export function chart(rows, series, {window, generatedAt, step, ceiling = null}) {
   const end = Date.parse(generatedAt), start = end - seconds[window] * 1000;
-  const values = series.map(s => rows.map(p => ({at: Date.parse(p.at), value: p.samples > 0 ? s.read(p) : null})).filter(p => p.at >= start && p.at <= end));
+  // A bucket is named by its start, and the first one starts on a whole minute
+  // before the window does. It still holds samples of the window, so buckets
+  // are chosen by overlap and that one is drawn at the left edge.
+  const values = series.map(s => rows.map(p => ({at: Date.parse(p.at), value: p.samples > 0 ? s.read(p) : null})).filter(p => p.at + step * 1000 > start && p.at <= end));
   const known = values.flat().filter(p => p.value !== null).map(p => p.value);
   const maximum = ceiling ?? (known.length ? known.reduce((a, b) => a > b ? a : b) : 0);
   const paths = values.map(points => {
@@ -51,7 +54,7 @@ export function chart(rows, series, {window, generatedAt, step, ceiling = null})
     const dots = [];
     for (const p of points) {
       if (p.value === null) { previous = null; continue; }
-      const x = ((p.at - start) / (end - start) * width).toFixed(2), y = (height - fraction(p.value, maximum) * height).toFixed(2);
+      const x = ((Math.max(p.at, start) - start) / (end - start) * width).toFixed(2), y = (height - fraction(p.value, maximum) * height).toFixed(2);
       path += `${previous !== null && p.at - previous <= step * 1500 ? "L" : "M"}${x},${y} `;
       dots.push({x, y}); previous = p.at;
     }

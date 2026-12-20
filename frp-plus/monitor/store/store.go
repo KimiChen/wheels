@@ -351,6 +351,8 @@ func (s *Store) persist(flush bool) (err error) {
 
 // bucketRange aligns a query window to whole minutes and widens the step until
 // the window holds at most 500 buckets. Callers pass one of the fixed windows.
+// The buckets cover the window, so the first one starts before it; callers
+// still read only the samples of the window itself.
 func bucketRange(from, to time.Time, step time.Duration) (time.Time, time.Time, time.Duration) {
 	from = from.UTC().Truncate(time.Minute)
 	to = to.UTC()
@@ -477,12 +479,12 @@ func (a *average) add(v float64) {
 	}
 }
 func (s *Store) History(ctx context.Context, node string, from, to time.Time, step time.Duration) (HistoryResult, error) {
-	from, to, step = bucketRange(from, to, step)
+	first, last, step := bucketRange(from, to, step)
 	result := HistoryResult{StepSeconds: int64(step / time.Second), Points: []Point{}}
-	count := int((to.Sub(from) + step - 1) / step)
+	count := int((last.Sub(first) + step - 1) / step)
 	means := make([]map[string]*average, count)
 	for i := 0; i < count; i++ {
-		p := Point{At: from.Add(time.Duration(i) * step), Fields: map[string]Field{}}
+		p := Point{At: first.Add(time.Duration(i) * step), Fields: map[string]Field{}}
 		for _, name := range fieldNames {
 			p.Fields[name] = Field{}
 		}
@@ -490,7 +492,7 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		means[i] = map[string]*average{}
 	}
 	err := s.scan(ctx, "frpmonitor_", len(fieldNames)+1, from, to, func(name string, at int64, v float64) error {
-		idx := int((at - from.UnixMilli()) / step.Milliseconds())
+		idx := int((at - first.UnixMilli()) / step.Milliseconds())
 		p := &result.Points[idx]
 		if name == "reports" {
 			p.Samples++

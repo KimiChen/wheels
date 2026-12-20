@@ -104,6 +104,39 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 		t.Fatal("missing TSDB data directory", err)
 	}
 }
+
+// A window rarely starts on a whole minute, but its first bucket does. That
+// bucket holds the window's samples and none from the seconds before it.
+func TestHistoryReadsOnlyTheRequestedWindow(t *testing.T) {
+	s := openTest(t)
+	at := minute().Add(-7 * 24 * time.Hour)
+	from := at.Add(40 * time.Second)
+	m := metrics(t)
+	rx, tx := 10.0, 20.0
+	totals := shared.ServerTotals{Proxies: 1, Rated: 1, Counted: 1, RXRate: &rx, TXRate: &tx}
+	for at, cpu := range map[time.Time]float64{at.Add(10 * time.Second): 99, from.Add(10 * time.Minute): 42} {
+		m.CPU = field(cpu)
+		if !s.Accept("1", at, m) || !s.AcceptFRPSTotals("server", "", "", at, time.Second, totals, 1) {
+			t.Fatal("sample rejected")
+		}
+	}
+	flush(t, s)
+	h, err := s.History(context.Background(), "1", from, from.Add(7*24*time.Hour), 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := h.Points[0]; !p.At.Equal(at) || p.Samples != 1 || p.Fields["cpu"].Value == nil || *p.Fields["cpu"].Value != "42" {
+		t.Fatalf("first bucket: %+v", p)
+	}
+	trend, err := s.FRPSHistory(context.Background(), "server", "", "", from, from.Add(7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := trend.Points[0]; p.AtMS != at.UnixMilli() || p.Samples != 1 || *p.RXRecordedBytes != "10" {
+		t.Fatalf("first trend bucket: %+v", p)
+	}
+}
+
 func TestReopenKeepsHistoryAndOneActiveInstance(t *testing.T) {
 	path := privateDir(t)
 	s := openPath(t, path, 30)

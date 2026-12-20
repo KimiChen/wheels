@@ -104,19 +104,19 @@ func (s *Store) consumeFRPS(v frpsSample) {
 // FRPSHistory reads one trend in buckets of at least a minute. A bucket without
 // samples stays unknown: nothing is interpolated across it.
 func (s *Store) FRPSHistory(ctx context.Context, server, key, proxy string, from, to time.Time) (FRPSTrend, error) {
-	from, to, step := bucketRange(from, to, 0)
+	first, last, step := bucketRange(from, to, 0)
 	out := FRPSTrend{StepSeconds: int64(step / time.Second), Precision: "approximate", Points: []FRPSPoint{}}
-	count := int((to.Sub(from) + step - 1) / step)
+	count := int((last.Sub(first) + step - 1) / step)
 	rx := make([]float64, count)
 	tx := make([]float64, count)
 	means := make([]average, count)
 	partial, partialConnections := make([]bool, count), make([]bool, count)
 	for i := 0; i < count; i++ {
-		out.Points = append(out.Points, FRPSPoint{AtMS: from.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
+		out.Points = append(out.Points, FRPSPoint{AtMS: first.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
 	}
 	// A scope has at most the seven series written by consumeFRPS.
 	err := s.scan(ctx, frpsMetric, 7, from, to, func(field string, at int64, value float64) error {
-		idx := int((at - from.UnixMilli()) / step.Milliseconds())
+		idx := int((at - first.UnixMilli()) / step.Milliseconds())
 		p := &out.Points[idx]
 		switch field {
 		case "rx":
