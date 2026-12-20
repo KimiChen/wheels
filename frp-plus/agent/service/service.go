@@ -49,6 +49,8 @@ type observation struct {
 	facts      shared.Facts
 	metrics    shared.Metrics
 	generation uint64
+	// at is when the collector delivered the sample.
+	at time.Time
 }
 type addressWorker interface {
 	Snapshot() shared.NetworkSnapshot
@@ -162,7 +164,7 @@ func (s *Service) Close() {
 	}
 }
 func (s *Service) sample() {
-	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics()}
+	value := observation{facts: s.collector.Facts(), metrics: s.collector.Metrics(), at: time.Now()}
 	if value.facts.Validate() != nil || value.metrics.Validate() != nil {
 		if s.sampleWarn.allow(time.Now(), 5*time.Minute) {
 			log.Warnf("frp-plus telemetry keeps dropping invalid local samples")
@@ -345,6 +347,14 @@ func (s *Service) connect() (bool, bool) {
 	}()
 	defer func() { c.Close(); <-readDone }()
 	var lastGeneration, lastNetworkGeneration uint64
+	// A new connection starts with the latest sample, so a restarted monitor
+	// shows metrics at once. The monitor dates a report by its arrival, though:
+	// a sample the collector has not replaced for two intervals stays unsent,
+	// or every reconnect would make the metrics of a stuck collector look
+	// fresh. The session and its heartbeat go on without it.
+	if latest := s.current(); time.Since(latest.at) > 2*time.Duration(negotiated)*time.Second {
+		lastGeneration = latest.generation
+	}
 	send := func() bool {
 		if latest := s.current(); latest.generation != lastGeneration {
 			if writeFrame(c, "report", "", shared.Report{Facts: &latest.facts, Metrics: &latest.metrics}) != nil {

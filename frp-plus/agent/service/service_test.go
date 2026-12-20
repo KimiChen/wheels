@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -335,6 +336,111 @@ type slowSampler struct {
 
 func (s slowSampler) Facts() shared.Facts     { <-s.unblock; return s.base.Facts() }
 func (s slowSampler) Metrics() shared.Metrics { return s.base.Metrics() }
+
+// stalledSampler delivers one sample and then hangs, like a collector stuck on
+// a read that never returns.
+type stalledSampler struct {
+	base    *fakeSampler
+	calls   *atomic.Int32
+	unblock <-chan struct{}
+}
+
+func (s stalledSampler) Facts() shared.Facts {
+	if s.calls.Add(1) > 1 {
+		<-s.unblock
+	}
+	return s.base.Facts()
+}
+func (s stalledSampler) Metrics() shared.Metrics { return s.base.Metrics() }
+
+// The monitor dates metrics by the arrival of a report. A reconnect must not
+// hand it the one old sample of a stuck collector again.
+func TestReconnectDoesNotResendTheSampleOfAStalledCollector(t *testing.T) {
+	cfg := testConfig(t)
+	type received struct {
+		connection int32
+		report     *shared.Report
+	}
+	reports := make(chan received, 4)
+	answered := make(chan struct{})
+	var connections atomic.Int32
+	var firstReport atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		f, err := shared.DecodeFrame(data)
+		if err != nil || f.Hello == nil {
+			return
+		}
+		connection := connections.Add(1)
+		if connection == 2 {
+			// By now the only sample is older than two intervals of one second.
+			time.Sleep(time.Until(time.Unix(0, firstReport.Load()).Add(2200 * time.Millisecond)))
+		}
+		if answerHello(c, f, 1) != nil {
+			return
+		}
+		if connection == 2 {
+			close(answered)
+		}
+		for {
+			if _, data, err = c.ReadMessage(); err != nil {
+				return
+			}
+			if f, err = shared.DecodeFrame(data); err != nil || f.Report == nil {
+				continue
+			}
+			firstReport.CompareAndSwap(0, time.Now().UnixNano())
+			reports <- received{connection, f.Report}
+			if connection == 1 {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
+	unblock := make(chan struct{})
+	s, err := start(context.Background(), cfg, stalledSampler{fixtures(t), new(atomic.Int32), unblock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	take := func() received {
+		select {
+		case r := <-reports:
+			return r
+		case <-time.After(10 * time.Second):
+			t.Fatal("did not receive report")
+			return received{}
+		}
+	}
+	if first := take(); first.connection != 1 || *first.report.Metrics.Uptime.Value != 1 {
+		t.Fatalf("unexpected first report: %+v", first)
+	}
+	select {
+	case <-answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("agent did not reconnect")
+	}
+	select {
+	case r := <-reports:
+		t.Fatalf("a reconnect resent a sample the collector never replaced: %+v", r)
+	case <-time.After(700 * time.Millisecond):
+	}
+	release()
+	if next := take(); next.connection != 2 || *next.report.Metrics.Uptime.Value != 2 {
+		t.Fatalf("the session did not carry the next sample: %+v", next)
+	}
+}
 
 type panicSampler struct{ base *fakeSampler }
 
