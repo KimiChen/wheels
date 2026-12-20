@@ -115,7 +115,7 @@ func (s *Store) FRPSHistory(ctx context.Context, server, key, proxy string, from
 		out.Points = append(out.Points, FRPSPoint{AtMS: from.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
 	}
 	// A scope has at most the seven series written by consumeFRPS.
-	err := s.scan(ctx, frpsMetric, 7, 4000000, from, to, func(field string, at int64, value float64) error {
+	err := s.scan(ctx, frpsMetric, 7, from, to, func(field string, at int64, value float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
 		p := &out.Points[idx]
 		switch field {

@@ -374,12 +374,22 @@ func (s *Store) queryError(parent context.Context, err error) error {
 	if cause := parent.Err(); cause != nil && (errors.Is(err, cause) || errors.Is(err, storage.ErrDeadlineExceeded)) {
 		return cause
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errQueryTooLarge) {
 		reason := "query_failed"
 		s.failure.Store(&reason)
 	}
 	return err
 }
+
+// errQueryTooLarge refuses a window that holds more samples than one query
+// reads. The data is denser than expected; the storage itself has not failed.
+var errQueryTooLarge = errors.New("history sample limit exceeded")
+
+// maxScanSamples bounds one query. The densest ordinary one is the longest
+// window, a week widened to whole minutes at both ends, of one sample a second
+// in every series of a node; an frps scope has fewer series. Twice that leaves
+// room for bursts.
+var maxScanSamples = 2 * (len(fieldNames) + 1) * (7*24*3600 + 2*60)
 
 // tag selects series by one label; an empty name matches the metric name.
 type tag struct{ name, value string }
@@ -389,7 +399,7 @@ type tag struct{ name, value string }
 // name without prefix. VictoriaMetrics' deadline plus per-block context checks
 // bound the work; an operating-system disk stall can still delay the storage
 // library itself.
-func (s *Store) scan(ctx context.Context, prefix string, maxSeries, maxSamples int, from, to time.Time, visit func(string, int64, float64) error, tags ...tag) (err error) {
+func (s *Store) scan(ctx context.Context, prefix string, maxSeries int, from, to time.Time, visit func(string, int64, float64) error, tags ...tag) (err error) {
 	parent := ctx
 	defer func() {
 		if recover() != nil {
@@ -441,8 +451,8 @@ func (s *Store) scan(ctx context.Context, prefix string, maxSeries, maxSamples i
 		}
 		timestamps, values = block.AppendRowsWithTimeRangeFilter(timestamps[:0], values[:0], tr)
 		seen += len(timestamps)
-		if seen > maxSamples {
-			return errors.New("history sample limit exceeded")
+		if seen > maxScanSamples {
+			return errQueryTooLarge
 		}
 		for i, at := range timestamps {
 			if err = visit(field, at, values[i]); err != nil {
@@ -479,7 +489,7 @@ func (s *Store) History(ctx context.Context, node string, from, to time.Time, st
 		result.Points = append(result.Points, p)
 		means[i] = map[string]*average{}
 	}
-	err := s.scan(ctx, "frpmonitor_", len(fieldNames)+1, 32000000, from, to, func(name string, at int64, v float64) error {
+	err := s.scan(ctx, "frpmonitor_", len(fieldNames)+1, from, to, func(name string, at int64, v float64) error {
 		idx := int((at - from.UnixMilli()) / step.Milliseconds())
 		p := &result.Points[idx]
 		if name == "reports" {

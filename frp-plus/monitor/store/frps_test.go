@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -73,5 +74,58 @@ func TestFRPSIdleHistoryIncludesOnlyMeasuredZeroIntervals(t *testing.T) {
 	p := h.Points[0]
 	if p.Samples != 1 || p.CoverageSeconds != 1 || p.RXRecordedBytes == nil || *p.RXRecordedBytes != "0" || p.TXEstimatedBytesPerSecond == nil || *p.TXEstimatedBytesPerSecond != 0 || p.Connections == nil || *p.Connections != 0 {
 		t.Fatal("idle client lost zero or counted reconnect as an interval", p)
+	}
+}
+
+// A TCP proxy beside an XTCP one writes all seven series every second: rates
+// and connections, each marked partial. The longest window must still read.
+func TestFRPSWeekOfPerSecondSamplesInEverySeries(t *testing.T) {
+	s := openTest(t)
+	end := minute()
+	start := end.Add(-7 * 24 * time.Hour)
+	connections, rx, tx := "3", 10.0, 20.0
+	totals := shared.ServerTotals{Proxies: 2, Rated: 1, Counted: 1, Connections: &connections, RXRate: &rx, TXRate: &tx}
+	for i := 0; i < 7*24*3600; i++ {
+		// Stay below the queue capacity: a refused sample would count as a failure.
+		if i%1000 == 0 {
+			flush(t, s)
+		}
+		if !s.AcceptFRPSTotals("server", "", "", start.Add(time.Duration(i)*time.Second), time.Second, totals, 2) {
+			t.Fatal("frps history rejected")
+		}
+	}
+	flush(t, s)
+	h, err := s.FRPSHistory(context.Background(), "server", "", "", start, end)
+	if err != nil || s.Status().Degraded {
+		t.Fatal(err, s.Status())
+	}
+	samples := 0
+	for _, p := range h.Points {
+		samples += p.Samples
+	}
+	if samples != 7*24*3600 || h.Points[0].Quality != "partial" || h.Points[0].ConnectionsQuality != "partial" {
+		t.Fatal(samples, h.Points[0])
+	}
+}
+
+func TestOversizedQueryIsRefusedWithoutDegradingStorage(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	rx, tx := 10.0, 20.0
+	totals := shared.ServerTotals{Proxies: 1, Rated: 1, Counted: 1, RXRate: &rx, TXRate: &tx}
+	for i := 0; i < 3; i++ {
+		if !s.AcceptFRPSTotals("server", "", "", at.Add(time.Duration(i)*time.Second), time.Second, totals, 1) {
+			t.Fatal("frps history rejected")
+		}
+	}
+	flush(t, s)
+	limit := maxScanSamples
+	maxScanSamples = 4
+	t.Cleanup(func() { maxScanSamples = limit })
+	if _, err := s.FRPSHistory(context.Background(), "server", "", "", at, at.Add(time.Minute)); !errors.Is(err, errQueryTooLarge) {
+		t.Fatal(err)
+	}
+	if s.Status().Degraded {
+		t.Fatal("an oversized query was reported as a storage failure", s.Status())
 	}
 }

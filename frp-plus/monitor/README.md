@@ -145,6 +145,8 @@ SQLite 只保留当前日和当前套餐周期；跨边界覆盖旧值，不保�
 `historyDataPath` 默认空，历史关闭；填写目录后在主控进程内运行
 VictoriaMetrics `lib/storage`，不启动额外服务或端口。主控配置 `retentionDays` 默认 7，
 允许 1–365；历史目录独立于控制库。历史不可用时实时上报与当前流量记账继续工作。
+一次查询读取的样本数有上限，按最长的 7 天窗口、每条序列每秒一个样本的两倍计算。超过上限的查询被拒绝，
+但不算存储故障，不会把历史状态标成降级。
 历史状态区分 `disabled`、`ready`、`degraded`，无样本保持空值，不补零。
 TSDB 以浮点数保存曲线指标，不能替代 SQLite 的精确套餐账本。实现细节见
 [store/README.md](store/README.md)。

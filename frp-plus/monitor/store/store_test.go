@@ -91,7 +91,7 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 	if h.Points[1].Fields["cpu"].Value != nil || h.Points[1].Samples != 0 {
 		t.Fatal("missing bucket filled")
 	}
-	if err = s.scan(context.Background(), "frpmonitor_", 64, 1000000, at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
+	if err = s.scan(context.Background(), "frpmonitor_", 64, at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
 		if name == "net_rx_total" || name == "net_tx_total" {
 			t.Errorf("unused lifetime counter stored in TSDB: %s", name)
 		}
