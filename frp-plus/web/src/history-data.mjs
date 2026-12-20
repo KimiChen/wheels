@@ -41,12 +41,15 @@ export function drawSeries(group, {path, dots}, radius) {
   group.replaceChildren(svg("path", {d: path}));
   for (const point of dots) group.append(svg("circle", {cx: point.x, cy: point.y, r: radius}));
 }
-export function chart(rows, series, {window, generatedAt, step, ceiling = null}) {
+// The default reader takes a row of the public node history: an ISO time, and
+// one sample count that gates every series of the row. Other sources pass theirs.
+const nodePoint = (row, s) => ({at: Date.parse(row.at), value: row.samples > 0 ? s.read(row) : null});
+export function chart(rows, series, {window, generatedAt, step, ceiling = null, point = nodePoint}) {
   const end = Date.parse(generatedAt), start = end - seconds[window] * 1000;
   // A bucket is named by its start, and the first one starts on a whole minute
   // before the window does. It still holds samples of the window, so buckets
   // are chosen by overlap and that one is drawn at the left edge.
-  const values = series.map(s => rows.map(p => ({at: Date.parse(p.at), value: p.samples > 0 ? s.read(p) : null})).filter(p => p.at + step * 1000 > start && p.at <= end));
+  const values = series.map(s => rows.map(row => point(row, s)).filter(p => p.at + step * 1000 > start && p.at <= end));
   const known = values.flat().filter(p => p.value !== null).map(p => p.value);
   const maximum = ceiling ?? (known.length ? known.reduce((a, b) => a > b ? a : b) : 0);
   const paths = values.map(points => {

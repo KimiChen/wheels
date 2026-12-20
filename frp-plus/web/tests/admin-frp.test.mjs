@@ -13,7 +13,7 @@ import {
   proxyTotals,
   coverage,
   appendSample,
-  trendRows,
+  trendPoint,
 } from "../src/admin-frp-data.mjs";
 import { chart } from "../src/history-data.mjs";
 
@@ -163,18 +163,25 @@ const missing = {
 test("a trend does not connect across a missing bucket", () => {
   const points = [measured, missing, { ...measured, at_ms: missing.at_ms + 60000 }];
   const series = [{ name: "RX", read: (p) => p.rx_estimated_bytes_per_second, format: String }];
-  const result = chart(trendRows({ points }, series), series, {
+  const result = chart(points, series, {
     window: "1h",
     generatedAt: new Date(points.at(-1).at_ms).toISOString(),
     step: 60,
+    point: trendPoint,
   });
   assert.equal((result.paths[0].path.match(/M/g) || []).length, 2);
   assert(!result.paths[0].path.includes("L"));
 });
 test("connection-only history remains visible", () => {
+  // The row has no byte samples, yet its connection mean is drawn.
   const points = [{ ...measured, samples: 0, quality: "unknown" }, missing];
-  const rows = trendRows({ points }, [{ read: (p) => p.connections }]);
-  assert.equal(rows[0].samples, 1);
-  assert.equal(points[0].samples, 0);
-  assert.equal(rows[1].samples, 0);
+  const series = [{ name: "连接数", read: (p) => p.connections, format: String }];
+  const result = chart(points, series, {
+    window: "1h",
+    generatedAt: new Date(missing.at_ms).toISOString(),
+    step: 60,
+    point: trendPoint,
+  });
+  assert.equal(result.empty, false);
+  assert.equal(result.paths[0].dots.length, 1);
 });

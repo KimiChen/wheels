@@ -5,7 +5,7 @@ import {
   clientTitle,
   storageLabels,
   qualityLabels,
-  trendRows,
+  trendPoint,
 } from "./admin-frp-data.mjs";
 import { dateTimeText, el } from "./format.mjs";
 
@@ -25,11 +25,11 @@ export function createHistoryPanel(root, { request }) {
   function plot(title, series, history, window) {
     const figure = el("figure", undefined, "wsk-panel fa-tunnel-chart"),
       caption = el("figcaption", title);
-    const rows = trendRows(history, series);
-    const result = chart(rows, series, {
+    const result = chart(history.points, series, {
       window,
       generatedAt: new Date(history.generated_at_ms).toISOString(),
       step: history.step_seconds,
+      point: trendPoint,
     });
     figure.append(caption);
     if (result.empty) {
