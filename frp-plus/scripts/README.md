@@ -110,7 +110,7 @@ FRP 实际转发与重连验收另见 `tests/README.md`。
 
 | 配置 | 默认值 / 用途 |
 |---|---|
-| `FRP_MONITOR_PORT` / `FRP_SERVER_PORT` | 17401 / 17000，两个端口必须不同 |
+| `FRP_MONITOR_PORT` / `FRP_SERVER_PORT` | 17401 / 9737，两个端口必须不同 |
 | `FRP_MONITOR_INTERVAL_SECONDS` | 1，范围 1–3600 |
 | `FRP_MONITOR_HISTORY_DATA_PATH` | 空为关闭；目录非空启用，相对路径按本次运行数据目录解析 |
 | `FRP_MONITOR_RETENTION_DAYS` | 7，范围 1–365 |

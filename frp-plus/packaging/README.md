@@ -9,7 +9,7 @@
 
 ## 服务端初始化
 
-在解压目录复制 `.env.example` 为 `.env`，按需设置 `FRP_SERVER_PORT`（默认17000）、
+在解压目录复制 `.env.example` 为 `.env`，按需设置 `FRP_SERVER_PORT`（frps 控制端口，默认9737）、
 `FRP_MONITOR_PORT`（默认17401）、采样周期和保留天数（1–365天）。这些只影响新生成的配置。
 配置与当前流量写入 `control.sqlite`。`FRP_MONITOR_HISTORY_DATA_PATH` 默认留空，关闭指标历史。
 填写 `history` 时，初始化工具将其转换为运行目录内的绝对路径。也可以指定其他运行目录内

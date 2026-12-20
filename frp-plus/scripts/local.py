@@ -36,7 +36,7 @@ def github_admin_ids(raw):
 
 def settings(root=ROOT, environment=None):
     env = os.environ if environment is None else environment
-    values = {"FRP_MONITOR_PORT": "17401", "FRP_SERVER_PORT": "17000", "FRP_MONITOR_INTERVAL_SECONDS": "1",
+    values = {"FRP_MONITOR_PORT": "17401", "FRP_SERVER_PORT": "9737", "FRP_MONITOR_INTERVAL_SECONDS": "1",
               "FRP_MONITOR_RETENTION_DAYS": "7", "FRP_AGENT_NAME": "本地演示节点", "FRP_AGENT_IFACE": "", "FRP_MONITOR_HISTORY_DATA_PATH": "",
               "FRP_GITHUB_CLIENT_ID": "", "FRP_GITHUB_CLIENT_SECRET_FILE": "", "FRP_GITHUB_CALLBACK_URL": "", "FRP_GITHUB_ADMIN_IDS": ""}
     path = root / ".env"

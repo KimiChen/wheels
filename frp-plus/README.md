@@ -184,7 +184,7 @@ flowchart TB
 ### 域名与入口
 
 - 地域精确域名的 HTTPS 443 转发到 `127.0.0.1:17401`。`/agent/v1/ws` 支持 WebSocket，`/events/public` 禁用缓存及缓冲。管理登录的 GitHub 回调必须属于该地域。
-- 原生 FRP 控制入口示例为 TCP 17000。业务端口按地域登记和授权。需要 HTTP 业务时，为地域泛域配置 DNS 和相应证书。例如 `*.hk.example.invalid` 转发到受保护的 `vhostHTTPPort`，保留 Host，配合 `subDomainHost = "hk.example.invalid"`。迁移后业务域名可能改变。
+- 原生 FRP 控制入口默认为 TCP 9737，取自 `.env` 的 `FRP_SERVER_PORT`，初始化服务端和 Agent 时写进各自的配置。业务端口按地域登记和授权。需要 HTTP 业务时，为地域泛域配置 DNS 和相应证书。例如 `*.hk.example.invalid` 转发到受保护的 `vhostHTTPPort`，保留 Host，配合 `subDomainHost = "hk.example.invalid"`。迁移后业务域名可能改变。
 - Overview 单独监听回环 7402。采用[随包的反代模板](packaging/README.md#nginx-反代与来源限流)，按需将各主控公开接口限制到汇总机的出口地址，并为总览本身设置访问策略。多个访客的历史查询共享汇总机来源配额。
 
 ### 设备接入
@@ -193,7 +193,7 @@ flowchart TB
 
 ```toml
 serverAddr = "hk.example.invalid"
-serverPort = 17000
+serverPort = 9737
 clientID = "device-0001"
 loginFailExit = false
 auth.method = "token"
