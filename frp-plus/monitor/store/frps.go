@@ -109,7 +109,7 @@ func (s *Store) FRPSHistory(ctx context.Context, server, key, proxy string, from
 	count := int((last.Sub(first) + step - 1) / step)
 	rx := make([]float64, count)
 	tx := make([]float64, count)
-	means := make([]average, count)
+	means := make([]Field, count)
 	partial, partialConnections := make([]bool, count), make([]bool, count)
 	for i := 0; i < count; i++ {
 		out.Points = append(out.Points, FRPSPoint{AtMS: first.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown", ConnectionsQuality: "unknown"})
@@ -142,8 +142,8 @@ func (s *Store) FRPSHistory(ctx context.Context, server, key, proxy string, from
 	number := func(v float64) *string { x := strconv.FormatFloat(v, 'f', 0, 64); return &x }
 	for i := range out.Points {
 		p := &out.Points[i]
-		if means[i].n > 0 {
-			v := means[i].value
+		if means[i].Samples > 0 {
+			v := means[i].Value
 			p.Connections = &v
 			p.ConnectionsQuality = "ok"
 			if partialConnections[i] {

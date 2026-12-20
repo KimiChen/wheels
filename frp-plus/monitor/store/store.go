@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,13 +19,9 @@ import (
 
 var ErrClosed = errors.New("history store closed")
 
-// fieldNames are the metrics kept as history. The live page also shows uptime,
-// sockets and processes; no chart reads those, so they are not stored.
-var fieldNames = []string{"cpu", "load1", "load2", "load3", "mem_total", "mem_used", "disk_total", "disk_used", "net_rx", "net_tx"}
-
 // maxNodeSeries bounds the series one node's query may match. It is a cap
-// rather than the number of fields above: a directory keeps a series for its
-// whole retention, also one that is no longer written.
+// rather than the number of metrics Accept writes: a directory keeps a series
+// for its whole retention, also one that is no longer written.
 const maxNodeSeries = 15
 
 // VictoriaMetrics cache settings are process global. The monitor owns one store.
@@ -175,6 +170,8 @@ func (s *Store) offer(e event) bool {
 }
 
 // Accept takes metrics the monitor has already validated at the agent frame.
+// It keeps the ones a chart reads. The live page also shows uptime, sockets
+// and processes; those are not stored.
 func (s *Store) Accept(nodeID string, at time.Time, m shared.Metrics) bool {
 	values := map[string]float64{}
 	addFloat := func(name string, f shared.Field[float64]) {
@@ -470,64 +467,42 @@ func (s *Store) scan(ctx context.Context, prefix string, maxSeries int, from, to
 	return search.Error()
 }
 
-type average struct {
-	value float64
-	n     int
-}
-
-func (a *average) add(v float64) {
-	a.n++
-	if a.n == 1 {
-		a.value = v
+// add folds one sample into the mean. The running form stays finite for values
+// near the float64 limit, where a sum would overflow.
+func (f *Field) add(v float64) {
+	f.Samples++
+	if f.Samples == 1 {
+		f.Value = v
 	} else {
-		a.value = a.value*(float64(a.n-1)/float64(a.n)) + v/float64(a.n)
+		f.Value = f.Value*(float64(f.Samples-1)/float64(f.Samples)) + v/float64(f.Samples)
 	}
 }
 func (s *Store) History(ctx context.Context, node string, from, to time.Time, step time.Duration) (HistoryResult, error) {
 	first, last, step := bucketRange(from, to, step)
 	result := HistoryResult{StepSeconds: int64(step / time.Second), Points: []Point{}}
 	count := int((last.Sub(first) + step - 1) / step)
-	means := make([]map[string]*average, count)
 	for i := 0; i < count; i++ {
-		p := Point{At: first.Add(time.Duration(i) * step), Fields: map[string]Field{}}
-		for _, name := range fieldNames {
-			p.Fields[name] = Field{}
-		}
-		result.Points = append(result.Points, p)
-		means[i] = map[string]*average{}
+		result.Points = append(result.Points, Point{At: first.Add(time.Duration(i) * step)})
 	}
 	err := s.scan(ctx, "frpmonitor_", maxNodeSeries, from, to, func(name string, at int64, v float64) error {
-		idx := int((at - first.UnixMilli()) / step.Milliseconds())
-		p := &result.Points[idx]
+		p := &result.Points[int((at-first.UnixMilli())/step.Milliseconds())]
 		if name == "reports" {
 			p.Samples++
 			return nil
 		}
-		if _, ok := p.Fields[name]; !ok {
-			return nil
+		f := p.Fields[name]
+		if f == nil {
+			if p.Fields == nil {
+				p.Fields = map[string]*Field{}
+			}
+			f = &Field{}
+			p.Fields[name] = f
 		}
-		a := means[idx][name]
-		if a == nil {
-			a = &average{}
-			means[idx][name] = a
-		}
-		a.add(v)
+		f.add(v)
 		return nil
 	}, tag{name: "node_id", value: node})
 	if err != nil {
 		return HistoryResult{}, err
-	}
-	for i := range result.Points {
-		for name, a := range means[i] {
-			f := result.Points[i].Fields[name]
-			f.Samples = a.n
-			v := strconv.FormatFloat(a.value, 'g', -1, 64)
-			if name != "cpu" && !strings.HasPrefix(name, "load") {
-				v = strconv.FormatFloat(math.Floor(a.value), 'f', 0, 64)
-			}
-			f.Value = &v
-			result.Points[i].Fields[name] = f
-		}
 	}
 	return result, nil
 }

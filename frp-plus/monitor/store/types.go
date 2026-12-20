@@ -13,19 +13,22 @@ type Config struct {
 	QueueCapacity int
 }
 
-// Field is one metric of a bucket: the mean of its samples, nil without any.
+// Field is the mean of the valid samples of one metric and their count.
 type Field struct {
-	Value   *string `json:"value"`
-	Samples int     `json:"samples"`
+	Value   float64
+	Samples int
 }
+
+// Point is one bucket: the reports it saw and the metrics that had a valid
+// sample in it. A metric without one has no entry.
 type Point struct {
-	At      time.Time        `json:"at"`
-	Samples int              `json:"samples"`
-	Fields  map[string]Field `json:"fields"`
+	At      time.Time
+	Samples int
+	Fields  map[string]*Field
 }
 type HistoryResult struct {
-	StepSeconds int64   `json:"step_seconds"`
-	Points      []Point `json:"points"`
+	StepSeconds int64
+	Points      []Point
 }
 type Status struct {
 	Degraded  bool   `json:"degraded"`

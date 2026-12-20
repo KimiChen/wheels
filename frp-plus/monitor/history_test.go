@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/monitor/store"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
@@ -55,6 +56,21 @@ func reportSamples(h publicHistory) int {
 	}
 	return total
 }
+
+// Sizes and rates leave as whole numbers in strings, a metric without samples
+// stays null, and a load value never appears without the other two.
+func TestProjectPointShapesTheMeansOfABucket(t *testing.T) {
+	p := projectPoint(store.Point{Samples: 3, Fields: map[string]*store.Field{
+		"cpu": {Value: 12.5, Samples: 2}, "mem_used": {Value: 166.67, Samples: 3}, "load1": {Value: 1}, "load2": {Value: 2},
+	}})
+	if p.Samples != 3 || *p.CPU != 12.5 || *p.MemUsed != "166" || p.MemTotal != nil || p.NetRX != nil || p.Load != nil {
+		t.Fatalf("%+v", p)
+	}
+	if empty := projectPoint(store.Point{}); empty.CPU != nil || empty.MemUsed != nil || empty.Load != nil {
+		t.Fatalf("%+v", empty)
+	}
+}
+
 func TestHistoryTrafficPrecisionAndRestart(t *testing.T) {
 	cfg, token := p2Config(t)
 	s, err := Start(context.Background(), cfg)

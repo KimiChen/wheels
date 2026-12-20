@@ -86,14 +86,14 @@ func TestActualTSDBQualityMeansAndMissingBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := h.Points[0]
-	if len(h.Points) != 3 || p.Samples != 3 || p.Fields["cpu"].Samples != 2 || *p.Fields["cpu"].Value != "15" || *p.Fields["mem_used"].Value != "166" {
+	if len(h.Points) != 3 || p.Samples != 3 || p.Fields["cpu"].Samples != 2 || p.Fields["cpu"].Value != 15 || math.Floor(p.Fields["mem_used"].Value) != 166 {
 		t.Fatalf("wrong aggregate: %+v / %+v", p, p.Fields)
 	}
-	if h.Points[1].Fields["cpu"].Value != nil || h.Points[1].Samples != 0 {
+	if h.Points[1].Fields != nil || h.Points[1].Samples != 0 {
 		t.Fatal("missing bucket filled")
 	}
 	if err = s.scan(context.Background(), "frpmonitor_", 64, at, at.Add(time.Minute), func(name string, _ int64, _ float64) error {
-		if !slices.Contains(fieldNames, name) && name != "reports" {
+		if !slices.Contains([]string{"reports", "cpu", "load1", "load2", "load3", "mem_total", "mem_used", "disk_total", "disk_used", "net_rx", "net_tx"}, name) {
 			t.Errorf("a metric no chart reads is stored in TSDB: %s", name)
 		}
 		return nil
@@ -126,7 +126,7 @@ func TestHistoryReadsOnlyTheRequestedWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := h.Points[0]; !p.At.Equal(at) || p.Samples != 1 || p.Fields["cpu"].Value == nil || *p.Fields["cpu"].Value != "42" {
+	if p := h.Points[0]; !p.At.Equal(at) || p.Samples != 1 || p.Fields["cpu"] == nil || p.Fields["cpu"].Value != 42 {
 		t.Fatalf("first bucket: %+v", p)
 	}
 	trend, err := s.FRPSHistory(context.Background(), "server", "", "", from, from.Add(7*24*time.Hour))
@@ -135,6 +135,21 @@ func TestHistoryReadsOnlyTheRequestedWindow(t *testing.T) {
 	}
 	if p := trend.Points[0]; p.AtMS != at.UnixMilli() || p.Samples != 1 || *p.RXRecordedBytes != "10" {
 		t.Fatalf("first trend bucket: %+v", p)
+	}
+}
+
+// A directory keeps a series for its whole retention, also one that is no
+// longer written. Such series fit under the cap and stay out of the charts.
+func TestHistoryIgnoresSeriesThatAreNoLongerWritten(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	if !s.offer(event{node: "1", at: at, values: map[string]float64{"cpu": 10, "uptime": 5, "tcp": 1, "udp": 1, "procs": 1}}) {
+		t.Fatal("sample rejected")
+	}
+	flush(t, s)
+	h, err := s.History(context.Background(), "1", at, at.Add(time.Minute), time.Minute)
+	if err != nil || h.Points[0].Samples != 1 || h.Points[0].Fields["cpu"].Value != 10 {
+		t.Fatal(h, err)
 	}
 }
 
@@ -391,7 +406,7 @@ func TestExtremeFiniteValueDoesNotOverflowMean(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Points[0].Fields["load1"].Value == nil || strings.Contains(*h.Points[0].Fields["load1"].Value, "Inf") {
+	if f := h.Points[0].Fields["load1"]; f == nil || math.IsInf(f.Value, 0) {
 		t.Fatal(h.Points[0])
 	}
 }

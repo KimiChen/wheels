@@ -32,20 +32,27 @@ func (s *Service) storageStatus() storageState {
 	}
 	return out
 }
-func number(value *string) *float64 {
-	if value == nil {
-		return nil
-	}
-	n, err := strconv.ParseFloat(*value, 64)
-	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return nil
-	}
-	return &n
-}
+
+// projectPoint turns the means of one bucket into the public shape. Sizes and
+// rates are whole numbers sent as strings, and the three load values only
+// appear together.
 func projectPoint(p store.Point) historyPoint {
-	out := historyPoint{At: p.At, Samples: p.Samples, CPU: number(p.Fields["cpu"].Value), MemUsed: p.Fields["mem_used"].Value, MemTotal: p.Fields["mem_total"].Value, DiskUsed: p.Fields["disk_used"].Value, DiskTotal: p.Fields["disk_total"].Value, NetRX: p.Fields["net_rx"].Value, NetTX: p.Fields["net_tx"].Value}
-	l1, l2, l3 := number(p.Fields["load1"].Value), number(p.Fields["load2"].Value), number(p.Fields["load3"].Value)
-	if l1 != nil && l2 != nil && l3 != nil {
+	number := func(name string) *float64 {
+		if f := p.Fields[name]; f != nil {
+			return &f.Value
+		}
+		return nil
+	}
+	whole := func(name string) *string {
+		f := p.Fields[name]
+		if f == nil {
+			return nil
+		}
+		v := strconv.FormatFloat(math.Floor(f.Value), 'f', 0, 64)
+		return &v
+	}
+	out := historyPoint{At: p.At, Samples: p.Samples, CPU: number("cpu"), MemUsed: whole("mem_used"), MemTotal: whole("mem_total"), DiskUsed: whole("disk_used"), DiskTotal: whole("disk_total"), NetRX: whole("net_rx"), NetTX: whole("net_tx")}
+	if l1, l2, l3 := number("load1"), number("load2"), number("load3"); l1 != nil && l2 != nil && l3 != nil {
 		out.Load = []float64{*l1, *l2, *l3}
 	}
 	return out
