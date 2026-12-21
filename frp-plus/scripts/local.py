@@ -198,7 +198,8 @@ def render_monitor(config, directory, *, bind, server_id, cert_file="", key_file
     return ('\n[monitor]\nenabled = true\n'
             f'bindAddr = {toml_value(bind)}\nbindPort = {config["FRP_MONITOR_PORT"]}\nserverID = {toml_value(server_id)}\n'
             + (f'certFile = {q(cert_file)}\nkeyFile = {q(key_file)}\n' if cert_file else '')
-            + f'databaseFile = {q("control.sqlite")}\nreportIntervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\n'
+            + f'databaseFile = {q("control.sqlite")}\nfrpTokenFile = {q("frp.token")}\n'
+            f'reportIntervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\n'
             f'historyDataPath = {toml_value(_history_directory(config["FRP_MONITOR_HISTORY_DATA_PATH"], directory))}\n'
             f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + oauth)
 

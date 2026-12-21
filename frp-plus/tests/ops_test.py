@@ -37,7 +37,7 @@ class OpsTests(unittest.TestCase):
         backup = ops.backup(self.runtime, self.backups / 'events.tar.gz')
         target = ops.restore(backup, self.root / 'events-restored')
         with closing(sqlite3.connect(target / 'control.sqlite')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (14,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (15,))
             self.assertEqual(db.execute('SELECT client_id,online FROM frps_client_events').fetchall(), [('cli', 1)])
 
     def test_unknown_installation_metadata_is_not_backed_up(self):
@@ -266,7 +266,7 @@ class OpsTests(unittest.TestCase):
         db.close()
 
     def test_restore_rejects_databases_from_other_releases(self):
-        for version, application in ((13, 1179798836), (15, 1179798836), (14, 123)):
+        for version, application in ((14, 1179798836), (16, 1179798836), (15, 123)):
             with self.subTest(version=version, application=application):
                 with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
                     database.executescript(f'PRAGMA user_version={version}; PRAGMA application_id={application};')

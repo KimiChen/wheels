@@ -807,13 +807,34 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 	}
 }
 
+func TestInstallationKeyIsSingleAndReplaced(t *testing.T) {
+	at := utc("2026-09-28T12:00:00Z")
+	f := setup(t, at, time.UTC)
+	ctx := context.Background()
+	if e, err := f.s.Enrollment(ctx); err != nil || e != (Enrollment{}) {
+		t.Fatal("a new database already has a key:", e, err)
+	}
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	if err := f.s.SetEnrollment(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Store(at.Add(time.Hour).UnixMilli())
+	if err := f.s.SetEnrollment(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	e, err := f.s.Enrollment(ctx)
+	if err != nil || e != (Enrollment{TokenSHA256: second, CreatedAtMS: at.Add(time.Hour).UnixMilli()}) {
+		t.Fatal("the second key did not replace the first:", e, err)
+	}
+}
+
 // There is no migration. Only a new empty file or a database this release
 // wrote may open; anything else is refused without being changed.
 func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
 	for name, prepare := range map[string]string{
-		"older schema":   schema + "PRAGMA user_version=13;",
-		"newer schema":   schema + "PRAGMA user_version=15;",
-		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=14;",
+		"older schema":   schema + "PRAGMA user_version=14;",
+		"newer schema":   schema + "PRAGMA user_version=16;",
+		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=15;",
 		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -259,6 +259,34 @@ func (s *Store) RotateToken(ctx context.Context, id, hash string) error {
 	})
 }
 
+// Enrollment is the digest of the installation key and the time it was
+// generated. The zero value means that no key exists and nothing can register.
+type Enrollment struct {
+	TokenSHA256 string
+	CreatedAtMS int64
+}
+
+func (s *Store) Enrollment(ctx context.Context) (Enrollment, error) {
+	var result Enrollment
+	err := s.call(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRow("SELECT token_sha256,created_at_ms FROM enrollment").Scan(&result.TokenSHA256, &result.CreatedAtMS)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return result, err
+}
+
+// SetEnrollment replaces the installation key. The previous key registers
+// nothing from then on; nodes it registered keep their own tokens.
+func (s *Store) SetEnrollment(ctx context.Context, hash string) error {
+	return s.call(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT OR REPLACE INTO enrollment(id,token_sha256,created_at_ms) VALUES(1,?,?)", hash, s.cfg.Now().UnixMilli())
+		return err
+	})
+}
+
 func (s *Store) DeleteNode(ctx context.Context, id string) error {
 	return s.call(ctx, func(tx *sql.Tx) error {
 		if _, err := readNode(tx, id); err != nil {

@@ -22,6 +22,7 @@ import ssl
 import sys
 import tempfile
 import time
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import local
@@ -227,6 +228,50 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         client = launch_agent(server)
         assert_redacted(api.snapshot(), hidden + (rotated,))
         print("PASS monitor: SQLite credential rotation revokes old monitoring access while FRP continues", flush=True)
+
+        # A machine that holds the installation key registers itself, the way the
+        # install script does, and its own token then opens a session for the new node.
+        key = secrets.token_urlsafe(32)
+        update("INSERT INTO enrollment(id,token_sha256,created_at_ms) VALUES(1,?,?)", (hashlib.sha256(key.encode()).hexdigest(), now))
+        answer = {}
+
+        def register():
+            connection = api.connection()
+            try:
+                connection.request("POST", "/agent/v1/enroll", urlencode({"name": "Smoke registered node"}),
+                                   {"Authorization": "Bearer " + key, "Content-Type": "application/x-www-form-urlencoded"})
+                response = connection.getresponse()
+                lines = response.read(65536).decode().splitlines()
+            finally:
+                connection.close()
+            # 401 until the monitor has read the new key from its database.
+            if response.status == 201:
+                answer.update(line.split("=", 1) for line in lines)
+            elif response.status != 401:
+                raise SmokeFailure("registration with the installation key failed")
+            return bool(answer)
+
+        wait_for("installation key registers a node", register, (server, client), timeout)
+        if (answer != {"id": "2", "token": answer.get("token"), "client_id": "node-2", "frp_port": str(control_port),
+                       "frp_token": (folder / "frp.token").read_text().strip()}
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", answer["token"])):
+            raise SmokeFailure("registration answer does not carry the node's own token and the FRP access")
+        write_private(folder / "registered.token", answer["token"] + "\n")
+        registered_config = folder / "agent-registered.toml"
+        write_private(registered_config, base_agent.replace(f'clientID = "{private_client_id}"', f'clientID = "{answer["client_id"]}"')
+                      .replace(f'serverPort = {control_port}\n', f'serverPort = {frp_bridge.port}\n')
+                      .replace(str(token_file), str(folder / "registered.token")))
+        verify(agent, registered_config, "registered agent configuration", timeout)
+
+        def registered_session():
+            return {node["id"]: node["session"] for node in api.snapshot()["nodes"]}.get("2")
+
+        with child("registered agent", [str(agent), "-c", str(registered_config)], folder) as registered:
+            wait_for("registered node comes online", lambda: registered_session() == "online", (server, client, registered), timeout)
+        assert_redacted(api.snapshot(), hidden + (rotated, key, answer["token"]))
+        update("DELETE FROM nodes WHERE id=2")
+        wait_for("removed registered node disappears", lambda: registered_session() is None, (server, client), timeout)
+        print("PASS monitor: the installation key registers a node whose own token opens its session", flush=True)
 
         # Only optional TSDB initialization may degrade. A control DB failure is
         # covered separately because that database is mandatory.

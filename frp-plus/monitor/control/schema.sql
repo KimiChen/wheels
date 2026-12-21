@@ -29,6 +29,14 @@ CREATE TABLE nodes (
  updated_at_ms INTEGER NOT NULL,
  token_sha256 TEXT NOT NULL UNIQUE CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*')
 );
+-- The installation key: a new machine presents it once to register itself as
+-- a node and receives a token of its own. At most one key exists; generating
+-- another replaces it. Only the digest is stored.
+CREATE TABLE enrollment (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ token_sha256 TEXT NOT NULL CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
+ created_at_ms INTEGER NOT NULL
+);
 -- Client events.
 CREATE TABLE frps_client_events (
  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,4 +58,4 @@ CREATE INDEX frps_client_events_client ON frps_client_events(server_id,client_ke
 -- tables above takes a new user_version: the version is the only thing that
 -- tells a database of this build from one whose columns mean something else.
 PRAGMA application_id=1179798836;
-PRAGMA user_version=14;
+PRAGMA user_version=15;

@@ -24,7 +24,7 @@ class LocalTests(unittest.TestCase):
             with closing(sqlite3.connect(folder / "control.sqlite")) as database:
                 database.row_factory = sqlite3.Row
                 credentials = dict(database.execute("SELECT * FROM nodes").fetchone())
-                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 14)
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 15)
                 self.assertEqual(database.execute("SELECT count(*) FROM frps_client_events").fetchone()[0], 0)
             agent = tomllib.loads((folder / "agent.toml").read_text())
             server = tomllib.loads((folder / "server.toml").read_text())

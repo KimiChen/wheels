@@ -53,7 +53,11 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.applyNodes(nodes)
+	enrollment, err := s.control.Enrollment(ctx)
+	if err != nil {
+		return err
+	}
+	s.applyNodes(nodes, enrollment)
 	return nil
 }
 
@@ -62,8 +66,9 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 // whose token is unchanged keeps what its agent last reported. A rotated or
 // removed token starts the node over and closes every socket the old one
 // authorized, pending hellos included.
-func (s *Service) applyNodes(nodes []*control.Node) {
+func (s *Service) applyNodes(nodes []*control.Node, enrollment control.Enrollment) {
 	s.mu.Lock()
+	s.enrollment = enrollment
 	next := make(map[string]*node, len(nodes))
 	for _, config := range nodes {
 		n := s.nodes[config.ID]
@@ -170,6 +175,6 @@ func (s *Service) refreshCommitted() {
 }
 
 func (s *Service) invalidateCredentials() {
-	s.applyNodes(nil)
+	s.applyNodes(nil, control.Enrollment{})
 	s.credentialError.Store(true)
 }

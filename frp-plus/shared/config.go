@@ -69,6 +69,10 @@ type MonitorConfig struct {
 	GitHubClientSecretFile string  `json:"githubClientSecretFile,omitempty"`
 	GitHubCallbackURL      string  `json:"githubCallbackURL,omitempty"`
 	GitHubAdminIDs         []int64 `json:"githubAdminIDs,omitempty"`
+	// FRPTokenFile is the token file of the frps in this process. A machine
+	// that registers itself as a node receives its content, because the node
+	// logs in to that frps. Without it no machine can register.
+	FRPTokenFile string `json:"frpTokenFile,omitempty"`
 }
 
 func (c *MonitorConfig) Complete() error {
@@ -104,7 +108,7 @@ func (c MonitorConfig) Validate() error {
 	if !bounded(c.ServerID, 128, false) || c.ReportIntervalSeconds < 1 || c.ReportIntervalSeconds > 3600 {
 		return errors.New("invalid monitor serverID or reportIntervalSeconds")
 	}
-	if !configPath(c.DatabaseFile, true) || !configPath(c.CertFile, false) || !configPath(c.KeyFile, false) {
+	if !configPath(c.DatabaseFile, true) || !configPath(c.CertFile, false) || !configPath(c.KeyFile, false) || !configPath(c.FRPTokenFile, false) {
 		return errors.New("invalid monitor credential or TLS file path")
 	}
 	if !configPath(c.HistoryDataPath, c.HistoryDataPath != "") || !configPath(c.GitHubClientSecretFile, false) {

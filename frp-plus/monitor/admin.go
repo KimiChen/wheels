@@ -145,6 +145,12 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		s.admin.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: adminCookie, Path: "/", MaxAge: -1, Secure: s.secureAdminCookie(r), HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.WriteHeader(204)
+	case "enrollment":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.rotateEnrollment(w, r)
 	case "nodes":
 		if r.Method == http.MethodGet {
 			adminJSON(w, 200, s.adminSnapshot())
@@ -182,10 +188,13 @@ type adminNode struct {
 	TrafficPlan     *nodePlan              `json:"traffic_plan"`
 }
 type adminSnapshot struct {
-	GeneratedAt      time.Time             `json:"generated_at"`
-	Nodes            []adminNode           `json:"nodes"`
-	CredentialsState string                `json:"credentials_state"`
-	FRP              shared.ServerSnapshot `json:"frp"`
+	GeneratedAt      time.Time   `json:"generated_at"`
+	Nodes            []adminNode `json:"nodes"`
+	CredentialsState string      `json:"credentials_state"`
+	// EnrollmentAt is when the installation key was generated, nil while none
+	// exists. The key itself is shown once, in the answer that generates it.
+	EnrollmentAt *time.Time            `json:"enrollment_at"`
+	FRP          shared.ServerSnapshot `json:"frp"`
 }
 
 // adminSnapshot is built for every request and never cached: only signed-in
@@ -202,6 +211,10 @@ func (s *Service) adminSnapshot() adminSnapshot {
 		out.CredentialsState = "degraded"
 	}
 	s.mu.Lock()
+	if s.enrollment.TokenSHA256 != "" {
+		at := time.UnixMilli(s.enrollment.CreatedAtMS).UTC()
+		out.EnrollmentAt = &at
+	}
 	out.Nodes = make([]adminNode, 0, len(s.nodes))
 	for _, n := range s.nodes {
 		p := s.publicNode(n, now)
@@ -228,23 +241,45 @@ func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid node", 400)
 		return
 	}
-	token := randomToken()
-	created, err := func() (*control.Node, error) {
-		s.configMu.Lock()
-		defer s.configMu.Unlock()
-		created, err := s.control.CreateNode(s.ctx, control.DefaultNodeConfig(input.Name), tokenHash(token))
-		if err != nil {
-			return nil, err
-		}
-		s.refreshCommitted()
-		return created, nil
-	}()
+	created, token, err := s.addNode(input.Name)
 	if err != nil {
 		controlError(w, r, err)
 		return
 	}
 	adminJSON(w, 201, map[string]string{"id": created.ID, "name": created.Name, "token": token})
+}
 
+// addNode creates a node with the default settings and a token of its own, and
+// publishes it before returning. The token is returned once and stored nowhere.
+func (s *Service) addNode(name string) (*control.Node, string, error) {
+	token := randomToken()
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	created, err := s.control.CreateNode(s.ctx, control.DefaultNodeConfig(name), tokenHash(token))
+	if err != nil {
+		return nil, "", err
+	}
+	s.refreshCommitted()
+	return created, token, nil
+}
+
+// rotateEnrollment generates the installation key, replacing the one before it.
+func (s *Service) rotateEnrollment(w http.ResponseWriter, r *http.Request) {
+	token := randomToken()
+	err := func() error {
+		s.configMu.Lock()
+		defer s.configMu.Unlock()
+		if err := s.control.SetEnrollment(s.ctx, tokenHash(token)); err != nil {
+			return err
+		}
+		s.refreshCommitted()
+		return nil
+	}()
+	if err != nil {
+		controlError(w, r, err)
+		return
+	}
+	adminJSON(w, 200, map[string]string{"token": token})
 }
 func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string) {
 	parts := strings.Split(path, "/")

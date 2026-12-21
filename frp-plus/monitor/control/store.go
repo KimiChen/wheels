@@ -25,7 +25,7 @@ var schema string
 // PRAGMA lines that end schema.sql.
 const (
 	applicationID = 1179798836
-	schemaVersion = 14
+	schemaVersion = 15
 )
 
 type Store struct {
