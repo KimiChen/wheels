@@ -205,7 +205,7 @@ func TestPublicAPIAndImmediateSSE(t *testing.T) {
 	}
 	defer r.Body.Close()
 	var out PublicSnapshot
-	if err = json.NewDecoder(r.Body).Decode(&out); err != nil || len(out.Nodes) != 1 || r.Header.Get("Cache-Control") != "no-store" {
+	if err = json.NewDecoder(r.Body).Decode(&out); err != nil || len(out.Nodes) != 1 || out.RefreshSeconds != 2 || r.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("snapshot: %v %+v", err, out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

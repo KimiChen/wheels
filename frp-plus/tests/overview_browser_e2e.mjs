@@ -14,6 +14,10 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(region);
   await page.locator("#node-list a[data-value=name]").waitFor();
+  // Each page shows the pace it is served at: two seconds from a monitor, and
+  // from the Overview the one-second push interval overview_smoke.py sets.
+  const pace = page.locator("#snapshot-refresh-seconds");
+  assert.equal(await pace.textContent(), "2");
   const filters = page.locator("#node-group-filter");
   assert.equal(await filters.isVisible(), false);
   assert.equal(await page.locator("#node-list [data-value=groups]").isVisible(), false);
@@ -21,6 +25,7 @@ try {
   await page.goto(base);
   await filters.getByRole("button", { name: /地域 日本/ }).waitFor();
   assert.deepEqual(await filters.locator("button").allTextContents(), ["全部", "香港", "日本", "美国"]);
+  assert.equal(await pace.textContent(), "1");
   const links = page.locator("#node-list a[data-value=name]:visible");
   assert.equal(await links.count(), 3);
   await filters.getByRole("button", { name: /地域 日本/ }).click();
@@ -33,6 +38,7 @@ try {
   );
   await links.click();
   assert.equal((await (await history).json()).node_id, "2000000001");
+  assert.equal(await pace.textContent(), "1");
   assert.equal(await page.locator("#node-detail [data-value=groups]").textContent(), "日本");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base);

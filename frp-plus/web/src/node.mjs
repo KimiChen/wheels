@@ -1,7 +1,7 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, uptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
 import {nodeID, hardwareValue, cpuModel, cpuCores, cardHardwareText, groupText} from "./node-data.mjs";
 import {billingText, todayText, planText, trafficModes, dateOnly} from "./node-settings.mjs";
-import {connect, SNAPSHOT_REFRESH_SECONDS} from "./transport.mjs";
+import {connect} from "./transport.mjs";
 import {createConnectionStatus} from "./connection-status.mjs";
 import {createHistoryPanel} from "./history-view.mjs";
 
@@ -11,7 +11,6 @@ const meters = new Map([...document.querySelectorAll("[data-meter]")].map(elemen
 const put = (key, value) => write(labels.get(key), value);
 const id = nodeID(window.location.pathname), detail = byID("node-detail"), empty = byID("node-empty"), historyHost = byID("node-history");
 const connectionStatus = createConnectionStatus({notice: byID("connection-notice")});
-write(byID("snapshot-refresh-seconds"), SNAPSHOT_REFRESH_SECONDS);
 let current = null, panel = null, connection = null;
 
 function showEmpty(title, copy) {
@@ -66,6 +65,7 @@ function patchNode(node) {
 }
 function onSnapshot(data) {
   current = data;
+  write(byID("snapshot-refresh-seconds"), data.refresh_seconds);
   const node = data.nodes.find(node => node.id === id);
   if (node) patchNode(node);
   else { clearNode(); showEmpty("节点不存在或已移除", "当前公开列表中没有这个节点。返回节点列表查看仍在监控的节点。"); }

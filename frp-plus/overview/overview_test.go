@@ -674,6 +674,28 @@ func TestPagesComeFromTheMonitorWebApplication(t *testing.T) {
 	}
 }
 
+// The page shows how often it is refreshed, so the snapshot names the interval
+// the service runs at.
+func TestSnapshotNamesThePushInterval(t *testing.T) {
+	cfg := Config{Regions: []RegionConfig{{ID: 1, Name: "a", Endpoint: newFakeMonitor(t, snapshotJSON()).server.URL}}}
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.BindPort = 0
+	s, err := start(context.Background(), cfg, nil, tuning{push: 3 * time.Second, staleAfter: 6 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	_, _, body := fetch(t, s, http.MethodGet, "/api/public/v1/nodes")
+	var out struct {
+		RefreshSeconds int `json:"refresh_seconds"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.RefreshSeconds != 3 {
+		t.Fatalf("refresh_seconds: %v in %s", err, body)
+	}
+}
+
 func TestStartRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := Start(context.Background(), Config{}, nil); err == nil {
 		t.Fatal("empty configuration was accepted")

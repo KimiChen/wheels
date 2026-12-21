@@ -1,6 +1,3 @@
-// Public SSE cadence in monitor/service.go (separate from the agent report interval).
-export const SNAPSHOT_REFRESH_SECONDS = 2;
-
 // One public GET: same-origin, never cached, aborted through the caller's controller or after 10 seconds.
 export async function getJSON(url, controller, {fetcher, timer, cancel}) {
   const timeout = timer(() => controller.abort(), 10000);

@@ -1,14 +1,13 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, onlineUptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
 import {overview, groupOptions, resolveGroupSelection, ALL_GROUPS} from "./store.mjs";
 import {normalizeHomeFilters, expiresSoon, expiryUrgent, filterHomeNodes} from "./home-data.mjs";
-import {connect, SNAPSHOT_REFRESH_SECONDS} from "./transport.mjs";
+import {connect} from "./transport.mjs";
 import {createConnectionStatus} from "./connection-status.mjs";
 import {planText, expiryText, dateTime} from "./node-settings.mjs";
 import {nodeURL, cardHardwareText, cpuCores, groupText} from "./node-data.mjs";
 
 const byID = id => document.getElementById(id);
 const put = (id, text) => write(byID(id), text);
-put("snapshot-refresh-seconds", SNAPSHOT_REFRESH_SECONDS);
 const list = byID("node-list"), cards = new Map();
 const statusButtons = [...document.querySelectorAll("[data-status-filter]")];
 const expiryFilter = byID("expiry-filter"), filterStorageKey = "frp-monitor-public-filters";
@@ -109,6 +108,7 @@ function patchCard(card, node, now) {
 function render() {
   if (!current) return;
   const nodes = current.nodes, summary = overview(nodes), now = Date.now();
+  put("snapshot-refresh-seconds", current.refresh_seconds);
   syncGroups(nodes);
   syncFilters();
   put("stat-online", summary.online); put("stat-total", summary.total);

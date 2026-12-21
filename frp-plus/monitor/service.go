@@ -551,16 +551,23 @@ type PublicHardware = shared.PublicHardware
 type PublicMetrics = shared.PublicMetrics
 type PublicNode = shared.PublicNode
 
+// publicRefresh is the pace of the public event stream. Public pages tolerate
+// two seconds, which caps the bandwidth of repeated full snapshots
+// independently of the one-second publication in memory.
+const publicRefresh = 2 * time.Second
+
 type PublicSnapshot struct {
 	Nodes       []PublicNode `json:"nodes"`
 	GeneratedAt time.Time    `json:"generated_at"`
+	// RefreshSeconds is the pace of the event stream, which the page shows.
+	RefreshSeconds int `json:"refresh_seconds"`
 }
 
 // snapshot holds the published nodes only.
 func (s *Service) snapshot(now time.Time) PublicSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC()}
+	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC(), RefreshSeconds: int(publicRefresh / time.Second)}
 	for _, n := range s.nodes {
 		if n.config.IsPublic {
 			out.Nodes = append(out.Nodes, s.publicNode(n, now))
@@ -637,9 +644,7 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	// Public dashboards tolerate a two-second refresh; cap repeated full-snapshot
-	// bandwidth independently of the one-second in-memory publication cadence.
-	web.ServeEvents(w, r, s.ctx.Done(), s.streamsPublic, 2*time.Second, s.publicJSON.Load)
+	web.ServeEvents(w, r, s.ctx.Done(), s.streamsPublic, publicRefresh, s.publicJSON.Load)
 }
 
 // Serialize computing and publishing so a pre-revocation snapshot cannot

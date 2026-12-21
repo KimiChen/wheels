@@ -233,7 +233,8 @@ func (s *Service) publish(now time.Time, states map[int]string) {
 		nodes.Write(part)
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	nodes.WriteString(`],"generated_at":"` + stamp + `"}`)
+	// refresh_seconds is the pace of the event stream, which the page shows.
+	nodes.WriteString(`],"generated_at":"` + stamp + `","refresh_seconds":` + strconv.Itoa(int(s.push/time.Second)) + `}`)
 	data := nodes.Bytes()
 	s.public.Store(&data)
 
