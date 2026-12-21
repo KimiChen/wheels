@@ -156,7 +156,7 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 		status             int
 		revokes            bool
 	}{
-		{http.MethodPost, "nodes", `{"name":"Second"}`, 201, false},
+		{http.MethodPost, "enrollment", "", 200, false},
 		{http.MethodPost, "nodes/1/reset-traffic", `{"config_revision":1}`, 200, false},
 		{http.MethodPost, "nodes/1/rotate", "", 200, true},
 		{http.MethodDelete, "nodes/1", "", 204, true},
@@ -170,8 +170,8 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			switch tc.path {
-			case "nodes":
-				s.createNode(w, r)
+			case "enrollment":
+				s.rotateEnrollment(w, r)
 			default:
 				s.mutateNode(w, r, strings.TrimPrefix(tc.path, "nodes/"))
 			}

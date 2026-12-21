@@ -152,15 +152,13 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 		s.rotateEnrollment(w, r)
 	case "nodes":
-		if r.Method == http.MethodGet {
-			adminJSON(w, 200, s.adminSnapshot())
+		// Nodes are not created here: a machine registers itself with the
+		// installation key (handleEnroll).
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
 			return
 		}
-		if r.Method == http.MethodPost {
-			s.createNode(w, r)
-			return
-		}
-		methodNotAllowed(w, http.MethodGet, http.MethodPost)
+		adminJSON(w, 200, s.adminSnapshot())
 	default:
 		if strings.HasPrefix(path, "nodes/") {
 			s.mutateNode(w, r, strings.TrimPrefix(path, "nodes/"))
@@ -229,24 +227,6 @@ func (s *Service) adminSnapshot() adminSnapshot {
 }
 func validName(name string) bool {
 	return strings.TrimSpace(name) != "" && len(name) <= 128 && !strings.ContainsAny(name, "\x00\r\n")
-}
-func (s *Service) createNode(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Name string `json:"name"`
-	}
-	if !decodeAdmin(w, r, &input) {
-		return
-	}
-	if !validName(input.Name) {
-		http.Error(w, "invalid node", 400)
-		return
-	}
-	created, token, err := s.addNode(input.Name)
-	if err != nil {
-		controlError(w, r, err)
-		return
-	}
-	adminJSON(w, 201, map[string]string{"id": created.ID, "name": created.Name, "token": token})
 }
 
 // addNode creates a node with the default settings and a token of its own, and

@@ -103,8 +103,8 @@ func TestAdminAuthenticationCSRFAndRedaction(t *testing.T) {
 			t.Fatal("public private-field leak")
 		}
 	}
-	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"New"}`, cookie, "", nil), 403)
-	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"New"}`, cookie, session.CSRF, http.Header{"Sec-Fetch-Site": []string{"cross-site"}}), 403)
+	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/enrollment", "", cookie, "", nil), 403)
+	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/enrollment", "", cookie, session.CSRF, http.Header{"Sec-Fetch-Site": []string{"cross-site"}}), 403)
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/logout", "", cookie, session.CSRF, nil), 204)
 	expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/nodes", "", cookie, "", nil), 401)
 }
@@ -151,13 +151,11 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 	if publicNodes(t, s) != 0 {
 		t.Fatal("revoked node remains publicly cached")
 	}
-	response = adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement","frp_binding":{"server_id":"example","user":"public-user","raw_client_id":"stable-client"}}`, cookie, session.CSRF, nil)
-	expectStatus(t, response, 400)
-	response = adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement"}`, cookie, session.CSRF, nil)
-	expectStatus(t, response, 201)
-	var created map[string]string
-	_ = json.NewDecoder(response.Body).Decode(&created)
-	if created["id"] != "2" || len(created["token"]) != 43 {
+	// The next machine to register gets a new number, not the revoked one.
+	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement"}`, cookie, session.CSRF, nil), 405)
+	withFRPS(s)
+	status, created := enroll(t, s, installationKey(t, s, cookie, session.CSRF), "name=Replacement")
+	if status != 201 || created["id"] != "2" || len(created["token"]) != 43 {
 		t.Fatal("invalid new credential")
 	}
 	creds, err = s.control.Nodes(context.Background())
@@ -208,13 +206,34 @@ func TestUnavailableControlRejectsNewAuthentication(t *testing.T) {
 		t.Fatal("unavailable configuration allowed authentication")
 	}
 }
+
+// settingsBody is a settings update for node 1 that the monitor accepts.
+func settingsBody(t *testing.T, s *Service, name string) string {
+	t.Helper()
+	n, err := s.control.Get(context.Background(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Name = name
+	data, _ := json.Marshal(nodeSettings{n.NodeConfig, n.ConfigRevision})
+	return string(data)
+}
 func TestStrictPrivateJSON(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
+	valid := settingsBody(t, s, "A")
 	// An unknown field, trailing data, invalid UTF-8 and a missing name are refused.
-	for _, body := range []string{`{"name":"A","unknown":1}`, `{"name":"A"}{}`, `{"name":"A"} x`, "{\"name\":\"\xff\"}", `{"name":null}`, `[]`} {
-		expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", body, cookie, session.CSRF, nil), 400)
+	for _, body := range []string{
+		`{"unknown":1,` + valid[1:], valid + `{}`, valid + ` x`,
+		strings.Replace(valid, `"name":"A"`, "\"name\":\"\xff\"", 1), strings.Replace(valid, `"name":"A"`, `"name":null`, 1), `[]`,
+	} {
+		if body == valid {
+			t.Fatal("the request was not changed")
+		}
+		expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", body, cookie, session.CSRF, nil), 400)
 	}
+	// The same request without those changes is accepted.
+	expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", valid, cookie, session.CSRF, nil), 200)
 }
 
 func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
@@ -278,9 +297,9 @@ func TestAdminJSONContentTypeCaseInsensitive(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
 	mixed := http.Header{"Content-Type": []string{"Application/JSON; charset=utf-8"}}
-	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Case"}`, cookie, session.CSRF, mixed), 201)
+	expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", settingsBody(t, s, "Case"), cookie, session.CSRF, mixed), 200)
 	wrong := http.Header{"Content-Type": []string{"text/json"}}
-	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Other"}`, cookie, session.CSRF, wrong), 415)
+	expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", settingsBody(t, s, "Other"), cookie, session.CSRF, wrong), 415)
 }
 
 func TestNodeIDRequiresInt64RoundTrip(t *testing.T) {
@@ -327,16 +346,26 @@ func (w *configUnlockedRecorder) Write(data []byte) (int, error) {
 }
 
 func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
-	for _, action := range []string{"create", "invalid create", "rotate", "delete", "missing", "storage error"} {
+	for _, action := range []string{"installation key", "register", "rotate", "delete", "missing", "storage error"} {
 		t.Run(action, func(t *testing.T) {
 			s, _, _ := testAdmin(t)
 			w := &configUnlockedRecorder{httptest.NewRecorder(), t, s}
-			method, path, body, want := http.MethodPost, "1/rotate", "", 200
+			method, path, want := http.MethodPost, "1/rotate", 200
 			switch action {
-			case "create":
-				body, want = `{"name":"Second"}`, 201
-			case "invalid create":
-				body, want = `{"name":""}`, 400
+			case "installation key":
+				s.rotateEnrollment(w, httptest.NewRequest(http.MethodPost, "/api/admin/v1/enrollment", nil))
+			case "register":
+				withFRPS(s)
+				key := randomToken()
+				if err := s.control.SetEnrollment(context.Background(), tokenHash(key)); err != nil {
+					t.Fatal(err)
+				}
+				s.refreshConfiguration()
+				r := httptest.NewRequest(http.MethodPost, "/agent/v1/enroll", strings.NewReader("name=Second"))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Header.Set("Authorization", "Bearer "+key)
+				s.handleEnroll(w, r)
+				want = 201
 			case "delete":
 				method, path, want = http.MethodDelete, "1", 204
 			case "missing":
@@ -345,12 +374,8 @@ func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
 				s.control.Close()
 				want = 503
 			}
-			r := httptest.NewRequest(method, "/api/admin/v1/nodes/"+path, strings.NewReader(body))
-			r.Header.Set("Content-Type", "application/json")
-			if action == "create" || action == "invalid create" {
-				s.createNode(w, r)
-			} else {
-				s.mutateNode(w, r, path)
+			if action != "installation key" && action != "register" {
+				s.mutateNode(w, httptest.NewRequest(method, "/api/admin/v1/nodes/"+path, nil), path)
 			}
 			if w.Code != want {
 				t.Fatalf("status %d, want %d", w.Code, want)
@@ -363,7 +388,7 @@ func TestAdminHEADHasAllowAndCannotMutateWithoutCSRF(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, _ := login(t, s, admin)
 	for _, tc := range []struct{ path, allow string }{
-		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET, POST"},
+		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET"}, {"enrollment", "POST"},
 		{"nodes/1", "DELETE"}, {"nodes/1/rotate", "POST"},
 		{"nodes/1/settings", "PATCH"}, {"nodes/1/reset-traffic", "POST"},
 	} {
