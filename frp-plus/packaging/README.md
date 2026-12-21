@@ -110,6 +110,7 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 | 项目 | 说明 |
 |---|---|
 | 安装密钥 | 每个地域一把，长期有效，可在多台机器上使用。主控只存摘要，只在生成时显示一次。在管理页重新生成后旧密钥立即失效，已接入的节点不受影响 |
+| FRP token | 注册的回复里带着本地域的 FRP token，所有节点拿到的是同一份。持有安装密钥就能拿到它，安装密钥泄露时一并评估是否更换；更换后重启主控，并更新每个节点的 `/var/lib/frp-plus-agent/frp.token` |
 | 节点令牌 | 每个节点一份，安装时直接写到节点上。在节点详情里轮换后，把新令牌写入 `/var/lib/frp-plus-agent/agent.token`，再 `systemctl restart frp-plus-agent` |
 | 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
 | 隧道 | 按原生 FRP 语法追加到 `/var/lib/frp-plus-agent/agent.toml`，重启服务 |
