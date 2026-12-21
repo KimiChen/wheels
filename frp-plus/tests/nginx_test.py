@@ -12,11 +12,14 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
 NGINX = shutil.which('nginx') or ('/opt/homebrew/bin/nginx' if Path('/opt/homebrew/bin/nginx').is_file() else None)
 OPENSSL = shutil.which('openssl')
+# Stands in for a snapshot: JSON, and long enough for nginx to compress.
+SNAPSHOT = b'{"nodes":[' + b','.join([b'{"name":"fixture"}'] * 40) + b']}'
 
 
 class Backend(http.server.BaseHTTPRequestHandler):
@@ -55,9 +58,11 @@ class Backend(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
-        body = b'proxied\n'
+        body, kind = b'proxied\n', 'text/plain'
+        if self.path.endswith('/v1/nodes'):
+            body, kind = SNAPSHOT, 'application/json; charset=utf-8'
         self.send_response(200)
-        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Type', kind)
         self.send_header('X-Has-Credentials', str(bool(self.headers.get('Cookie') or self.headers.get('Authorization'))))
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Observed-Host', self.headers.get('Host', ''))
@@ -180,6 +185,27 @@ http {{
         self.assertEqual(response.readline(), b': ready\n')
         return response
 
+    def assert_feeds_compressed(self, host):
+        accept = {'Host': host, 'Accept-Encoding': 'gzip'}
+        status, headers, body = self.request('/api/public/v1/nodes', accept)
+        self.assertEqual((status, headers.get('Content-Encoding')), (200, 'gzip'))
+        self.assertEqual(zlib.decompress(body, 16 + zlib.MAX_WBITS), SNAPSHOT)
+        connection = self.connect()
+        self.addCleanup(connection.close)
+        connection.request('GET', '/events/public', headers=accept)
+        response = connection.getresponse()
+        self.addCleanup(response.close)
+        self.assertEqual((response.status, response.getheader('Content-Encoding')), (200, 'gzip'))
+        # Frames this small would take minutes to fill a compression buffer,
+        # so reading two of them before the connection's three-second timeout
+        # shows that nginx sends each frame as it arrives.
+        inflate, frames = zlib.decompressobj(16 + zlib.MAX_WBITS), b''
+        while b': keepalive' not in frames:
+            chunk = response.read1(4096)
+            self.assertTrue(chunk, 'the stream ended')
+            frames += inflate.decompress(chunk)
+        self.assertTrue(frames.startswith(b': ready\n\n'), frames)
+
     def test_overview_rejects_untrusted_sources(self):
         for path in ('/', '/admin/', '/api/public/v1/nodes', '/events/public'):
             self.assertEqual(self.request(path, {'Host': 'status.example.invalid', 'X-Forwarded-For': '192.0.2.3'})[0], 403)
@@ -190,6 +216,7 @@ http {{
         })
         self.assertEqual(status, 200)
         self.assertEqual(headers['X-Has-Credentials'], 'False')
+        self.assert_feeds_compressed('status.example.invalid')
 
     def test_only_overview_reads_public_feeds(self):
         for path in ('/api/public/v1/nodes', '/events/public'):
@@ -227,6 +254,14 @@ http {{
         # The admin page reads its snapshot with ordinary requests, which the
         # stream limit does not count.
         self.assertEqual(self.request('/api/admin/v1/nodes')[0], 200)
+
+    def test_public_feeds_are_compressed_and_answers_behind_the_login_are_not(self):
+        self.assert_feeds_compressed(self.authority)
+        # A client that does not ask for compression gets the snapshot as is.
+        status, headers, body = self.request('/api/public/v1/nodes')
+        self.assertEqual((status, headers.get('Content-Encoding'), body), (200, None, SNAPSHOT))
+        status, headers, body = self.request('/api/admin/v1/nodes', {'Accept-Encoding': 'gzip'})
+        self.assertEqual((status, headers.get('Content-Encoding'), body), (200, None, SNAPSHOT))
 
     def test_public_api_requests_are_rate_limited(self):
         statuses = [self.request('/api/public/v1/nodes')[0] for _ in range(40)]

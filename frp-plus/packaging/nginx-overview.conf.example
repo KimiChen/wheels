@@ -22,6 +22,15 @@ server {
     proxy_set_header Authorization "";
     proxy_cache off;
 
+    # Nothing served here depends on a login, and every push is the whole
+    # merged snapshot again, so the whole host is compressed. On the event
+    # stream, buffering off makes nginx compress and send each frame as it
+    # arrives. A request relayed by another proxy (it carries a Via header)
+    # is compressed too.
+    gzip on;
+    gzip_types application/json text/event-stream;
+    gzip_proxied any;
+
     location = /events/public {
         limit_conn frp_overview_sse 4;
         proxy_buffering off;
