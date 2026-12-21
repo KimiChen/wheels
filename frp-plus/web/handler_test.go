@@ -173,7 +173,7 @@ func TestComposedPageDOM(t *testing.T) {
 	}{
 		{"/", []string{"main", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
 		{"/node/1", []string{"main", "node-empty", "node-detail", "node-history", "connection-notice"}},
-		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "frp-live", "create-form", "settings-form", "secret-token", "admin-node-row"}},
+		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "frp-live", "install-command", "settings-form", "secret-token", "admin-node-row"}},
 	}
 	idAttribute := regexp.MustCompile(`\s+id="([^"]+)"`)
 	h := Handler()
@@ -240,12 +240,12 @@ func TestComposedAdminInitialState(t *testing.T) {
 			t.Errorf("unexpected initial navigation selection for %s", panel)
 		}
 	}
-	for _, id := range []string{"create-dialog", "credential-result", "node-panel"} {
+	for _, id := range []string{"install-dialog", "credential-result", "node-panel"} {
 		opening := htmlElement(t, body, "dialog", "id", id)
 		if regexp.MustCompile(`\s+open(?:\s|=|>)`).MatchString(opening) {
 			t.Errorf("dialog %s is initially open", id)
 		}
-		if id != "create-dialog" && !hidden.MatchString(opening) {
+		if id != "install-dialog" && !hidden.MatchString(opening) {
 			t.Errorf("dialog %s lost its initial hidden state", id)
 		}
 	}

@@ -29,15 +29,22 @@ function showSecret(data) {
   $("secret-id").value = data.id; $("secret-token").value = data.token; openDialog("credential-result");
   $("secret-token").focus(); $("secret-token").select();
 }
+// The command carries the installation key, which the server shows once: it
+// leaves the page as soon as the dialog closes.
+function clearInstall() { $("install-command").value = ""; }
+function renderInstall() {
+  const at = snapshot?.enrollment_at;
+  $("install-state").textContent = at ? `安装密钥生成于 ${dateTimeText(at)}。重新生成后旧命令立即失效，已装好的节点不受影响。` : "还没有安装密钥。";
+  $("install-generate").textContent = at ? "重新生成，旧命令失效" : "生成安装命令";
+}
 function locked(message = "请使用 GitHub 登录。", disabled = false) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll);
   snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null; renderedAt = 0;
   frp.clear();
   $("admin-login").textContent = "GitHub";
-  $("agent-endpoint").textContent = "";
-  clearSecret(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren();
-  $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("create-form").reset(); $("node-search").value = "";
+  clearSecret(); clearInstall(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren();
+  $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("node-search").value = "";
   settingsNeedsReload = false; acknowledgedSettings.clear(); $("node-filter").value = "all";
   syncDirectoryFilters();
   for (const id of ["attention-list", "calendar-days", "calendar-events"]) $(id).replaceChildren();
@@ -76,8 +83,7 @@ async function refreshNodes(force = false, timed = false) {
     const next = retainAcknowledgedSettings(raw, acknowledgedSettings);
     renderedAt = Date.now();
     snapshot = next;
-    renderNodes();
-    $("agent-endpoint").textContent = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/agent/v1/ws`;
+    renderNodes(); renderInstall();
     if (next.credentials_state === "degraded") notice("节点配置暂不可用，请检查服务端后再操作。", "error");
     else if (!document.querySelector("dialog[open]")) notice("");
     return next;
@@ -381,10 +387,18 @@ $("logout").addEventListener("click", async () => {
   try { await client.logout(); } catch { message = "已清除本页私有数据。退出请求失败，服务端会话可能仍有效。请重试登录后退出或关闭浏览器。"; }
   finally { locked(message); setBusy(false); }
 });
-$("create-form").addEventListener("submit", event => {
-  event.preventDefault(); const name = $("node-name").value.trim(); if (!name) return;
-  mutation(async () => { clearSecret(); const result = await client.request("/api/admin/v1/nodes", {method: "POST", body: {name}}); $("create-dialog").close(); showSecret(result); $("create-form").reset(); await refreshNodes(true); }, "节点已创建。请保存一次性令牌。");
+$("install-generate").addEventListener("click", () => mutation(async () => {
+  const result = await client.request("/api/admin/v1/enrollment", {method: "POST"});
+  $("install-command").value = `curl -fsSL ${location.origin}/install/agent.sh | sudo sh -s -- ${location.origin} ${result.token}`;
+  await refreshNodes(true);
+  $("install-command").focus(); $("install-command").select();
+}, "安装命令已生成，只显示这一次，请复制保存。"));
+$("install-copy").addEventListener("click", async () => {
+  if (!$("install-command").value) return;
+  try { await navigator.clipboard.writeText($("install-command").value); notice("安装命令已复制。"); }
+  catch { $("install-command").focus(); $("install-command").select(); notice("浏览器不允许自动复制，请复制已选中的命令。", "error"); }
 });
+$("install-dialog").addEventListener("close", clearInstall);
 $("rotate").addEventListener("click", () => requestConfirmation("rotate"));
 $("revoke").addEventListener("click", () => requestConfirmation("revoke"));
 $("confirm-no").addEventListener("click", () => { pendingAction = null; $("confirm-action").hidden = true; $("rotate").focus(); });
@@ -397,14 +411,14 @@ $("confirm-yes").addEventListener("click", () => {
     await refreshNodes(true);
   }, action.kind === "rotate" ? "令牌已轮换。请保存上方新令牌并更新节点。" : "节点接入权限已撤销。");
 });
-$("secret-clear").addEventListener("click", () => { clearSecret(); if ($("node-panel").open) $("rotate").focus(); else $("add-node").focus(); });
+$("secret-clear").addEventListener("click", () => { clearSecret(); if ($("node-panel").open) $("rotate").focus(); else $("install-node").focus(); });
 $("secret-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("secret-token").value); notice("令牌已复制。保存到私有文件后请清除显示。"); }
   catch { $("secret-token").focus(); $("secret-token").select(); notice("浏览器不允许自动复制，请复制已选中的令牌。", "error"); }
 });
 $("refresh").addEventListener("click", () => refreshNodes());
 for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { frp.refresh(); void refreshNodes(); });
-for (const button of document.querySelectorAll("#add-node, [data-add-node]")) button.addEventListener("click", () => { openDialog("create-dialog"); $("node-name").focus(); });
+for (const button of document.querySelectorAll("#install-node, [data-install-node]")) button.addEventListener("click", () => { renderInstall(); openDialog("install-dialog"); $("install-generate").focus(); });
 for (const button of document.querySelectorAll("[data-node-filter]")) button.addEventListener("click", () => openNodeFilter(button.dataset.nodeFilter));
 for (const button of document.querySelectorAll("[data-directory-filter]")) button.addEventListener("click", () => { $("node-filter").value = button.dataset.directoryFilter; filterNodes(); });
 for (const [id, delta] of [["calendar-prev", -1], ["calendar-next", 1]]) $(id).addEventListener("click", () => {

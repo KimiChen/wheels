@@ -1,15 +1,14 @@
 {{define "admin/nodes.html"}}
 <section data-admin-panel="nodes" aria-labelledby="nodes-title" hidden>
-  <div class="fa-page-heading fa-node-heading"><div><h1 id="nodes-title">节点管理</h1><p><span id="node-count">—</span> 台节点 · 配置、公开策略与套餐</p></div><button id="add-node" class="wsk-button fa-primary" type="button"><svg class="wsk-icon" aria-hidden="true"><use href="#plus"/></svg>新增节点</button></div>
+  <div class="fa-page-heading fa-node-heading"><div><h1 id="nodes-title">节点管理</h1><p><span id="node-count">—</span> 台节点 · 配置、公开策略与套餐</p></div><button id="install-node" class="wsk-button fa-primary" type="button"><svg class="wsk-icon" aria-hidden="true"><use href="#plus"/></svg>接入节点</button></div>
   <details class="fa-onboard wsk-panel">
     <summary>接入信息</summary>
     <ol class="fa-access-steps">
-      <li>新增节点，保存仅显示一次的监控令牌。将令牌写入该主机的私有文件。</li>
-      <li>在 Agent 的 <code>[telemetry]</code> 中启用上报，填写下方地址和本机的 <code>tokenFile</code> 路径。</li>
-      <li>确认目标主机信任证书后启动 Agent。接入凭据可在节点详情中轮换或撤销。</li>
+      <li>点“接入节点”生成安装命令。命令里带着本地域的安装密钥，只在生成时显示一次，可以在多台机器上反复使用。</li>
+      <li>在要接入的 Linux 机器上以 root 执行。脚本下载节点程序，向主控注册并领取这台节点自己的令牌，然后注册并启动系统服务。</li>
+      <li>节点自动出现在下方列表。名称、公开策略和套餐在节点详情中修改，接入凭据也在那里轮换或撤销。</li>
     </ol>
-    <dl class="fa-detail-list"><div><dt>上报地址建议值</dt><dd id="agent-endpoint"></dd></div></dl>
-    <p class="fa-detail-note">使用独立上报域名时，以反向代理的实际地址为准。监控令牌仅用于主机上报。FRP 转发和鉴权由本机 frpc 配置维护。</p>
+    <p class="fa-detail-note">安装密钥只能用来注册新节点。重新生成后旧命令立即失效，已装好的节点不受影响。隧道仍在节点的 <code>agent.toml</code> 中按 FRP 语法添加。</p>
   </details>
   <div class="fa-node-toolbar">
     <div class="fa-node-filters" role="group" aria-label="节点状态筛选">

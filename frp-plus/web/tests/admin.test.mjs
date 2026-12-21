@@ -11,7 +11,7 @@ function harness() {
 }
 test("GitHub session writes use memory CSRF, same-origin cookies and no token-login method", async () => {
   const h = harness();
-  await assert.rejects(h.client.request("/api/admin/v1/nodes", {method: "POST", anonymous: true}), error => error.status === 401);
+  await assert.rejects(h.client.request("/api/admin/v1/enrollment", {method: "POST", anonymous: true}), error => error.status === 401);
   assert.equal(h.requests.length, 0);
   const login = h.client.session();
   assert.equal(h.requests[0].url, "/api/admin/v1/session");
@@ -19,12 +19,12 @@ test("GitHub session writes use memory CSRF, same-origin cookies and no token-lo
   assert.equal(h.client.login, undefined);
   assert.equal(h.requests[0].options.headers["X-CSRF-Token"], undefined);
   h.requests[0].resolve(ok(session)); await login;
-  const create = h.client.request("/api/admin/v1/nodes", {method: "POST", body: {name: "公开标签"}});
+  const create = h.client.request("/api/admin/v1/nodes/1/settings", {method: "PATCH", body: {name: "公开标签"}});
   assert.equal(h.requests[1].options.headers["X-CSRF-Token"], session.csrf_token);
   assert.equal(h.requests[1].options.credentials, "same-origin");
   assert.equal(h.requests[1].options.cache, "no-store");
   assert.equal(h.requests[1].options.redirect, "error");
-  h.requests[1].resolve(ok({id: "1", token: "once-only"}, 201)); await create;
+  h.requests[1].resolve(ok({name: "公开标签"})); await create;
   assert.equal(h.timers.size, 0);
   await assert.rejects(h.client.request("https://example.test/api/admin/v1/nodes"));
 });
@@ -56,7 +56,7 @@ test("request timeout aborts and a late response cannot render private data", as
 test("logout clears memory even when the server cannot be reached", async () => {
   const h = harness(); const restore = h.client.session(); h.requests[0].resolve(ok(session)); await restore;
   const logout = h.client.logout(); h.requests[1].resolve({ok: false, status: 503}); await assert.rejects(logout);
-  await assert.rejects(h.client.request("/api/admin/v1/nodes", {method: "POST"}), error => error.status === 401);
+  await assert.rejects(h.client.request("/api/admin/v1/enrollment", {method: "POST"}), error => error.status === 401);
 });
 test("private facts retain unknown versus zero", () => {
   assert.equal(fieldText({quality: "ok", value: 0}), "0"); assert.equal(fieldText({quality: "unsupported", value: null}), "暂不支持");

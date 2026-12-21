@@ -38,6 +38,12 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
 	cfg.GitHubAdminIDs = []int64{42}
 	cfg.HistoryDataPath = filepath.Join(filepath.Dir(cfg.DatabaseFile), "history")
+	// A machine registers through the install command the page generates, and
+	// the registration answer needs the token of the frps in this process.
+	cfg.FRPTokenFile = filepath.Join(filepath.Dir(cfg.DatabaseFile), "frp.token")
+	if err := os.WriteFile(cfg.FRPTokenFile, []byte("synthetic-frp-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.RetentionDays = 7
 	value := func(v string) *string { return &v }
 	now := time.Now()

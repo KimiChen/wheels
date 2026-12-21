@@ -124,10 +124,33 @@ try {
   await page.waitForTimeout(2500);
   assert(reads - settled <= 1);
   await page.locator(".fa-onboard summary").click();
-  assert.match(await page.locator("#agent-endpoint").innerText(), /\/agent\/v1\/ws/);
-  await page.locator("#add-node").click();
-  await page.locator("#node-name").fill("Disposable");
-  await page.locator("#create-form [type=submit]").click();
+  await page.locator("#install-node").click();
+  assert.equal(await page.locator("#install-command").inputValue(), "");
+  assert.match(await page.locator("#install-state").innerText(), /还没有安装密钥/);
+  await page.locator("#install-generate").click();
+  // The notice appears once the page has read the snapshot again and is no
+  // longer busy; closing the dialog is ignored before that.
+  await page.waitForFunction(() =>
+    document.querySelector("#install-dialog [data-dialog-notice]").textContent.includes("安装命令已生成"),
+  );
+  const command = (await page.locator("#install-command").inputValue()).match(
+    /^curl -fsSL (\S+)\/install\/agent\.sh \| sudo sh -s -- (\S+) ([A-Za-z0-9_-]{43})$/,
+  );
+  assert(command && command[1] === fixture.url && command[2] === fixture.url);
+  assert.match(await page.locator("#install-state").innerText(), /安装密钥生成于/);
+  // The machine that runs the command registers itself; this is the request
+  // its install script sends.
+  const registration = await fetch(fixture.url + "/agent/v1/enroll", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${command[3]}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "name=Disposable",
+  });
+  assert.equal(registration.status, 201);
+  const before = (await registration.text()).match(/^token=(.+)$/m)[1];
+  await page.locator("#install-dialog [data-close-dialog]").click();
+  // The dialog's close event, which clears the command, fires after the click returns.
+  await page.waitForFunction(() => document.querySelector("#install-command").value === "");
+  await page.locator("#refresh").click();
   async function oneTime() {
     await visible("#secret-token");
     const secret = await page.locator("#secret-token").inputValue();
@@ -136,7 +159,6 @@ try {
     assert.equal(await page.locator("#secret-token").inputValue(), "");
     return secret;
   }
-  const before = await oneTime();
   const created = page.getByRole("button", { name: "Disposable", exact: true });
   await created.click();
   report.stage = "node_settings";
