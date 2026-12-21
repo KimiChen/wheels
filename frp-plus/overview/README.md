@@ -25,7 +25,7 @@ flowchart LR
 {
   "bindAddr": "127.0.0.1",
   "bindPort": 7402,
-  "pushIntervalSeconds": 2,
+  "pushIntervalSeconds": 5,
   "staleAfterSeconds": 15,
   "regions": [
     {
@@ -74,7 +74,7 @@ flowchart LR
 |---|---|---|
 | `bindAddr` / `bindPort` | `127.0.0.1` / `7402` | 监听地址须为 IP。非回环地址必须同时配置 `certFile`、`keyFile` |
 | `certFile` / `keyFile` | 空 | 内置 TLS；两项一起配置。放在 HTTPS 反代后面时留空 |
-| `pushIntervalSeconds` | 2 | 向浏览器推送合并快照的周期，1–8 秒 |
+| `pushIntervalSeconds` | 2 | 向浏览器推送合并快照的周期，1–8 秒。`/api/public/v1/nodes` 与 `/api/overview/v1/regions` 的内容也按它更新。发布模板设为 5。页面上的“2 秒刷新”是固定文字，不随本项变化 |
 | `staleAfterSeconds` | 10 | 某主控超过该时间没有新快照即视为失联，5–300 秒，须大于推送周期 |
 | `regions` | 无 | 1–64 个地域主控 |
 | `regions[].id` | 无 | 1–999，不可重复。它是节点 ID 的前缀和地域筛选 ID，**确定后不要改给其他地域** |
@@ -99,7 +99,7 @@ frp-plus-overview -c /etc/frp-plus/overview.json
 
 ## 合并规则
 
-本程序每 2 秒向每个主控请求一次 `/api/public/v1/nodes`（主控也是每 2 秒更新公开快照），请求失败后间隔逐次加倍，最长 30 秒。
+本程序每 2 秒向每个主控请求一次 `/api/public/v1/nodes`（主控每秒更新一次公开快照），请求失败后间隔逐次加倍，最长 30 秒。这个周期是固定值，不随 `pushIntervalSeconds` 变化。
 每份快照先校验并按 [公开结构](../shared/public.go) 投影，再补充地域与全局 ID。未知字段会被丢弃。新增公开字段时需要同步升级总览。配置可从[发布模板](../packaging/overview.example.json)开始。
 
 - **节点 ID**：各主控的节点 ID 都从 1 开始，而浏览器要求 ID 是不重复的纯数字。
@@ -169,8 +169,10 @@ frp-plus-overview -c /etc/frp-plus/overview.json
   nginx 对单一来源的限额；轮询本身每 2 秒 1 次。
 - **本程序侧**：页面没有登录。默认只监听回环，对外提供时在前面放 HTTPS 反代，并按需要
   加来源白名单或统一登录。SSE 路径需关闭代理缓冲，见[汇总反代模板](../packaging/nginx-overview.conf.example)。
-- **数据量**：每次推送都是全量节点。节点达到数千时在反代上开启 gzip，并把
-  `pushIntervalSeconds` 调到 5 左右。
+- **数据量**：每次拉取和每次推送都是全量节点，一个公开节点约 1.5 KB。主控和汇总两份反代模板
+  都对公开数据开启了 gzip，[配置模板](../packaging/overview.example.json)把 `pushIntervalSeconds` 设为 5。
+  按 6 个主控、每个 10 个公开节点估算：拉取主控每月合计约 30 GB（不压缩约 126 GB）；总览页每开着
+  一个页面每小时约 9 MB（不压缩、每 2 秒一推约 168 MB）。流量与公开节点数成正比。
 - **内容范围**：只有公开字段，不含 IP、主机名、Proxy 明细和隧道事件；这些在所属主控的
   管理页查看。
 - 本程序不发告警。可由外部监控轮询 `/api/overview/v1/regions`，对 `stale` 与长时间

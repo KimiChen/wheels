@@ -69,6 +69,10 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 模板的 `location /install/` 把发布包的 `install` 目录作为静态文件提供，默认指向 `/opt/frp-plus/install/`，
 发布包解压到别处时改 `alias`。目录里只有安装脚本、两种架构的节点程序和校验和，不含凭据；nginx 的运行用户要能读它。
 
+模板对 `/api/public/` 和 `/events/public` 开启 gzip。这两处每次应答都是整份公开快照，一个公开节点约 1.5 KB，
+压缩后整份快照约为原来的五分之一。事件流关闭了代理缓冲，nginx 逐帧压缩并立即发出，不会攒帧。
+登录后的页面和管理接口不压缩：响应里同时有机密和外人能影响的内容时，压缩后的大小会泄露机密。
+
 程序仍保留 OAuth 回调向 GitHub 出站请求的全站并发上限（4 个）和公开 SSE 的 128 路上限；OAuth 的来源限额只由反代执行，不经反代直接连到主控的来源不受上表约束。公开 SSE 每两秒推送。
 这些限制控制请求与连接数，不是固定的每秒字节带宽保证。共享 NAT 的访客共用来源额度，
 部署者可按实际访问量调整。nginx 之前另有 CDN/代理时，只通过 `set_real_ip_from` 信任其
@@ -79,14 +83,14 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 
 合并到现有站点后执行 `nginx -t`，成功后再 reload。源码测试
 `python3 -m unittest discover -s tests -p nginx_test.py -v` 使用隔离 nginx 和临时证书，
-验证来源限额、回调、伪造 XFF、WSS 升级、安装目录和注册限流。不会修改正在运行的 nginx。
+验证来源限额、回调、伪造 XFF、WSS 升级、安装目录、注册限流和公开数据的压缩。不会修改正在运行的 nginx。
 
 ### 独立地域与汇总机
 
 - 每地域使用独立机器。精确域名、证书和 GitHub 回调一一对应。`server-init --bind` 会同时影响原生监听与监控监听。使用反代时只把生成配置的 `[monitor]` 段改为回环 HTTP，保留原生控制端口和业务代理的必要监听。
 - 只让 Overview 读取数据时，在 `nginx.conf.example` 的 `/events/public` 与 `/api/public/` 两处一起启用 `allow` 和 `deny all`。将文档地址替换为汇总机的真实出口，必要时补充 IPv6 和授权运维来源。这会同时限制直接打开地域公开页的用户。管理会话和 WSS 路径仍各自鉴权。
 - [业务泛域名模板](nginx-vhost.conf.example) 用于 `*.hk.example.invalid` 的 HTTP 服务。为根域及泛域分别提供匹配证书或覆盖两者的证书。原生 frps 设置 `subDomainHost = "hk.example.invalid"` 和 `vhostHTTPPort = 18081`，按实际端口调整。仅允许反代接入该 vhost 端口。若调整 `proxyBindAddr`，同步核对其他 TCP / UDP 代理监听。
-- [总览反代模板](nginx-overview.conf.example) 放在独立的汇总机上。默认只列出文档网段，实际使用前替换为可信访问来源。上游为 `127.0.0.1:7402`。模板清除 Cookie 与 Authorization，禁止缓存及 SSE 缓冲。
+- [总览反代模板](nginx-overview.conf.example) 放在独立的汇总机上。默认只列出文档网段，实际使用前替换为可信访问来源。上游为 `127.0.0.1:7402`。模板清除 Cookie 与 Authorization，禁止缓存及 SSE 缓冲，并对全部应答开启 gzip。
 - 每台机器将对应示例放入 nginx 的 `http` 块，先在隔离端口执行 `nginx -t`，再验证实际主机名、访问控制、SSE、WSS 和回调。模板内的示例地址和证书路径都需要替换。
 
 ## 节点接入
@@ -192,7 +196,8 @@ WantedBy=multi-user.target
 - 只有设为公开的节点才会出现在总览里。若不希望主控的公开接口对所有人开放，在各主控的
   nginx 上把 `/api/public/` 与 `/events/public` 限定为只放行汇总程序所在机器的 IP。
 - 汇总程序每 2 秒向每个主控请求一次 `/api/public/v1/nodes`，访客的历史查询也从它的 IP
-  转发，两者共用主控模板对单一来源的限额。
+  转发，两者共用主控模板对单一来源的限额。这个 2 秒是程序内的固定值；
+  [配置模板](overview.example.json)里的 `pushIntervalSeconds` 为 5，只决定总览页面多久刷新一次。
 
 `GET /api/overview/v1/regions` 返回各地域的数据状态（`connecting`、`live`、`stale`），
 可供外部监控对主控失联报警。
