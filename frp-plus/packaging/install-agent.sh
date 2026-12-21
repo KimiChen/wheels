@@ -1,0 +1,147 @@
+#!/bin/sh
+# Installs frp-plus-agent on a Linux machine with systemd and registers the
+# machine as a node of the monitor the script was downloaded from. The admin
+# page shows the full command, which carries the installation key:
+#
+#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- https://monitor.example.invalid <installation key>
+#
+# To remove the service and its files again (the node itself is deleted in the
+# admin page):
+#
+#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- uninstall
+#
+# The script is one function called on its last line, so a download that was
+# cut short runs nothing.
+set -eu
+
+main() {
+    # FRP_PLUS_ROOT moves everything the script writes under another directory.
+    # The tests install into a temporary directory this way; sudo does not pass
+    # the variable on, so a normal run writes to the paths below.
+    root=${FRP_PLUS_ROOT:-}
+    program=$root/opt/frp-plus-agent
+    data=$root/var/lib/frp-plus-agent
+    unit=$root/etc/systemd/system/frp-plus-agent.service
+    # The node keeps a user, a program directory and a data directory of its
+    # own, so it can share a machine with a frp-plus-server.
+    user=frp-plus-agent
+
+    [ "$(id -u)" = 0 ] || fail "run this as root"
+    [ "$(uname -s)" = Linux ] || fail "only Linux is supported"
+
+    if [ "${1:-}" = uninstall ]; then
+        systemctl disable --now frp-plus-agent.service 2>/dev/null || true
+        rm -f "$unit"
+        systemctl daemon-reload
+        rm -rf "$data" "$program"
+        echo "frp-plus-agent is removed. Delete its node in the admin page."
+        return
+    fi
+
+    [ $# = 2 ] || fail "usage: agent.sh https://<monitor address> <installation key>"
+    base=$1 key=$2
+    # The address also becomes part of the agent's configuration file, so it is
+    # limited to a host name with an optional port.
+    host=${base#https://}
+    case "$base" in https://?*) ;; *) fail "the monitor address must start with https://" ;; esac
+    case "$host" in *[!A-Za-z0-9.:-]*) fail "the monitor address must be https://<host> without a path" ;; esac
+
+    case "$(uname -m)" in
+        x86_64 | amd64) binary=frp-plus-agent-linux-amd64 ;;
+        aarch64 | arm64) binary=frp-plus-agent-linux-arm64 ;;
+        *) fail "unsupported processor: $(uname -m)" ;;
+    esac
+    # Everything that can fail on this machine is checked before the monitor is
+    # asked to register it, so a failed run leaves no node behind.
+    for tool in curl sha256sum systemctl useradd; do
+        command -v "$tool" >/dev/null || fail "$tool is required"
+    done
+    # Running the command twice would register the machine as a second node.
+    if [ -e "$unit" ] || [ -e "$data" ]; then
+        fail "frp-plus-agent is already installed here; run this script with 'uninstall' first"
+    fi
+
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL -o "$work/SHA256SUMS" "$base/install/SHA256SUMS"
+    curl -fsSL -o "$work/$binary" "$base/install/$binary"
+    # The checksums come from the same address as the program: they catch a
+    # damaged download, and TLS is what authenticates both.
+    grep " $binary\$" "$work/SHA256SUMS" >"$work/sum" || fail "the monitor does not offer $binary"
+    (cd "$work" && sha256sum -c sum >/dev/null) || fail "the downloaded program is damaged"
+
+    id "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
+    install -d -m 755 "$program"
+    install -m 755 "$work/$binary" "$program/frp-plus-agent"
+
+    # The monitor creates the node and answers with the token that belongs to
+    # it; from here on the installation key is not used again.
+    answer=$(curl -fsS -H "Authorization: Bearer $key" --data-urlencode "name=$(uname -n)" "$base/agent/v1/enroll") ||
+        fail "the monitor refused the registration (401: wrong or replaced installation key, 429: too many attempts, 503: the monitor cannot register nodes yet)"
+    field() { printf '%s\n' "$answer" | sed -n "s/^$1=//p"; }
+
+    umask 077
+    mkdir -p "$data"
+    field token >"$data/agent.token"
+    field frp_token >"$data/frp.token"
+    # Tunnels are added to this file in native FRP syntax.
+    cat >"$data/agent.toml" <<EOF
+serverAddr = "${host%%:*}"
+serverPort = $(field frp_port)
+clientID = "$(field client_id)"
+loginFailExit = false
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "$data/frp.token"
+
+[telemetry]
+enabled = true
+endpoint = "wss://$host/agent/v1/ws"
+tokenFile = "$data/agent.token"
+EOF
+    chown -R "$user:$user" "$data"
+
+    # The agent keeps the host's view of mounts and network, so the unit adds
+    # no filesystem sandbox: one would change what the agent measures.
+    mkdir -p "$(dirname "$unit")"
+    cat >"$unit" <<EOF
+[Unit]
+Description=FRP Plus agent
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=$user
+Group=$user
+UMask=0077
+WorkingDirectory=$data
+ExecStartPre=$program/frp-plus-agent verify -c $data/agent.toml
+ExecStart=$program/frp-plus-agent -c $data/agent.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillSignal=SIGTERM
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$unit"
+    systemctl daemon-reload
+    systemctl enable --now frp-plus-agent.service
+    echo "frp-plus-agent is installed as node $(field id) and shows up in the admin page within a few seconds."
+    echo "Check it with: systemctl status frp-plus-agent"
+}
+
+fail() {
+    echo "install: $1" >&2
+    exit 1
+}
+
+main "$@"

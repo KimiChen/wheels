@@ -36,6 +36,8 @@ PACKAGE_FILES = (
     "packaging/nginx.conf.example", "packaging/nginx-overview.conf.example",
     "packaging/nginx-vhost.conf.example", ".env.example",
 )
+# Packaged as install/agent.sh, next to the agent programs it downloads.
+INSTALL_SCRIPT = "packaging/install-agent.sh"
 BASELINE = "P4 native forwarding, private frps metrics, standalone host monitoring and regional overview"
 LOCK_KEYS = {"schema_version", "repository", "tag", "tag_object", "commit", "license"}
 NATIVE_TESTS = (
@@ -351,11 +353,20 @@ class Pipeline:
 
     def package(self) -> dict:
         built = self.build()
+        sources = [Path(directory) for directory in built["output_dirs"]]
+        manifests = [json.loads((source / "BUILD.json").read_bytes()) for source in sources]
+        # The agent runs on the nodes, not next to the server, and a region's
+        # nodes can be of either architecture. So every package carries the
+        # agents of all targets in install/, the directory the monitor's reverse
+        # proxy serves to the install script, and no agent at its top level.
+        install = {f"frp-plus-agent-{manifest['target'].replace('/', '-')}": (source / "frp-plus-agent").read_bytes()
+                   for source, manifest in zip(sources, manifests)}
+        install["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(install.items())).encode("utf-8")
+        install["agent.sh"] = (self.root / INSTALL_SCRIPT).read_bytes()
         packages = []
-        for directory in built["output_dirs"]:
-            source = Path(directory)
-            manifest = json.loads((source / "BUILD.json").read_bytes())
-            payload = {name: (source / name).read_bytes() for name in (*BINARY_NAMES, "BUILD.json")}
+        for source, manifest in zip(sources, manifests):
+            payload = {name: (source / name).read_bytes() for name in ("frp-plus-server", "frp-plus-overview", "BUILD.json")}
+            payload.update({"install/" + name: data for name, data in install.items()})
             payload.update({name: (self.root / name).read_bytes() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "upstream.lock")})
             payload["LICENSE.monitor-probe"] = (self.root / "agent/collect/LICENSE.monitor-probe").read_bytes()
             license_dir = self.root / "monitor/store/licenses"
@@ -369,6 +380,7 @@ class Pipeline:
                                       "Monitoring is opt-in via [telemetry]/[monitor]; use private credentials and verified TLS.\n"
                                       "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
                                       "frp-plus-overview is a separate read-only page merging the public data of several monitors.\n"
+                                      "Nodes install frp-plus-agent with install/agent.sh, served by the monitor's reverse proxy.\n"
                                       "Operations and systemd instructions: packaging/README.md; tools require Python 3.11+.\n"
                                       "Build provenance and exact Go version: BUILD.json.\n").encode("utf-8")
             for name in PACKAGE_FILES:
@@ -384,7 +396,7 @@ class Pipeline:
                             for name, data in sorted(payload.items()):
                                 info = tarfile.TarInfo(basename + "/" + name)
                                 info.size = len(data)
-                                info.mode = 0o755 if name in BINARY_NAMES else 0o644
+                                info.mode = 0o755 if Path(name).name.startswith("frp-plus-") else 0o644
                                 info.mtime = manifest["source_date_epoch"]
                                 archive.addfile(info, io.BytesIO(data))
                 os.replace(temporary, path)

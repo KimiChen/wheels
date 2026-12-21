@@ -213,7 +213,7 @@ class PipelineTests(unittest.TestCase):
         license_path = self.root / "agent/collect/LICENSE.monitor-probe"
         license_path.parent.mkdir(parents=True, exist_ok=True)
         license_path.write_text("fixture MIT license\n")
-        for name in frp.PACKAGE_FILES:
+        for name in (*frp.PACKAGE_FILES, frp.INSTALL_SCRIPT):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("public operations fixture\n")
@@ -230,7 +230,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_packages_are_deterministic_allowlisted_and_checksummed(self):
         pipeline = self.pipeline()
-        for name in frp.PACKAGE_FILES:
+        for name in (*frp.PACKAGE_FILES, frp.INSTALL_SCRIPT):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("public operations fixture\n")
@@ -253,7 +253,7 @@ class PipelineTests(unittest.TestCase):
             directory = pipeline.output / target.replace("/", "-")
             directory.mkdir()
             for name in frp.BINARY_NAMES:
-                (directory / name).write_bytes(b"fixture-binary")
+                (directory / name).write_bytes(f"fixture {name} {target}".encode())
             (directory / "BUILD.json").write_text(json.dumps({"target": target, "source_date_epoch": 1234567890}))
             (directory / ".env").write_text("do-not-package")
             dirs.append(str(directory))
@@ -262,10 +262,26 @@ class PipelineTests(unittest.TestCase):
             original = [Path(path).read_bytes() for path in first["packages"]]
             second = pipeline.package()
         self.assertEqual(original, [Path(path).read_bytes() for path in second["packages"]])
-        for package in first["packages"]:
+        for package, target in zip(first["packages"], ("linux/amd64", "linux/arm64")):
             with tarfile.open(package, "r:gz") as archive:
+                modes = {"/".join(Path(member.name).parts[1:]): member.mode for member in archive.getmembers()}
                 members = {"/".join(Path(member.name).parts[1:]): archive.extractfile(member).read() for member in archive.getmembers()}
             self.assertNotIn(".env", members)
+            # The server and the overview are those of the package's own target.
+            # The agents of both targets sit in install/ for the nodes to fetch.
+            self.assertEqual(members["frp-plus-server"], f"fixture frp-plus-server {target}".encode())
+            self.assertEqual(members["frp-plus-overview"], f"fixture frp-plus-overview {target}".encode())
+            self.assertNotIn("frp-plus-agent", members)
+            self.assertEqual({name for name in members if name.startswith("install/")}, {
+                "install/agent.sh", "install/SHA256SUMS", "install/frp-plus-agent-linux-amd64", "install/frp-plus-agent-linux-arm64"})
+            self.assertEqual(members["install/agent.sh"], b"public operations fixture\n")
+            for agent in ("linux/amd64", "linux/arm64"):
+                name = "frp-plus-agent-" + agent.replace("/", "-")
+                self.assertEqual(members["install/" + name], f"fixture frp-plus-agent {agent}".encode())
+                self.assertIn(f"{hashlib.sha256(members['install/' + name]).hexdigest()}  {name}\n", members["install/SHA256SUMS"].decode())
+            self.assertEqual(len(members["install/SHA256SUMS"].decode().splitlines()), 2)
+            self.assertEqual({name for name, mode in modes.items() if mode == 0o755}, {
+                "frp-plus-server", "frp-plus-overview", "install/frp-plus-agent-linux-amd64", "install/frp-plus-agent-linux-arm64"})
             self.assertIn("scripts/ops.py", members)
             for name in ("scripts/local.py", "packaging/overview.example.json", "monitor/control/schema.sql",
                          "packaging/nginx-overview.conf.example", "packaging/nginx-vhost.conf.example"):

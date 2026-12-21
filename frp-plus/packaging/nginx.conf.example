@@ -8,6 +8,7 @@ limit_req_zone $binary_remote_addr zone=frp_monitor_oauth:1m rate=6r/m;
 limit_req_zone $binary_remote_addr zone=frp_monitor_oauth_callback:1m rate=6r/m;
 limit_req_zone $binary_remote_addr zone=frp_monitor_sse_rate:1m rate=1r/s;
 limit_req_zone $binary_remote_addr zone=frp_monitor_public_api:1m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=frp_monitor_enroll:1m rate=6r/m;
 limit_conn_zone $binary_remote_addr zone=frp_monitor_public_sse_ip:1m;
 limit_conn_zone $server_name zone=frp_monitor_public_sse_total:1m;
 
@@ -40,6 +41,21 @@ server {
         proxy_send_timeout 1h;
         proxy_buffering off;
         proxy_pass http://127.0.0.1:17401;
+    }
+
+    # A new machine registers here with the installation key. Each machine
+    # calls from its own address, so the budget only slows down a source that
+    # keeps trying keys or keeps registering nodes with a leaked one.
+    location = /agent/v1/enroll {
+        limit_req zone=frp_monitor_enroll burst=5 nodelay;
+        proxy_pass http://127.0.0.1:17401;
+    }
+
+    # The node install script and the agent programs it downloads: the
+    # install/ directory of the unpacked release package. Nothing in it is
+    # secret. Point the alias at wherever the package is unpacked.
+    location /install/ {
+        alias /opt/frp-plus/install/;
     }
 
     # Login initiation and callback each have their own budget, so a source

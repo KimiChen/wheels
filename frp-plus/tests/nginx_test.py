@@ -89,6 +89,11 @@ class NginxTests(unittest.TestCase):
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/fullchain.pem', str(certificate))
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/privkey.pem', str(key))
         fragment = fragment.replace('127.0.0.1:17401', f'127.0.0.1:{self.backend.server_port}')
+        install = self.root / 'package/install'
+        install.mkdir(parents=True)
+        (install / 'agent.sh').write_text('install script fixture\n', encoding='utf-8')
+        (self.root / 'package/server.toml').write_text('outside the served directory\n', encoding='utf-8')
+        fragment = fragment.replace('alias /opt/frp-plus/install/;', f'alias "{install}/";')
         # Exercise all sample virtual hosts in one isolated listener.
         for suffix, domain, port in [('overview', 'status', 7402), ('vhost', 'hk', 18081)]:
             extra = (ROOT / f'packaging/nginx-{suffix}.conf.example').read_text(encoding='utf-8')
@@ -228,6 +233,21 @@ http {{
         self.assertEqual(statuses[0], 200)
         self.assertIn(429, statuses)
         self.assertTrue(set(statuses) <= {200, 429})
+
+    def test_install_directory_is_served_and_registration_is_rate_limited(self):
+        status, _, body = self.request('/install/agent.sh')
+        self.assertEqual((status, body), (200, b'install script fixture\n'))
+        # Only the install directory is exposed, not the package around it.
+        self.assertEqual(self.request('/install/missing')[0], 404)
+        self.assertNotIn(b'outside', self.request('/install/../server.toml')[2])
+        statuses = [self.request('/agent/v1/enroll')[0] for _ in range(8)]
+        self.assertEqual(statuses[:6], [200] * 6)
+        self.assertEqual(statuses[6:], [429, 429])
+        # Sessions of the nodes already installed do not share that budget.
+        self.assertEqual(self.request('/agent/v1/ws', {
+            'Upgrade': 'websocket', 'Connection': 'Upgrade',
+            'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        })[0], 101)
 
     def test_wss_upgrade_and_host_are_forwarded(self):
         status, headers, _ = self.request('/agent/v1/ws', {
