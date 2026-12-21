@@ -165,7 +165,8 @@ TSDB 以浮点数保存曲线指标，不能替代 SQLite 的精确套餐账本�
 
 ## 实时与历史 API
 
-`GET /api/public/v1/nodes` 返回 `{nodes, generated_at}`；`GET /events/public` 立即及每两秒
+`GET /api/public/v1/nodes` 返回 `{nodes, generated_at, refresh_seconds}`，其中 `refresh_seconds` 是事件流的推送周期，
+页面按它显示刷新秒数；`GET /events/public` 立即及每两秒
 发送同结构 `event: snapshot`。两者复用发布点编码好的同一字节串，不逐请求重新编码。
 API/SSE 使用 `Cache-Control: no-store`。公开 SSE 最多 128 并发。管理端没有事件流，管理页定时请求
 `GET /api/admin/v1/nodes`，每次请求都验证会话。管理快照不缓存，每次请求现算，配置修改后的下一次请求

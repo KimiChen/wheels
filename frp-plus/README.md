@@ -215,7 +215,7 @@ flowchart LR
 - 地域精确域名的 HTTPS 443 转发到 `127.0.0.1:17401`。`/agent/v1/ws` 支持 WebSocket，`/events/public` 禁用缓存及缓冲。管理登录的 GitHub 回调必须属于该地域。
 - 原生 FRP 控制入口默认为 TCP 9737，取自 `.env` 的 `FRP_SERVER_PORT`，初始化服务端时写进配置，节点注册时由主控告知。业务端口按地域登记和授权。需要 HTTP 业务时，为地域泛域配置 DNS 和相应证书。例如 `*.hk.example.invalid` 转发到受保护的 `vhostHTTPPort`，保留 Host，配合 `subDomainHost = "hk.example.invalid"`。迁移后业务域名可能改变。
 - Overview 单独监听回环 7402。采用[随包的反代模板](packaging/README.md#nginx-反代与来源限流)，按需将各主控公开接口限制到汇总机的出口地址，并为总览本身设置访问策略。多个访客的历史查询共享汇总机来源配额。
-- 汇总机每 2 秒向六个主控各请求一次公开快照；每个主控 10 个公开节点、主控的 nginx 按模板开启压缩时，每月合计约 30 GB。建议放在到中国大陆和到海外都稳定的地点，例如香港，并与香港主控分开，香港主控维护时总览仍然可用。配置从[六地配置示例](packaging/overview.example.json)复制，只保留已上线的地域。
+- 汇总机默认每 5 秒向六个主控各请求一次公开快照；每个主控 10 个公开节点、主控的 nginx 按模板开启压缩时，每月合计约 12 GB。建议放在到中国大陆和到海外都稳定的地点，例如香港，并与香港主控分开，香港主控维护时总览仍然可用。配置从[六地配置示例](packaging/overview.example.json)复制，只保留已上线的地域。
 
 ### 设备接入
 
@@ -276,7 +276,7 @@ tokenFile = "/var/lib/frp-plus-agent/agent.token"
 
 ## 多主控汇总
 
-Overview 每 2 秒从每个主控的 `/api/public/v1/nodes` 读取公开快照，复用公开首页与详情。每个节点使用 `地域编号 × 10 亿 + 地域内 ID`，同名节点独立。只在 Overview 提供地域筛选。公开历史请求按编号还原到原地域，主控仍会检查公开权限。
+Overview 默认每 5 秒从每个主控的 `/api/public/v1/nodes` 读取公开快照，并按同一周期刷新页面，复用公开首页与详情。每个节点使用 `地域编号 × 10 亿 + 地域内 ID`，同名节点独立。只在 Overview 提供地域筛选。公开历史请求按编号还原到原地域，主控仍会检查公开权限。
 
 `/admin/` 展示地区状态和管理入口。`/api/overview/v1/regions` 给出状态、最近主控生成时间及本地接收时间。重复或倒退的生成时间不会延长有效期。失联时保留最后会话，标记数据过期，不将来源故障推断为主机离线。外部监控应分别检查区域状态和节点状态。详见[汇总服务](overview/README.md)和[六地配置示例](packaging/overview.example.json)。
 
