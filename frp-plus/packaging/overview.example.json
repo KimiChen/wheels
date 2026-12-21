@@ -2,7 +2,7 @@
   "bindAddr": "127.0.0.1",
   "bindPort": 7402,
   "pushIntervalSeconds": 5,
-  "staleAfterSeconds": 15,
+  "staleAfterSeconds": 20,
   "regions": [
     {
       "id": 1,

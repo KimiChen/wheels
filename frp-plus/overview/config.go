@@ -18,8 +18,8 @@ import (
 const (
 	defaultBindAddr     = "127.0.0.1"
 	defaultBindPort     = 7402
-	defaultPushSeconds  = 2
-	defaultStaleSeconds = 10
+	defaultPushSeconds  = 5
+	defaultStaleSeconds = 20
 
 	// The browser reconnects when no snapshot arrives for ten seconds, so the
 	// push interval must stay clearly below that watchdog.
@@ -33,7 +33,9 @@ const (
 
 // Config is the complete start-up configuration. It is a standalone JSON file
 // with the camelCase field style of the native FRP configuration; unknown
-// fields are rejected.
+// fields are rejected. PushIntervalSeconds paces both directions: how often
+// each monitor is asked for its snapshot and how often browsers are sent the
+// merged one.
 type Config struct {
 	BindAddr            string         `json:"bindAddr"`
 	BindPort            int            `json:"bindPort"`
@@ -120,8 +122,10 @@ func (c *Config) normalize() error {
 	if c.StaleAfterSeconds < 5 || c.StaleAfterSeconds > 300 {
 		return errors.New("staleAfterSeconds must be 5-300")
 	}
-	if c.StaleAfterSeconds <= c.PushIntervalSeconds {
-		return errors.New("staleAfterSeconds must exceed pushIntervalSeconds")
+	// A monitor is asked once per push interval. A region must not look
+	// stale because one answer took a little longer than usual.
+	if c.StaleAfterSeconds < 2*c.PushIntervalSeconds {
+		return errors.New("staleAfterSeconds must be at least twice pushIntervalSeconds")
 	}
 	if len(c.Regions) == 0 || len(c.Regions) > maxRegions {
 		return fmt.Errorf("regions must list 1-%d entries", maxRegions)

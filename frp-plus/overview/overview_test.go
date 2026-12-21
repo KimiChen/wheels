@@ -88,7 +88,7 @@ func startService(t *testing.T, regions ...RegionConfig) *Service {
 		t.Fatal(err)
 	}
 	cfg.BindPort = 0
-	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, poll: 20 * time.Millisecond})
+	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestParseConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	region := cfg.Regions[0]
-	if cfg.BindAddr != "127.0.0.1" || cfg.BindPort != 7402 || cfg.PushIntervalSeconds != 2 || cfg.StaleAfterSeconds != 10 ||
+	if cfg.BindAddr != "127.0.0.1" || cfg.BindPort != 7402 || cfg.PushIntervalSeconds != 5 || cfg.StaleAfterSeconds != 20 ||
 		region.Name != "香港" || region.Endpoint != "https://monitor.example.invalid" || region.AdminURL != "https://monitor.example.invalid/admin/" {
 		t.Fatalf("unexpected normalized configuration: %+v", cfg)
 	}
@@ -247,7 +247,7 @@ func TestParseConfig(t *testing.T) {
 		{"certificate half", `{"certFile":"/tmp/overview.crt","regions":[` + valid + `]}`},
 		{"bind host name", `{"bindAddr":"localhost","regions":[` + valid + `]}`},
 		{"push beyond watchdog", `{"pushIntervalSeconds":9,"regions":[` + valid + `]}`},
-		{"stale not above push", `{"pushIntervalSeconds":5,"staleAfterSeconds":5,"regions":[` + valid + `]}`},
+		{"stale below twice push", `{"pushIntervalSeconds":5,"staleAfterSeconds":9,"regions":[` + valid + `]}`},
 		{"stale below minimum", `{"staleAfterSeconds":4,"regions":[` + valid + `]}`},
 		{"not an object", `[]`},
 		{"wrong type for region", `{"regions":[{"id":"1","name":"a","endpoint":"https://a.example.invalid"}]}`},
@@ -571,7 +571,7 @@ func TestHistoryTimeoutCoversHeadersAndBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.BindPort = 0
-	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, poll: 20 * time.Millisecond, history: 200 * time.Millisecond})
+	s, err := start(context.Background(), cfg, nil, tuning{push: 20 * time.Millisecond, staleAfter: 400 * time.Millisecond, history: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

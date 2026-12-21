@@ -28,10 +28,7 @@ const (
 	failTimeout  = "timeout"
 	failClosed   = "closed"
 
-	// pollInterval is how often a monitor renews its public snapshot; asking
-	// more often would only return the same one.
-	pollInterval = 2 * time.Second
-	maxBackoff   = 30 * time.Second
+	maxBackoff = 30 * time.Second
 )
 
 // region polls one monitor's public node list and keeps its latest valid
