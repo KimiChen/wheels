@@ -17,7 +17,7 @@ enabled = true
 # endpoints = ["https://address.example.invalid/ip"]
 ```
 
-占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。
+占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的配置、令牌文件和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，位于 `/var/lib/frp-plus-agent/`。
 远程连接必须 WSS 并校验服务器证书；默认使用系统 CA，配置 `caFile` 后仅信任该 CA，
 系统根池不再参与校验，避免任一公共 CA 冒充主控。
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。

@@ -91,7 +91,7 @@ dist/<本机OS>-<本机架构>/         --native 产物
   多架构构建也可能只完成前一个目标；应以命令退出码和最终 JSON 为成功依据，
   不将失败后残留目录当作本轮成功产物。
 
-发布包包含三个二进制、`BUILD.json`、锁文件、许可证、`PACKAGE_FILES` 列明的初始化和备份脚本、控制库 SQL、六地域 Overview 配置与反代模板，以及校验清单。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
+发布包包含 `frp-plus-server`、`frp-plus-overview`、`install/` 目录、`BUILD.json`、锁文件、许可证、`PACKAGE_FILES` 列明的初始化和备份脚本、控制库 SQL、六地域 Overview 配置与反代模板，以及校验清单。`install/` 是节点的下载目录，由主控的反向代理对外提供：安装脚本 `agent.sh`（源码在 `packaging/install-agent.sh`）、两种架构的 `frp-plus-agent` 和它们的 `SHA256SUMS`，两个架构的发布包里这个目录内容相同。包的顶层不再放 `frp-plus-agent`。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
 
 ## 离线脚本测试
 

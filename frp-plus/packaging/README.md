@@ -1,7 +1,7 @@
 # 发布与恢复
 
-`python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含三个二进制
-（`frp-plus-agent`、`frp-plus-server` 及可选使用的 `frp-plus-overview`）、
+`python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含 `frp-plus-server`、
+可选使用的 `frp-plus-overview`、节点安装目录 `install/`（安装脚本和两种架构的 `frp-plus-agent`）、
 固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、六地 Overview 和反代模板及 `.env.example`。
 包不包含运行时目录、Token、证书、数据库或本地 `.env`。
 二进制运行不需要 Node、Python 或 SQLite CLI。初始化和备份工具需要 Python 3.11+
@@ -29,7 +29,7 @@ python3 scripts/ops.py server-init \
 ```
 
 目标目录必须不存在，父目录必须存在。工具生成0700目录和0600文件，
-独立随机生成 FRP token，初始化空节点列表到 `control.sqlite`。它默认绑定
+独立随机生成 FRP token，初始化空节点列表到 `control.sqlite`。`server.toml` 的 `monitor.frpTokenFile` 指向这份 FRP token，节点注册时主控把它发给节点。它默认绑定
 `0.0.0.0`，可用 `--bind` 改为其他IP。FRP端口和监控TLS端口各自配置防火墙。
 原生 Dashboard 和独立的 `metricsServer` 默认关闭。Plus 主机采集和 FRP 连接页均可独立工作。
 如果需要原生 Prometheus 采集，建议将 `metricsServer.addr` 保持为回环地址，设置独立的端口和凭据。
@@ -44,9 +44,9 @@ python3 scripts/ops.py server-init \
 
 四项一起填写。全部留空时可以运行公开监控，管理页面显示登录尚未配置。没有管理员令牌
 登录或备用密码。白名单写在主控 `server.toml` 的 `monitor.githubAdminIDs`，修改后重启主控。
-不要把 Client Secret 内容放入 `.env`、命令行或公开仓库。管理员在 `/admin/` 登录后创建节点、
-维护费用及套餐、安全保存只显示一次的 agent token。
-节点 ID 为自增数字，详情地址为 `/node/1`。节点令牌与 GitHub 登录凭据独立。
+不要把 Client Secret 内容放入 `.env`、命令行或公开仓库。管理员在 `/admin/` 登录后生成节点安装命令、
+维护费用及套餐。
+节点 ID 为自增数字，详情地址为 `/node/1`。安装密钥、节点令牌与 GitHub 登录凭据相互独立。
 
 ## nginx 反代与来源限流
 
@@ -64,6 +64,10 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 | OAuth 回调 | 每 IP 每分钟 6 次，允许 1 次突发。与发起额度各自独立 |
 | 公开 SSE | 每 IP 4 路、全站 96 路。新连接每 IP 每秒 1 次，允许 4 次突发 |
 | 公开 API | 每 IP 每秒 10 次，允许 20 次突发 |
+| 节点注册 | 每 IP 每分钟 6 次，允许 5 次突发。每台机器从自己的地址注册，正常接入碰不到 |
+
+模板的 `location /install/` 把发布包的 `install` 目录作为静态文件提供，默认指向 `/opt/frp-plus/install/`，
+发布包解压到别处时改 `alias`。目录里只有安装脚本、两种架构的节点程序和校验和，不含凭据；nginx 的运行用户要能读它。
 
 程序仍保留 OAuth 回调向 GitHub 出站请求的全站并发上限（4 个）和公开 SSE 的 128 路上限；OAuth 的来源限额只由反代执行，不经反代直接连到主控的来源不受上表约束。公开 SSE 每两秒推送。
 这些限制控制请求与连接数，不是固定的每秒字节带宽保证。共享 NAT 的访客共用来源额度，
@@ -75,7 +79,7 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 
 合并到现有站点后执行 `nginx -t`，成功后再 reload。源码测试
 `python3 -m unittest discover -s tests -p nginx_test.py -v` 使用隔离 nginx 和临时证书，
-验证来源限额、回调、伪造 XFF 和 WSS 升级。不会修改正在运行的 nginx。
+验证来源限额、回调、伪造 XFF、WSS 升级、安装目录和注册限流。不会修改正在运行的 nginx。
 
 ### 独立地域与汇总机
 
@@ -85,33 +89,52 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 - [总览反代模板](nginx-overview.conf.example) 放在独立的汇总机上。默认只列出文档网段，实际使用前替换为可信访问来源。上游为 `127.0.0.1:7402`。模板清除 Cookie 与 Authorization，禁止缓存及 SSE 缓冲。
 - 每台机器将对应示例放入 nginx 的 `http` 块，先在隔离端口执行 `nginx -t`，再验证实际主机名、访问控制、SSE、WSS 和回调。模板内的示例地址和证书路径都需要替换。
 
-## Agent 接入
+## 节点接入
 
-在所属地域添加节点后，安全传递独立的监控令牌和原生 FRP 令牌文件，权限为 0600。`--client-id` 作为原生客户端标识，建议在对应用户下固定且唯一，主机监控无须预绑定。端口取自新安装的 `.env`。下例使用反代 WSS。
+节点不需要发布包，也不需要 Python。在该地域的管理页“节点管理 → 接入节点”生成安装命令，在要接入的 Linux 机器上以 root 执行：
 
 ```sh
-python3 scripts/ops.py agent-init \
-  --directory /var/lib/frp-plus \
-  --server-addr frp.example.invalid \
-  --monitor-url wss://monitor.example.invalid/agent/v1/ws \
-  --client-id node-stable-id \
-  --agent-token /secure/input/agent.token --frp-token /secure/input/frp.token
+curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- https://monitor.example.invalid <安装密钥>
 ```
 
-上例域名是占位符。端口默认来自解压目录的 `.env`。私有CA增加 `--ca /secure/input/ca.crt`。
-不指定则使用系统CA。工具不跳过证书验证。代理和visitor配置按原生FRP
-语法追加到 `agent.toml`。接入配置使用文件引用，不在TOML写明文token。
+上例域名是占位符，管理页生成的命令已带本地域的地址和安装密钥。脚本（源码 [install-agent.sh](install-agent.sh)）依次：
+
+1. 检查 root、Linux、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
+2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
+3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。
+4. 向 `/agent/v1/enroll` 提交安装密钥和主机名。主控新建节点，发回节点编号、节点令牌、`clientID`（`node-<节点编号>`）、frps 端口和本地域的 FRP token。
+5. 在 `/var/lib/frp-plus-agent/`（0700，文件0600，归运行用户）写入 `agent.token`、`frp.token` 和 `agent.toml`，写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
+
+第 4 步之前失败不会留下节点，修正后重新执行即可。
+
+| 项目 | 说明 |
+|---|---|
+| 安装密钥 | 每个地域一把，长期有效，可在多台机器上使用。主控只存摘要，只在生成时显示一次。在管理页重新生成后旧密钥立即失效，已接入的节点不受影响 |
+| 节点令牌 | 每个节点一份，安装时直接写到节点上。在节点详情里轮换后，把新令牌写入 `/var/lib/frp-plus-agent/agent.token`，再 `systemctl restart frp-plus-agent` |
+| 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
+| 隧道 | 按原生 FRP 语法追加到 `/var/lib/frp-plus-agent/agent.toml`，重启服务 |
+| 出口地址 | 需要时在 `agent.toml` 里加 `[telemetry.publicIP]`，见 [Agent 配置](../agent/README.md) |
+| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务、程序和数据目录。节点记录在管理页撤销 |
+| 重新安装 | 先卸载并在管理页撤销旧节点，再执行安装命令，得到新的节点编号 |
+
+前提和脚本不处理的情况：
+
+- 主控的 `server.toml` 里要有 `monitor.frpTokenFile`（`server-init` 生成的配置自带），否则注册返回 503。
+- 节点用同一个域名连 FRP 控制端口和监控 WSS，端口取主控 frps 的 `bindPort`。FRP 入口用别的域名或经过端口映射时，装好后手工改 `agent.toml` 的 `serverAddr` / `serverPort` 并重启服务。
+- 只支持带 systemd 的 Linux。证书按系统 CA 校验，脚本不跳过验证；主控使用私有 CA 时，先把 CA 加入节点的系统信任库再执行安装命令。
+- 安装密钥在命令行上，执行期间本机其他用户能在进程列表里看到，也会留在 shell 历史里。
+- 新节点默认公开，名称是主机名。不适合公开的主机名在安装前改掉，或装好后立即在节点详情里处理。
 
 ## systemd
 
 生成的 systemd 单元设置 `UMask=0077`。若在终端手动启动，先执行 `umask 077`，避免时序库产生同组可写的文件。
 
-使用专用无登录用户 `frp-plus`，将发布包解压到root持有且运行用户不可写的
-`/opt/frp-plus`，私有运行目录归运行用户持有（0700，文件0600）。两角色一般位于不同机器。
-同机部署时用不同运行目录。端口默认均大于1024，模板不授予低端口绑定特权。
+主控使用专用无登录用户 `frp-plus`，将发布包解压到root持有且运行用户不可写的
+`/opt/frp-plus`，私有运行目录归运行用户持有（0700，文件0600）。端口默认均大于1024，模板不授予低端口绑定特权。
+节点的服务单元由[安装脚本](#节点接入)写入，使用自己的用户和目录，可以和主控装在同一台机器上。
 
 ```sh
-python3 /opt/frp-plus/scripts/ops.py systemd --role server \
+python3 /opt/frp-plus/scripts/ops.py systemd \
   --directory /var/lib/frp-plus --binary-directory /opt/frp-plus \
   > /etc/systemd/system/frp-plus-server.service
 systemctl daemon-reload
@@ -119,13 +142,13 @@ systemctl enable --now frp-plus-server.service
 systemctl status frp-plus-server.service
 ```
 
-Agent 将两处 `server` 改为 `agent`。生成器只输出unit，安装/启用由操作者执行。
+生成器只输出主控的unit，安装/启用由操作者执行。
 启动前运行原生 `verify`，异常退出5秒后重试、限制一分钟五次。TERM最多等待10秒，给当前计数器和历史
-尾批持久化留出时间。服务端限制系统目录写入。agent保留宿主挂载/网络视图，避免沙箱改变
+尾批持久化留出时间。主控的单元限制系统目录写入。节点的单元保留宿主挂载/网络视图，避免沙箱改变
 采集口径，仍以无特权用户运行。采集权限缺失会呈现质量状态。服务端业务配置、流量累计和可选历史只写运行目录。替换二进制前停服务，保留旧包和私有备份。不提供自动升级。
 
 发布前分别验证目标架构的构建、配置与采样。源码 `tests/monitor_smoke.py` 验证控制库、
-数字节点 ID、公开接口和 agent 接入。GitHub OAuth 与管理权限由服务端测试覆盖。
+数字节点 ID、公开接口、凭安装密钥注册和 agent 接入；`tests/install_test.py` 用替身命令把安装脚本跑一遍。GitHub OAuth 与管理权限由服务端测试覆盖。
 测试机地址与凭据不写入公开文档。
 
 ## 多主控汇总面板
@@ -137,7 +160,7 @@ Agent 将两处 `server` 改为 `agent`。生成器只输出unit，安装/启用
 /opt/frp-plus/frp-plus-overview -c /etc/frp-plus/overview.json
 ```
 
-`ops.py systemd` 只生成 server/agent 两种角色，汇总程序使用下面的最小 unit。它没有
+`ops.py systemd` 只生成主控的单元，汇总程序使用下面的最小 unit。它没有
 运行目录，只需读取配置文件：
 
 ```ini

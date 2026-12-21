@@ -13,7 +13,7 @@ python3 -m unittest discover -s tests -p '*test*.py'
 node --test web/tests/*.test.mjs
 ```
 
-`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展。设置 `FRP_TUNNEL_E2E_AGENT` 后额外运行实际客户端转发、计数及原生重载。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。未提供真实二进制路径的用例会跳过，请检查测试报告。
+`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展。设置 `FRP_TUNNEL_E2E_AGENT` 后额外运行实际客户端转发、计数及原生重载。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时还用真实的 Agent 校验脚本生成的配置。useradd 和 systemd 两步只能在 Linux 目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
 
 并发或生命周期有改动时，在准备目录运行以下检查。race 需要本机 C 工具链。
 
@@ -25,7 +25,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
   ./pkg/util/tunnelmonitor ./client/... ./server/... ./extension/frpmonitor/...
 ```
 
-- 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、令牌轮换、GitHub ID 允许列表和已退役 API。
+- 主控覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、安装密钥与节点注册、令牌轮换、GitHub ID 允许列表和已退役 API。
 - FRP 覆盖稳定和临时客户端、原生注册与关闭、计数重置、范围隔离、部分覆盖和上下线记录的缺口。趋势按主控、客户端和代理名称分别查询，代理重新登记后接续同一条曲线。
 - 运维测试覆盖配置、备份、恢复到新目录和归档校验。
 
@@ -56,7 +56,7 @@ python3 tests/overview_smoke.py --agent "$B/frp-plus-agent" --server "$B/frp-plu
   --overview "$B/frp-plus-overview" --browser "$FRP_BROWSER_NODE"
 ```
 
-管理页用例检查三个菜单、注册表下钻、三层趋势与时段切换、没有登记的代理名称、上下线记录、节点资料与一次性令牌、公共地址隐藏、草稿焦点、移动布局和退出清理。总览用例检查地域主控不出现本地分组，Overview 可筛选和保留地域，节点链接与历史使用相同的全局 ID。
+管理页用例检查三个菜单、注册表下钻、三层趋势与时段切换、没有登记的代理名称、上下线记录、安装命令的生成与凭它注册节点、节点资料与一次性令牌、公共地址隐藏、草稿焦点、移动布局和退出清理。总览用例检查地域主控不出现本地分组，Overview 可筛选和保留地域，节点链接与历史使用相同的全局 ID。
 
 ## 原版 FRP 互通矩阵
 

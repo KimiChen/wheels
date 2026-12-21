@@ -18,6 +18,7 @@ enabled = true
 bindAddr = "127.0.0.1"
 bindPort = 7401
 databaseFile = "/private/frp-plus/control.sqlite"
+frpTokenFile = "/private/frp-plus/frp.token" # 本进程 frps 的登录 token，节点注册时发给节点
 reportIntervalSeconds = 1
 historyDataPath = "" # 留空关闭；填写私有目录即启用
 retentionDays = 7
@@ -102,12 +103,23 @@ monitor:
 期限内没写完或写入失败时在日志里告警，说明最后一批样本可能丢失。
 
 节点令牌由至少 32 个随机字节进行无填充 base64url 编码；`token_sha256` 只保存该
-编码文本的 SHA256 小写摘要。创建和轮换响应仅返回一次明文，读取接口不返回令牌或摘要。
+编码文本的 SHA256 小写摘要。注册和轮换响应仅返回一次明文，读取接口不返回令牌或摘要。
+安装密钥的格式和保存方式相同，放在只有一行的 `enrollment` 表里，重新生成即替换。
 不复用 FRP/OIDC/Dashboard 凭据。轮换关闭旧监控连接，包括尚未完成 hello 的连接；
 删除节点后，公开列表和历史入口立即不再提供该节点。
 原生 FRP 连接与凭据不随监控凭据操作改变。
 
 客户端连接 `/agent/v1/ws`，通过 `Authorization: Bearer <token>` 握手，禁止浏览器 Origin。
+
+### 节点注册
+
+节点不在管理页创建。待接入的机器向 `POST /agent/v1/enroll` 注册，由[安装脚本](../packaging/README.md#节点接入)调用：
+
+- 请求头 `Authorization: Bearer <安装密钥>`，表单正文只有一个 `name`（节点名称，脚本填主机名）。
+- 主控用默认配置新建节点（公开），返回 201 和 `text/plain` 正文，每行一个 `名称=值`：`id`、`token`（这个节点自己的令牌）、`client_id`（`node-<id>`）、`frp_port`（本进程 frps 的 `bindPort`）、`frp_token`（`frpTokenFile` 的内容）。响应禁止缓存。
+- 没有安装密钥、密钥不对或已被替换返回 401；控制库不可用、未配置 `frpTokenFile` 或还没取到 frps 快照返回 503；握手准入限额用尽返回 429；`name` 不合法返回 400。
+- 安装密钥只能用在这里：它打不开 `/agent/v1/ws`，节点令牌也不能用来注册。重新生成安装密钥不影响已注册的节点。
+- `frpTokenFile` 在启动时读取一次，要求 0600、单行、非空，否则主控拒绝启动。frps 换了 token 后重启主控。
 节点归属由数据库凭据确定，正文不允许注册或指定节点。先完成 `hello`，再发送 `report`；
 同一节点的新连接顶替旧连接。握手之后主控只发送心跳，不再下发任何数据帧。
 每条连接按消息数限速：每秒 6 条、突发 16 条。
@@ -206,7 +218,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
 | `GET /api/admin/v1/nodes` | 节点、状态与独立的 frps 登记表 |
-| `POST /api/admin/v1/nodes` | `{name}`，返回数字 ID 字符串及一次性节点 token |
+| `POST /api/admin/v1/enrollment` | 生成安装密钥并替换旧的，返回一次性明文 `{token}`。节点快照的 `enrollment_at` 是当前密钥的生成时间，没有密钥时为 `null` |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
 | `POST /api/admin/v1/nodes/{id}/rotate` | 返回新的一次性节点 token |
