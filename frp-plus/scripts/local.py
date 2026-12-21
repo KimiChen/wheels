@@ -130,7 +130,7 @@ def _history_directory(value, destination, *, check_files=True):
     relative = path.relative_to(destination)
     reserved = {"server.toml", "agent.toml", "control.sqlite", "control.sqlite-wal", "control.sqlite-shm",
                 "installation.json", "github.secret", "agent.token", "frp.token",
-                "tls.crt", "tls.key", "local.crt", "local.key", "ca.crt"}
+                "tls.crt", "tls.key", "local.crt", "local.key"}
     if relative.parts[0] in reserved:
         raise ValueError("history directory conflicts with a runtime file")
     current = path

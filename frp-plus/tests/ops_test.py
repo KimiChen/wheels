@@ -144,17 +144,15 @@ class OpsTests(unittest.TestCase):
             self.assertFalse((self.root / kind).exists())
         self.assertFalse((self.root / 'escape').exists())
 
-    def test_unit_generation_keeps_host_metrics_and_blocks_injection(self):
-        unit = ops.systemd_unit('agent', '/var/lib/frp-plus', '/opt/frp-plus')
-        self.assertIn('User=frp-plus', unit)
-        self.assertIn('UMask=0077', unit)
-        self.assertIn('verify -c /var/lib/frp-plus/agent.toml', unit)
-        # Mount/network isolation would silently change host resource scope.
-        for option in ('PrivateNetwork=', 'PrivateMounts=', 'PrivateTmp=', 'ProtectProc='):
-            self.assertNotIn(option, unit)
+    def test_unit_generation_confines_writes_and_blocks_injection(self):
+        unit = ops.systemd_unit('/var/lib/frp-plus', '/opt/frp-plus')
+        for line in ('User=frp-plus', 'UMask=0077', 'ExecStartPre=/opt/frp-plus/frp-plus-server verify -c /var/lib/frp-plus/server.toml',
+                     'ExecStart=/opt/frp-plus/frp-plus-server -c /var/lib/frp-plus/server.toml',
+                     'ProtectSystem=strict', 'ReadWritePaths=/var/lib/frp-plus'):
+            self.assertIn(line + '\n', unit)
         for path in ('/tmp/%n', '/tmp/$HOME', '/tmp/a\nExecStart=/bin/sh', '/tmp/a b', '/tmp/../escape'):
             with self.subTest(path=path), self.assertRaises(ValueError):
-                ops.systemd_unit('server', path, '/opt/frp-plus')
+                ops.systemd_unit(path, '/opt/frp-plus')
 
     def test_server_init_uses_empty_control_store_and_github_secret_file(self):
         # Reuse a generated local certificate to test exact installation bytes.
@@ -188,29 +186,6 @@ class OpsTests(unittest.TestCase):
         self.assertEqual((restored / 'github.secret').read_text(), 'example-oauth-secret\n')
         restored_config = tomllib.loads((restored / 'server.toml').read_text())['monitor']
         self.assertEqual(restored_config['githubClientSecretFile'], str(restored / 'github.secret'))
-
-    def test_agent_init_private_config_and_no_plaintext_tokens_in_toml(self):
-        args = argparse.Namespace(directory=str(self.root / 'agent🛰'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
-              server_addr='frp.example.invalid', client_id='stable-client🛰', user='tenant🛰',
-              agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
-              ca=None)
-        with mock.patch.object(ops, 'settings', return_value=local.settings(self.root, {})):
-            ops.agent_init(args)
-        folder = Path(args.directory)
-        content = (folder / 'agent.toml').read_text()
-        config = tomllib.loads(content)
-        self.assertEqual(config['clientID'], 'stable-client🛰')
-        self.assertEqual(config['user'], 'tenant🛰')
-        self.assertFalse(config['telemetry']['allowInsecureLoopback'])
-        self.assertEqual(config['telemetry']['endpoint'], args.monitor_url)
-        self.assertNotIn((folder / 'agent.token').read_text().strip(), content)
-        self.assertEqual(config['auth']['tokenSource']['file']['path'], str(folder / 'frp.token'))
-        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
-        self.assertNotIn('configManagement', config['telemetry'])
-        args.directory = str(self.root / 'unsafe')
-        args.monitor_url = 'ws://127.0.0.1:7401/agent/v1/ws'
-        with self.assertRaises(ValueError):
-            ops.agent_init(args)
 
     def test_restore_preserves_non_path_values_equal_to_an_old_path(self):
         config = self.runtime / 'agent.toml'
@@ -292,23 +267,11 @@ class OpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, self.backups / 'bad-metadata.tar.gz')
 
-    def test_literal_rejects_whitespace_in_shared_operational_fields(self):
+    def test_literal_rejects_whitespace(self):
         for value in ('has space', 'tab\tseparated', 'line\nbreak', ' lead', 'trail '):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 ops.literal(value, 'field')
         self.assertEqual(ops.literal('plain-value', 'field'), '"plain-value"')
-        args = argparse.Namespace(directory=str(self.root / 'agent-ws'), monitor_url='wss://monitor.example.invalid:7401/agent/v1/ws',
-              server_addr='frp example.invalid', client_id='stable-client', user='',
-              agent_token=str(self.runtime / 'agent.token'), frp_token=str(self.runtime / 'frp.token'),
-              ca=None)
-        config = local.settings(self.root, {})
-        with mock.patch.object(ops, 'settings', return_value=config), self.assertRaises(ValueError):
-            ops.agent_init(args)
-        args.directory = str(self.root / 'agent-ws2')
-        args.server_addr = 'frp.example.invalid'
-        args.monitor_url = 'wss://monitor example.invalid:7401/agent/v1/ws'
-        with mock.patch.object(ops, 'settings', return_value=config), self.assertRaises(ValueError):
-            ops.agent_init(args)
 
 
 if __name__ == '__main__':

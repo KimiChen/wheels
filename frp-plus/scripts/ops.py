@@ -20,14 +20,13 @@ import tarfile
 import tempfile
 import time
 import tomllib
-from urllib.parse import urlsplit
 
 from local import (private, read_private, settings, control_database, github_config,
-                   _history_directory, toml_value, render_auth, render_monitor, render_telemetry,
+                   _history_directory, toml_value, render_auth, render_monitor,
                    installation_metadata, new_directory)
 
 FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'agent.token',
-                   'local.crt', 'local.key', 'tls.crt', 'tls.key', 'ca.crt',
+                   'local.crt', 'local.key', 'tls.crt', 'tls.key',
                    'installation.json', 'control.sqlite'))
 MAX_FILE = 1024 * 1024 * 1024
 # application_id and user_version of a control database this release wrote. They
@@ -48,9 +47,9 @@ def private_directory(value):
     return path
 
 
-def literal(value, name, maximum=128, empty=False):
+def literal(value, name):
     # Reject all whitespace (including spaces and tabs), not just control characters.
-    if (not empty and not value.strip()) or len(value.encode()) > maximum or any(c.isspace() or ord(c) < 32 for c in value):
+    if not value.strip() or len(value.encode()) > 128 or any(c.isspace() or ord(c) < 32 for c in value):
         raise ValueError('invalid ' + name)
     return toml_value(value)
 
@@ -75,37 +74,6 @@ def server_init(args):
                 + render_auth(final) + render_monitor(config, final, bind=address, server_id=args.server_id,
                     cert_file="tls.crt", key_file="tls.key", oauth=oauth))
         private(stage / 'installation.json', installation_metadata(['server']))
-    return new_directory(absolute_path(args.directory), write)
-
-
-def agent_init(args):
-    config = settings()
-    literal(args.monitor_url, 'monitor URL', maximum=2048)
-    endpoint = urlsplit(args.monitor_url)
-    if (endpoint.scheme != 'wss' or not endpoint.hostname or endpoint.path != '/agent/v1/ws'
-            or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
-        raise ValueError('monitor URL must be wss://host:port/agent/v1/ws without credentials/query/fragment')
-    if endpoint.port is not None and not 1 <= endpoint.port <= 65535:
-        raise ValueError('invalid monitor port')
-    for value, name in ((args.client_id, 'client ID'), (args.server_addr, 'FRP server address')):
-        literal(value, name)
-    literal(args.user, 'FRP user', empty=True)
-    token = read_private(args.agent_token).decode('ascii').strip()
-    if not re.fullmatch(r'[A-Za-z0-9_-]{43,256}', token):
-        raise ValueError('agent token must be a generated high-entropy token')
-    frp = read_private(args.frp_token).decode('utf-8').strip()
-    literal(frp, 'FRP token', maximum=4096)
-    ca = read_private(args.ca) if args.ca else None
-    def write(stage, final):
-        private(stage / 'agent.token', token + '\n')
-        private(stage / 'frp.token', frp + '\n')
-        private(stage / 'agent.toml', f'serverAddr = {toml_value(args.server_addr)}\nserverPort = {config["FRP_SERVER_PORT"]}\n'
-                f'clientID = {toml_value(args.client_id)}\nuser = {toml_value(args.user)}\nloginFailExit = false\n'
-                + render_auth(final) + render_telemetry(config, final, endpoint=args.monitor_url,
-                    ca_file="ca.crt" if ca else ""))
-        if ca:
-            private(stage / 'ca.crt', ca.decode('utf-8'))
-        private(stage / 'installation.json', installation_metadata(['agent']))
     return new_directory(absolute_path(args.directory), write)
 
 
@@ -311,20 +279,18 @@ def restore(archive_path, directory):
     return new_directory(absolute_path(directory), write)
 
 
-def systemd_unit(role, directory, binary_directory, user='frp-plus'):
+def systemd_unit(directory, binary_directory, user='frp-plus'):
+    """The unit of the server. A node's unit is written by packaging/install-agent.sh."""
     # Restrict characters to avoid systemd specifier/environment/line injection.
     for value in (directory, binary_directory):
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
             raise ValueError('systemd paths require absolute paths without whitespace or specifiers')
     if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', user):
         raise ValueError('invalid systemd user')
-    if role not in ('server', 'agent'):
-        raise ValueError('invalid service role')
-    filesystem_policy = f'ProtectSystem=strict\nProtectHome=true\nReadWritePaths={directory}\n' if role == 'server' else ''
     # TimeoutStopSec stays above the 9 seconds frps gives the monitor to write
     # what it already accepted (ShutdownTimeout in monitor/service.go plus one).
     return f'''[Unit]
-Description=FRP Plus {role}
+Description=FRP Plus server
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=60
@@ -336,14 +302,17 @@ User={user}
 Group={user}
 UMask=0077
 WorkingDirectory={directory}
-ExecStartPre={binary_directory}/frp-plus-{role} verify -c {directory}/{role}.toml
-ExecStart={binary_directory}/frp-plus-{role} -c {directory}/{role}.toml
+ExecStartPre={binary_directory}/frp-plus-server verify -c {directory}/server.toml
+ExecStart={binary_directory}/frp-plus-server -c {directory}/server.toml
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
 KillSignal=SIGTERM
 NoNewPrivileges=true
-{filesystem_policy}RestrictSUIDSGID=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={directory}
+RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 LimitNOFILE=65536
 
@@ -361,15 +330,6 @@ def main():
     server.add_argument('--tls-key', required=True)
     server.add_argument('--server-id', default='default')
     server.add_argument('--bind', default='0.0.0.0')
-    agent = commands.add_parser('agent-init')
-    agent.add_argument('--directory', required=True)
-    agent.add_argument('--server-addr', required=True)
-    agent.add_argument('--monitor-url', required=True)
-    agent.add_argument('--agent-token', required=True)
-    agent.add_argument('--frp-token', required=True)
-    agent.add_argument('--client-id', required=True)
-    agent.add_argument('--user', default='')
-    agent.add_argument('--ca')
     save = commands.add_parser('backup')
     save.add_argument('--directory', required=True)
     save.add_argument('--output', required=True)
@@ -377,16 +337,15 @@ def main():
     load.add_argument('--archive', required=True)
     load.add_argument('--directory', required=True)
     unit = commands.add_parser('systemd')
-    unit.add_argument('--role', choices=('server', 'agent'), required=True)
     unit.add_argument('--directory', default='/var/lib/frp-plus')
     unit.add_argument('--binary-directory', default='/opt/frp-plus')
     unit.add_argument('--user', default='frp-plus')
     args = parser.parse_args()
     try:
         if args.action == 'systemd':
-            print(systemd_unit(args.role, args.directory, args.binary_directory, args.user), end='')
+            print(systemd_unit(args.directory, args.binary_directory, args.user), end='')
         else:
-            (server_init(args) if args.action == 'server-init' else agent_init(args) if args.action == 'agent-init'
+            (server_init(args) if args.action == 'server-init'
              else backup(args.directory, args.output) if args.action == 'backup'
              else restore(args.archive, args.directory))
             print(f'Created private {args.action} output.')

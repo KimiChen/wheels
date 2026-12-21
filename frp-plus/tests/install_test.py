@@ -139,9 +139,12 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(checked.returncode, 0, checked.stderr)
         unit = self.unit.read_text()
         self.assertEqual(self.unit.stat().st_mode & 0o777, 0o644)
-        for line in ('User=frp-plus-agent', f'ExecStartPre={program} verify -c {self.data}/agent.toml',
+        for line in ('User=frp-plus-agent', 'UMask=0077', f'ExecStartPre={program} verify -c {self.data}/agent.toml',
                      f'ExecStart={program} -c {self.data}/agent.toml', 'WantedBy=multi-user.target'):
             self.assertIn(line + '\n', unit)
+        # Mount, network or filesystem isolation would change what the agent measures on the host.
+        for option in ('PrivateNetwork=', 'PrivateMounts=', 'PrivateTmp=', 'ProtectProc=', 'ProtectSystem=', 'ProtectHome='):
+            self.assertNotIn(option, unit)
         self.assertEqual(self.commands(), [
             'useradd --system --user-group --no-create-home --shell /usr/sbin/nologin frp-plus-agent',
             f'chown -R frp-plus-agent:frp-plus-agent {self.data}',
