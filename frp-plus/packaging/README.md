@@ -158,7 +158,7 @@ systemctl status frp-plus-server.service
 
 ## 多主控汇总面板
 
-单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/etc/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、圣何塞 3、新加坡 4、伦敦 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
+单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/etc/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、西雅图 3、新加坡 4、法兰克福 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
 
 ```sh
 /opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json

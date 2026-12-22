@@ -42,9 +42,9 @@ flowchart LR
     },
     {
       "id": 3,
-      "name": "圣何塞",
-      "endpoint": "https://sjc.example.invalid",
-      "adminURL": "https://sjc.example.invalid/admin/"
+      "name": "西雅图",
+      "endpoint": "https://sea.example.invalid",
+      "adminURL": "https://sea.example.invalid/admin/"
     },
     {
       "id": 4,
@@ -54,9 +54,9 @@ flowchart LR
     },
     {
       "id": 5,
-      "name": "伦敦",
-      "endpoint": "https://lon.example.invalid",
-      "adminURL": "https://lon.example.invalid/admin/"
+      "name": "法兰克福",
+      "endpoint": "https://fra.example.invalid",
+      "adminURL": "https://fra.example.invalid/admin/"
     },
     {
       "id": 6,
