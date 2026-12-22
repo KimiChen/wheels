@@ -307,7 +307,7 @@ async function mutation(action, success) {
 function requestConfirmation(kind) {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;
   pendingAction = {kind, id: node.id, name: node.name}; $("confirm-action").hidden = false;
-  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需在节点更新令牌文件并重新连接监控。` : `确认撤销「${node.name}」？将删除该节点的资料和账本，之后只能作为新节点接入。只是重装机器时，请改用重装命令。`;
+  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需把新令牌填到节点的 frp-plus-agent.toml 并重启服务。` : `确认撤销「${node.name}」？将删除该节点的资料和账本，之后只能作为新节点接入。只是重装机器时，请改用重装命令。`;
   $("confirm-yes").textContent = kind === "rotate" ? "确认轮换" : "确认撤销"; $("confirm-yes").focus();
 }
 function loadSettings(node) {
