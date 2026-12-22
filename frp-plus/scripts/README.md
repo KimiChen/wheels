@@ -27,7 +27,7 @@ python3 scripts/frp.py package
 | `build` | 重新 prepare，构建原生 frpc/frps Dashboard，再构建 Linux amd64 和 arm64 两套二进制（各含 agent、server、overview 三个程序） |
 | `build --native` | 使用本机 OS/架构，供本地 smoke；支持 macOS/Linux amd64/arm64 |
 | `build --target linux/amd64` | 只构建指定目标；可重复 `--target`，不能与 `--native` 同用 |
-| `package` | 重新完成两个 Linux 目标的构建，生成两个 tar.gz 及外部 `SHA256SUMS` |
+| `package` | 重新完成两个 Linux 目标的构建，为每个目标生成主控和汇总页两个 tar.gz，及外部 `SHA256SUMS` |
 
 ## 配置与路径
 
@@ -91,7 +91,7 @@ dist/<本机OS>-<本机架构>/         --native 产物
   多架构构建也可能只完成前一个目标；应以命令退出码和最终 JSON 为成功依据，
   不将失败后残留目录当作本轮成功产物。
 
-发布包包含 `frp-plus-server`、`frp-plus-overview`、`install/` 目录、`BUILD.json`、锁文件、许可证、`PACKAGE_FILES` 列明的初始化和备份脚本、控制库 SQL、六地域 Overview 配置与反代模板，以及校验清单。`install/` 是节点的下载目录，由主控的反向代理对外提供：安装脚本 `agent.sh`（源码在 `packaging/install-agent.sh`）、两种架构的 `frp-plus-agent` 和它们的 `SHA256SUMS`，两个架构的发布包里这个目录内容相同。包的顶层不再放 `frp-plus-agent`。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
+主控的发布包顶层是 `frp-plus-server`、`install/` 和 `share/`，汇总页的是 `frp-plus-overview` 和 `share/`，解压后就是安装目录。其余文件都在 `share/`，保持仓库里的相对路径：两种包都有 `BUILD.json`、锁文件、许可证、部署说明和校验清单；`SERVER_FILES` 列明的初始化和备份脚本、控制库 SQL 与反代模板只在主控包，`OVERVIEW_FILES` 列明的配置示例与反代模板只在汇总页包。`install/` 是节点的下载目录，由主控的反向代理对外提供：安装脚本 `agent.sh`（源码在 `packaging/install-agent.sh`）、两种架构的 `frp-plus-agent` 和它们的 `SHA256SUMS`，两个架构的主控包里这个目录内容相同。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
 
 ## 离线脚本测试
 

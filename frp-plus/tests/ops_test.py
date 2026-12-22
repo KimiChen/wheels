@@ -2,8 +2,11 @@
 import argparse
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -14,6 +17,7 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+import frp
 import ops
 import local
 
@@ -235,6 +239,30 @@ class OpsTests(unittest.TestCase):
         restored_config = tomllib.loads((restored / 'frp-plus.toml').read_text())
         self.assertEqual(restored_config['githubClientSecret'], 'example-oauth-secret')
         self.assertEqual(restored_config['certFile'], str(restored / 'data/tls.crt'))
+
+    def test_packaged_tools_leave_a_tidy_installation_directory(self):
+        # The layout of the release package: the tools are in share/ and write
+        # into the directory above it.
+        source = self.root / 'tls-source'
+        local.initialize(source, config=local.settings(self.root, {}))
+        home = self.root / 'installed'
+        for name in frp.SERVER_FILES:
+            target = home / 'share' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(SCRIPTS.parent / name, target)
+        (home / 'share/.env').write_text('FRP_SERVER_PORT=19737\n')
+        shared = {path.relative_to(home) for path in home.rglob('*')}
+        environment = {name: value for name, value in os.environ.items() if not name.startswith('FRP_')}
+        def tool(*arguments):
+            return subprocess.run([sys.executable, str(home / 'share/scripts/ops.py'), *arguments],
+                                  capture_output=True, text=True, check=True, cwd='/', env=environment).stdout
+        tool('server-init', '--directory', str(home), '--tls-cert', str(source / 'data/local.crt'), '--tls-key', str(source / 'data/local.key'))
+        self.assertEqual({path.name for path in home.iterdir()}, {'share', 'frps.toml', 'frp-plus.toml', 'data'})
+        self.assertEqual({path.relative_to(home) for path in (home / 'share').rglob('*')} | {Path('share')}, shared)
+        self.assertEqual(tomllib.loads((home / 'frps.toml').read_text())['bindPort'], 19737)
+        tool('backup', '--directory', str(home), '--output', str(self.backups / 'packaged.tar.gz'))
+        self.assertIn('ExecStart=/opt/frp-plus/frp-plus-server ', tool('systemd'))
+        self.assertEqual({path.relative_to(home) for path in (home / 'share').rglob('*')} | {Path('share')}, shared)
 
     def test_restore_preserves_non_path_values_equal_to_an_old_path(self):
         # The demo agent trusts the certificate in the data directory.

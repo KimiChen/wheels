@@ -181,7 +181,7 @@ frp-plus-overview -c /opt/frp-plus/overview.json
 ## 构建与测试
 
 目录由 Overlay 映射到固定 FRP 源码的 `extension/frpmonitor/overview`，随
-`scripts/frp.py build` 产出第三个二进制 `frp-plus-overview`，并进入发布包。
+`scripts/frp.py build` 产出第三个二进制 `frp-plus-overview`，`package` 把它单独打成一个发布包。
 它依赖标准库以及 `extension/frpmonitor/web` 和 `extension/frpmonitor/shared`，不引入新的第三方依赖。
 
 `scripts/frp.py test` 会运行本目录的 Go 测试。测试用本地 HTTP 服务模拟主控，覆盖配置

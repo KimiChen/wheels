@@ -1,15 +1,40 @@
 # 发布与恢复
 
-`python3 scripts/frp.py package` 生成 Linux amd64/arm64 发布包，包含 `frp-plus-server`、
-可选使用的 `frp-plus-overview`、节点安装目录 `install/`（安装脚本和两种架构的 `frp-plus-agent`）、
-固定上游记录、构建信息、校验和、许可原文、下列运维工具、控制库 SQL、六地 Overview 和反代模板及 `.env.example`。
+`python3 scripts/frp.py package` 为 Linux amd64/arm64 各生成两个发布包，都解压到 `/opt/frp-plus`：
+
+| 发布包 | 用在 | 顶层内容 |
+|---|---|---|
+| `frp-plus-<版本>-linux-<架构>.tar.gz` | 每个地域的主控 | `frp-plus-server`、`install/`、`share/` |
+| `frp-plus-overview-<版本>-linux-<架构>.tar.gz` | 汇总机 | `frp-plus-overview`、`share/` |
+
+顶层只放运行或对外提供的内容，装好后的主控目录是：
+
+```
+/opt/frp-plus/
+├── frp-plus-server     主控程序
+├── frps.toml           原生 FRP 配置，初始化时生成
+├── frp-plus.toml       专用配置，初始化时生成
+├── data/               控制库和历史，初始化时生成
+├── install/            给节点下载的安装脚本和两种架构的 frp-plus-agent
+└── share/              其余文件
+```
+
+`share/` 里是本文、反代模板、运维工具和控制库 SQL、`.env.example`、许可原文、构建信息、固定上游记录和校验和，路径与源码仓库相同；汇总机的包换成汇总配置示例和它的反代模板，不带运维工具。
 包不包含运行时目录、Token、证书、数据库或本地 `.env`。
 二进制运行不需要 Node、Python 或 SQLite CLI。初始化和备份工具需要 Python 3.11+
-及其标准库 sqlite3。运行前校验发布目录和包内的 `SHA256SUMS`。
+及其标准库 sqlite3。先用外部的 `SHA256SUMS` 校验发布包，解压后再校验包内文件：
+
+```sh
+mkdir /opt/frp-plus
+tar -xzf frp-plus-<版本>-linux-amd64.tar.gz -C /opt/frp-plus --strip-components=1 --no-same-owner
+cd /opt/frp-plus && sha256sum -c --quiet share/SHA256SUMS
+```
+
+本文的命令都在 `/opt/frp-plus` 里执行。在源码目录里使用同样的工具时，去掉路径里的 `share/`。
 
 ## 服务端初始化
 
-在解压目录复制 `.env.example` 为 `.env`，按需设置 `FRP_SERVER_PORT`（frps 控制端口，默认9737）、
+把 `share/.env.example` 复制为 `share/.env`，按需设置 `FRP_SERVER_PORT`（frps 控制端口，默认9737）、
 `FRP_MONITOR_PORT`（默认17401）、采样周期和保留天数（1–365天）。这些只影响新生成的配置。
 配置与当前流量写入 `control.sqlite`。`FRP_MONITOR_HISTORY_DATA_PATH` 默认留空，关闭指标历史。
 填写 `history` 时，初始化工具将其转换为数据目录 `data/` 内的绝对路径。也可以指定 `data/` 内的
@@ -22,7 +47,7 @@
 准备正确匹配访问主机名的 TLS 证书/私钥，将输入文件权限设为0600。
 
 ```sh
-python3 scripts/ops.py server-init \
+python3 share/scripts/ops.py server-init \
   --directory /opt/frp-plus \
   --tls-cert /secure/input/tls.crt --tls-key /secure/input/tls.key \
   --server-id primary
@@ -42,7 +67,7 @@ FRP token 只写在 `frps.toml` 的 `auth.token`，节点注册时主控把同�
 如果需要原生 Prometheus 采集，建议将 `metricsServer.addr` 保持为回环地址，设置独立的端口和凭据。
 `/healthz` 不要求 HTTP 基本认证。避免将该监听器暴露到公网。
 
-管理员只通过 github.com 的 OAuth 登录。初始化前在 `.env` 设置以下四项：
+管理员只通过 github.com 的 OAuth 登录。初始化前在 `share/.env` 设置以下四项：
 
 - `FRP_GITHUB_CLIENT_ID`：GitHub OAuth App 的 Client ID。
 - `FRP_GITHUB_CLIENT_SECRET_FILE`：保存 Client Secret 的0600文件路径。去除首尾空白后须为8–256字节，不能含空格、制表符、换行或 NUL。工具把内容写进 `frp-plus.toml` 的 `githubClientSecret`，之后不再需要这个文件。
@@ -57,7 +82,7 @@ FRP token 只写在 `frps.toml` 的 `auth.token`，节点注册时主控把同�
 
 ## nginx 反代与来源限流
 
-使用包内 [nginx.conf.example](nginx.conf.example) 时，将其包含在 nginx 的 `http {}` 中，
+使用包内 [share/packaging/nginx.conf.example](nginx.conf.example) 时，将其包含在 nginx 的 `http {}` 中，
 替换域名、证书路径及上游端口。模板以 HTTPS 443 对外提供网页、SSE 与 WSS，监控上游
 为 `127.0.0.1:17401`。`frp-plus.toml` 的 `bindAddr` 应为 `127.0.0.1`，使用回环 HTTP 时删去
 `certFile` 和 `keyFile`。FRP 的监听和 TLS 配置保持独立。代理保留外部 Host（含端口），
@@ -153,7 +178,7 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 chown -R frp-plus:frp-plus /opt/frp-plus/data
 chown root:frp-plus /opt/frp-plus/frps.toml /opt/frp-plus/frp-plus.toml
 chmod 640 /opt/frp-plus/frps.toml /opt/frp-plus/frp-plus.toml
-python3 /opt/frp-plus/scripts/ops.py systemd \
+python3 share/scripts/ops.py systemd \
   --directory /opt/frp-plus --binary-directory /opt/frp-plus \
   > /etc/systemd/system/frp-plus-server.service
 systemctl daemon-reload
@@ -164,7 +189,7 @@ systemctl status frp-plus-server.service
 生成器只输出主控的unit，安装/启用由操作者执行。
 启动前用 `verify` 检查两份配置，异常退出5秒后重试、限制一分钟五次。TERM最多等待10秒，给当前计数器和历史
 尾批持久化留出时间。主控的单元限制系统目录写入。节点的单元保留宿主挂载/网络视图，避免沙箱改变
-采集口径，仍以无特权用户运行。采集权限缺失会呈现质量状态。服务端业务配置、流量累计和可选历史只写 `data/`。替换二进制前停服务，保留旧包和私有备份。配置和运行数据与程序在同一个 `/opt/frp-plus`，替换程序时只覆盖发布包里的文件，不要删除整个目录。不提供自动升级。
+采集口径，仍以无特权用户运行。采集权限缺失会呈现质量状态。服务端业务配置、流量累计和可选历史只写 `data/`。替换二进制前停服务，保留旧包和私有备份。配置和运行数据与程序在同一个 `/opt/frp-plus`，替换程序时只换 `frp-plus-server`、`install/` 和 `share/`，不要删除整个目录。不提供自动升级。
 
 发布前分别验证目标架构的构建、配置与采样。源码 `tests/monitor_smoke.py` 验证控制库、
 数字节点 ID、公开接口、凭安装密钥注册和 agent 接入；`tests/install_test.py` 用替身命令把安装脚本跑一遍。GitHub OAuth 与管理权限由服务端测试覆盖。
@@ -172,7 +197,7 @@ systemctl status frp-plus-server.service
 
 ## 多主控汇总面板
 
-单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/opt/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、西雅图 3、新加坡 4、法兰克福 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
+单独准备一台机器，把 `frp-plus-overview` 的发布包解压到 `/opt/frp-plus`，配置从 [share/packaging/overview.example.json](overview.example.json) 复制到 `/opt/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、西雅图 3、新加坡 4、法兰克福 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
 
 ```sh
 /opt/frp-plus/frp-plus-overview verify -c /opt/frp-plus/overview.json
@@ -222,9 +247,9 @@ WantedBy=multi-user.target
 `ops.py backup` 收录两份配置、`data/` 里的证书和一份一致的控制库快照，主控运行时也能做。它不含历史目录，趋势曲线不在备份里。`ops.py restore` 把备份还原到指定目录，目录里可以已经有发布包的程序，但不能已有配置或 `data/`。配置里的路径随目录改写，还原时核对每个文件的摘要、控制库的完整性和版本（只接受 v15）。还原后按 [systemd](#systemd) 一节设置属主和权限。
 
 ```sh
-python3 scripts/ops.py backup --directory /opt/frp-plus \
+python3 share/scripts/ops.py backup --directory /opt/frp-plus \
   --output /secure/backup/region.tar.gz
-python3 scripts/ops.py restore --directory /opt/frp-plus \
+python3 share/scripts/ops.py restore --directory /opt/frp-plus \
   --archive /secure/backup/region.tar.gz
 ```
 

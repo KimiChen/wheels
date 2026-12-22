@@ -61,7 +61,7 @@
 配置和当前流量账本使用 `modernc.org/sqlite v1.59.0`，锁定其要求的
 `modernc.org/libc v1.75.7`，保持 CGO 关闭的 Linux amd64/arm64 构建。
 完整模块版本、来源、许可原文与第三方许可保存在
-`monitor/store/licenses/SOURCES.md` 及相邻目录，发布包保留为 `licenses/`。
+`monitor/store/licenses/SOURCES.md` 及相邻目录，发布包保留为 `share/licenses/`。
 SQLite 核心的公开领域声明与 Go 封装/依赖的许可证分别保留，不将整个依赖链视作公开领域。
 
 

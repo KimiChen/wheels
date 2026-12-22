@@ -30,12 +30,25 @@ BINARIES = (
 )
 BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
-PACKAGE_FILES = (
-    "scripts/ops.py", "scripts/local.py", "monitor/control/schema.sql",
-    "packaging/README.md", "packaging/overview.example.json",
-    "packaging/nginx.conf.example", "packaging/nginx-overview.conf.example",
-    "packaging/nginx-vhost.conf.example", ".env.example",
+# The top level of a package is the installation directory, so it holds only what
+# runs or is served there. Everything else goes to share/ under its path in this
+# repository, which is how ops.py finds its files in both places.
+COMMON_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "upstream.lock", "packaging/README.md")
+SERVER_FILES = (
+    "scripts/ops.py", "scripts/local.py", "monitor/control/schema.sql", ".env.example",
+    "packaging/nginx.conf.example", "packaging/nginx-vhost.conf.example",
 )
+OVERVIEW_FILES = ("packaging/overview.example.json", "packaging/nginx-overview.conf.example")
+README_HEAD = "frp-plus P4: {baseline}.\nInstallation and operations: share/packaging/README.md.\n"
+README_TAIL = "Build provenance and exact Go version: share/BUILD.json. To check the files: sha256sum -c share/SHA256SUMS\n"
+SERVER_README = (
+    "frp-plus-server retains the native frps CLI and configuration.\n"
+    "Monitoring is opt-in via --plus-config; use private credentials and verified TLS.\n"
+    "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
+    "Nodes install frp-plus-agent with install/agent.sh, served by the monitor's reverse proxy.\n"
+    "The tools in share/scripts require Python 3.11+.\n"
+)
+OVERVIEW_README = "frp-plus-overview is a read-only page merging the public data of several monitors.\n"
 # Packaged as install/agent.sh, next to the agent programs it downloads.
 INSTALL_SCRIPT = "packaging/install-agent.sh"
 BASELINE = "P4 native forwarding, private frps metrics, standalone host monitoring and regional overview"
@@ -351,58 +364,59 @@ class Pipeline:
                     shutil.rmtree(staging)
         return {"implementation": BASELINE, "go_version": toolchain, "output_dirs": products}
 
+    def archive(self, basename: str, payload: dict[str, bytes], mtime: int) -> Path:
+        """Write a deterministic tar.gz whose single top directory is basename."""
+        path = self.output / (basename + ".tar.gz")
+        descriptor, temporary = tempfile.mkstemp(prefix=".package-", dir=self.output)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as zipped:
+                    with tarfile.open(fileobj=zipped, mode="w") as archive:
+                        for name, data in sorted(payload.items()):
+                            info = tarfile.TarInfo(basename + "/" + name)
+                            info.size = len(data)
+                            info.mode = 0o755 if Path(name).name.startswith("frp-plus-") else 0o644
+                            info.mtime = mtime
+                            archive.addfile(info, io.BytesIO(data))
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return path
+
     def package(self) -> dict:
         built = self.build()
         sources = [Path(directory) for directory in built["output_dirs"]]
         manifests = [json.loads((source / "BUILD.json").read_bytes()) for source in sources]
         # The agent runs on the nodes, not next to the server, and a region's
-        # nodes can be of either architecture. So every package carries the
+        # nodes can be of either architecture. So every server package carries the
         # agents of all targets in install/, the directory the monitor's reverse
         # proxy serves to the install script, and no agent at its top level.
         install = {f"frp-plus-agent-{manifest['target'].replace('/', '-')}": (source / "frp-plus-agent").read_bytes()
                    for source, manifest in zip(sources, manifests)}
         install["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(install.items())).encode("utf-8")
         install["agent.sh"] = (self.root / INSTALL_SCRIPT).read_bytes()
+        install = {"install/" + name: data for name, data in install.items()}
+        licenses = {"LICENSE.monitor-probe": (self.root / "agent/collect/LICENSE.monitor-probe").read_bytes()}
+        license_dir = self.root / "monitor/store/licenses"
+        license_names = {"LICENSE.txt", "LICENSE.libyaml", "NOTICE", "LICENSE", "LICENSE-SQLITE", "LICENSE-SQLITE_VEC", "LICENSE-3RD-PARTY.md", "AUTHORS", "PATENTS", "SOURCES.md", "TSDB-SOURCES.md"}
+        if not license_dir.is_dir():
+            raise PipelineError("Missing dependency license directory: monitor/store/licenses")
+        for license_path in sorted(license_dir.rglob("*")):
+            if license_path.name in license_names:
+                licenses["licenses/" + license_path.relative_to(license_dir).as_posix()] = license_path.read_bytes()
         packages = []
-        for source, manifest in zip(sources, manifests):
-            payload = {name: (source / name).read_bytes() for name in ("frp-plus-server", "frp-plus-overview", "BUILD.json")}
-            payload.update({"install/" + name: data for name, data in install.items()})
-            payload.update({name: (self.root / name).read_bytes() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "upstream.lock")})
-            payload["LICENSE.monitor-probe"] = (self.root / "agent/collect/LICENSE.monitor-probe").read_bytes()
-            license_dir = self.root / "monitor/store/licenses"
-            license_names = {"LICENSE.txt", "LICENSE.libyaml", "NOTICE", "LICENSE", "LICENSE-SQLITE", "LICENSE-SQLITE_VEC", "LICENSE-3RD-PARTY.md", "AUTHORS", "PATENTS", "SOURCES.md", "TSDB-SOURCES.md"}
-            if not license_dir.is_dir():
-                raise PipelineError("Missing dependency license directory: monitor/store/licenses")
-            for license_path in sorted(license_dir.rglob("*")):
-                if license_path.name in license_names:
-                    payload["licenses/" + license_path.relative_to(license_dir).as_posix()] = license_path.read_bytes()
-            payload["README.txt"] = ("frp-plus P4: " + BASELINE + ".\nThese executables retain native frpc/frps CLI and configuration.\n"
-                                      "Monitoring is opt-in via --plus-config; use private credentials and verified TLS.\n"
-                                      "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
-                                      "frp-plus-overview is a separate read-only page merging the public data of several monitors.\n"
-                                      "Nodes install frp-plus-agent with install/agent.sh, served by the monitor's reverse proxy.\n"
-                                      "Operations and systemd instructions: packaging/README.md; tools require Python 3.11+.\n"
-                                      "Build provenance and exact Go version: BUILD.json.\n").encode("utf-8")
-            for name in PACKAGE_FILES:
-                payload[name] = (self.root / name).read_bytes()
-            payload["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(payload.items())).encode("utf-8")
-            basename = f"frp-plus-{self.lock['tag']}-{manifest['target'].replace('/', '-')}"
-            path = self.output / (basename + ".tar.gz")
-            descriptor, temporary = tempfile.mkstemp(prefix=".package-", dir=self.output)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    with gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as zipped:
-                        with tarfile.open(fileobj=zipped, mode="w") as archive:
-                            for name, data in sorted(payload.items()):
-                                info = tarfile.TarInfo(basename + "/" + name)
-                                info.size = len(data)
-                                info.mode = 0o755 if Path(name).name.startswith("frp-plus-") else 0o644
-                                info.mtime = manifest["source_date_epoch"]
-                                archive.addfile(info, io.BytesIO(data))
-                os.replace(temporary, path)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
-            packages.append(str(path))
+        # The overview runs on a machine of its own, so it has a package of its own.
+        for prefix, program, files, extra, readme in (
+                ("frp-plus", "frp-plus-server", SERVER_FILES, install, SERVER_README),
+                ("frp-plus-overview", "frp-plus-overview", OVERVIEW_FILES, {}, OVERVIEW_README)):
+            for source, manifest in zip(sources, manifests):
+                share = {**licenses, "BUILD.json": (source / "BUILD.json").read_bytes(),
+                         "README.txt": (README_HEAD.format(baseline=BASELINE) + readme + README_TAIL).encode("utf-8")}
+                share.update({name: (self.root / name).read_bytes() for name in (*COMMON_FILES, *files)})
+                payload = {program: (source / program).read_bytes(), **extra, **{"share/" + name: data for name, data in share.items()}}
+                payload["share/SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(payload.items())).encode("utf-8")
+                basename = f"{prefix}-{self.lock['tag']}-{manifest['target'].replace('/', '-')}"
+                packages.append(str(self.archive(basename, payload, manifest["source_date_epoch"])))
         checksum = self.output / "SHA256SUMS"
         checksum.write_text("".join(f"{digest(Path(path).read_bytes())}  {Path(path).name}\n" for path in packages), encoding="utf-8")
         return {"implementation": BASELINE, "packages": packages, "checksums": str(checksum)}

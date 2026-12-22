@@ -21,6 +21,9 @@ import tempfile
 import time
 import tomllib
 
+# The tools sit in the installation directory: leave no __pycache__ there.
+sys.dont_write_bytecode = True
+
 from local import (SERVER_CONFIGS, AGENT_CONFIGS, DATA_FILES, private, read_private, settings, control_database,
                    _history_directory, toml_value, render_auth, render_monitor, new_directory)
 
