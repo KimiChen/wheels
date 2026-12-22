@@ -145,10 +145,10 @@ class OpsTests(unittest.TestCase):
         self.assertFalse((self.root / 'escape').exists())
 
     def test_unit_generation_confines_writes_and_blocks_injection(self):
-        unit = ops.systemd_unit('/var/lib/frp-plus', '/opt/frp-plus')
-        for line in ('User=frp-plus', 'UMask=0077', 'ExecStartPre=/opt/frp-plus/frp-plus-server verify -c /var/lib/frp-plus/server.toml',
-                     'ExecStart=/opt/frp-plus/frp-plus-server -c /var/lib/frp-plus/server.toml',
-                     'ProtectSystem=strict', 'ReadWritePaths=/var/lib/frp-plus'):
+        unit = ops.systemd_unit('/opt/frp-plus/data', '/opt/frp-plus')
+        for line in ('User=frp-plus', 'UMask=0077', 'ExecStartPre=/opt/frp-plus/frp-plus-server verify -c /opt/frp-plus/data/server.toml',
+                     'ExecStart=/opt/frp-plus/frp-plus-server -c /opt/frp-plus/data/server.toml',
+                     'ProtectSystem=strict', 'ReadWritePaths=/opt/frp-plus/data'):
             self.assertIn(line + '\n', unit)
         for path in ('/tmp/%n', '/tmp/$HOME', '/tmp/a\nExecStart=/bin/sh', '/tmp/a b', '/tmp/../escape'):
             with self.subTest(path=path), self.assertRaises(ValueError):

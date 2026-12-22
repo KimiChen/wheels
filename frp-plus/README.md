@@ -243,12 +243,12 @@ clientID = "node-12"
 loginFailExit = false
 auth.method = "token"
 auth.tokenSource.type = "file"
-auth.tokenSource.file.path = "/var/lib/frp-plus-agent/frp.token"
+auth.tokenSource.file.path = "/opt/frp-plus-agent/frp.token"
 
 [telemetry]
 enabled = true
 endpoint = "wss://hk.example.invalid/agent/v1/ws"
-tokenFile = "/var/lib/frp-plus-agent/agent.token"
+tokenFile = "/opt/frp-plus-agent/agent.token"
 ```
 
 `loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集面向 Linux amd64 和 arm64。

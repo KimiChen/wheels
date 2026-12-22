@@ -89,8 +89,8 @@ flowchart LR
 推送周期上限为 8 秒，是因为浏览器 10 秒收不到快照就判定断线并重连。
 
 ```sh
-frp-plus-overview verify -c /etc/frp-plus/overview.json
-frp-plus-overview -c /etc/frp-plus/overview.json
+frp-plus-overview verify -c /opt/frp-plus/overview.json
+frp-plus-overview -c /opt/frp-plus/overview.json
 ```
 
 `verify` 只校验配置并在 stdout 输出 `{"ok":true,"regions":N}`。运行时在 stdout 输出一行

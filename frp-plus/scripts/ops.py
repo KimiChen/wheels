@@ -337,7 +337,7 @@ def main():
     load.add_argument('--archive', required=True)
     load.add_argument('--directory', required=True)
     unit = commands.add_parser('systemd')
-    unit.add_argument('--directory', default='/var/lib/frp-plus')
+    unit.add_argument('--directory', default='/opt/frp-plus/data')
     unit.add_argument('--binary-directory', default='/opt/frp-plus')
     unit.add_argument('--user', default='frp-plus')
     args = parser.parse_args()

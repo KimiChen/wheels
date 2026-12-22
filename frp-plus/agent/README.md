@@ -17,7 +17,7 @@ enabled = true
 # endpoints = ["https://address.example.invalid/ip"]
 ```
 
-占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的配置、令牌文件和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，位于 `/var/lib/frp-plus-agent/`。
+占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的配置、令牌文件和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，和节点程序一起位于 `/opt/frp-plus-agent/`。
 远程连接必须 WSS 并校验服务器证书；默认使用系统 CA，配置 `caFile` 后仅信任该 CA，
 系统根池不再参与校验，避免任一公共 CA 冒充主控。
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
@@ -27,6 +27,8 @@ Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰�
 ## 原生配置与监控
 
 Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 不读取也不上报它们的状态。frps 上的连接和代理由主控独立观测，不和节点对应。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
+
+原生 Store 在它的文件旁边新建临时文件再改名，所在目录要对运行用户可写。`/opt/frp-plus-agent/` 归 root，启用 Store 时在里面单独建一个归 `frp-plus-agent` 的子目录，把 `store.path` 指到那里。
 
 ## 出口地址
 

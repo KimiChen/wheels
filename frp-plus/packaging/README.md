@@ -23,7 +23,7 @@
 
 ```sh
 python3 scripts/ops.py server-init \
-  --directory /var/lib/frp-plus \
+  --directory /opt/frp-plus/data \
   --tls-cert /secure/input/tls.crt --tls-key /secure/input/tls.key \
   --server-id primary
 ```
@@ -106,21 +106,21 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 
 1. 检查 root、Linux、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
 2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
-3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。
+3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。目录和程序归 root，运行用户不能替换自己的程序。
 4. 向 `/agent/v1/enroll` 提交安装密钥和主机名。主控新建节点，发回节点编号、节点令牌、`clientID`（`node-<节点编号>`）、frps 端口和本地域的 FRP token。
-5. 在 `/var/lib/frp-plus-agent/`（0700，文件0600，归运行用户）写入 `agent.token`、`frp.token` 和 `agent.toml`，写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
+5. 在同一目录写入 `agent.token`、`frp.token` 和 `agent.toml`（0600，归运行用户），写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
 
 第 4 步之前失败不会留下节点，修正后重新执行即可。
 
 | 项目 | 说明 |
 |---|---|
 | 安装密钥 | 每个地域一把，长期有效，可在多台机器上使用。主控只存摘要，只在生成时显示一次。在管理页重新生成后旧密钥立即失效，已接入的节点不受影响 |
-| FRP token | 注册的回复里带着本地域的 FRP token，所有节点拿到的是同一份。持有安装密钥就能拿到它，安装密钥泄露时一并评估是否更换；更换后重启主控，并更新每个节点的 `/var/lib/frp-plus-agent/frp.token` |
-| 节点令牌 | 每个节点一份，安装时直接写到节点上。在节点详情里轮换后，把新令牌写入 `/var/lib/frp-plus-agent/agent.token`，再 `systemctl restart frp-plus-agent` |
+| FRP token | 注册的回复里带着本地域的 FRP token，所有节点拿到的是同一份。持有安装密钥就能拿到它，安装密钥泄露时一并评估是否更换；更换后重启主控，并更新每个节点的 `/opt/frp-plus-agent/frp.token` |
+| 节点令牌 | 每个节点一份，安装时直接写到节点上。在节点详情里轮换后，把新令牌写入 `/opt/frp-plus-agent/agent.token`，再 `systemctl restart frp-plus-agent` |
 | 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
-| 隧道 | 按原生 FRP 语法追加到 `/var/lib/frp-plus-agent/agent.toml`，重启服务 |
+| 隧道 | 按原生 FRP 语法追加到 `/opt/frp-plus-agent/agent.toml`，重启服务 |
 | 出口地址 | 需要时在 `agent.toml` 里加 `[telemetry.publicIP]`，见 [Agent 配置](../agent/README.md) |
-| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务、程序和数据目录。节点记录在管理页撤销 |
+| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道配置也在里面，需要的先另存。节点记录在管理页撤销 |
 | 重新安装 | 先卸载并在管理页撤销旧节点，再执行安装命令，得到新的节点编号 |
 
 前提和脚本不处理的情况：
@@ -136,12 +136,15 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 生成的 systemd 单元设置 `UMask=0077`。若在终端手动启动，先执行 `umask 077`，避免时序库产生同组可写的文件。
 
 主控使用专用无登录用户 `frp-plus`，将发布包解压到root持有且运行用户不可写的
-`/opt/frp-plus`，私有运行目录归运行用户持有（0700，文件0600）。端口默认均大于1024，模板不授予低端口绑定特权。
+`/opt/frp-plus`，私有运行目录是其中的 `data/`，归运行用户持有（0700，文件0600）。端口默认均大于1024，模板不授予低端口绑定特权。
+配置和控制库不直接放在 `/opt/frp-plus` 下：nginx 要进这个目录读 `install/`，而主控发现控制库所在目录对其他用户开放时拒绝启动。
 节点的服务单元由[安装脚本](#节点接入)写入，使用自己的用户和目录，可以和主控装在同一台机器上。
 
 ```sh
+# server-init 以 root 执行，生成的目录归 root，启动前交给运行用户。
+chown -R frp-plus:frp-plus /opt/frp-plus/data
 python3 /opt/frp-plus/scripts/ops.py systemd \
-  --directory /var/lib/frp-plus --binary-directory /opt/frp-plus \
+  --directory /opt/frp-plus/data --binary-directory /opt/frp-plus \
   > /etc/systemd/system/frp-plus-server.service
 systemctl daemon-reload
 systemctl enable --now frp-plus-server.service
@@ -151,7 +154,7 @@ systemctl status frp-plus-server.service
 生成器只输出主控的unit，安装/启用由操作者执行。
 启动前运行原生 `verify`，异常退出5秒后重试、限制一分钟五次。TERM最多等待10秒，给当前计数器和历史
 尾批持久化留出时间。主控的单元限制系统目录写入。节点的单元保留宿主挂载/网络视图，避免沙箱改变
-采集口径，仍以无特权用户运行。采集权限缺失会呈现质量状态。服务端业务配置、流量累计和可选历史只写运行目录。替换二进制前停服务，保留旧包和私有备份。不提供自动升级。
+采集口径，仍以无特权用户运行。采集权限缺失会呈现质量状态。服务端业务配置、流量累计和可选历史只写运行目录。替换二进制前停服务，保留旧包和私有备份。运行数据在 `/opt/frp-plus/data`，替换程序时只覆盖发布包里的文件，不要删除整个 `/opt/frp-plus`。不提供自动升级。
 
 发布前分别验证目标架构的构建、配置与采样。源码 `tests/monitor_smoke.py` 验证控制库、
 数字节点 ID、公开接口、凭安装密钥注册和 agent 接入；`tests/install_test.py` 用替身命令把安装脚本跑一遍。GitHub OAuth 与管理权限由服务端测试覆盖。
@@ -159,11 +162,11 @@ systemctl status frp-plus-server.service
 
 ## 多主控汇总面板
 
-单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/etc/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、西雅图 3、新加坡 4、法兰克福 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
+单独准备一台机器，配置从 [overview.example.json](overview.example.json) 复制到 `/opt/frp-plus/overview.json`。只加入已上线的地域，其余条目先删掉；编号固定为香港 1、东京 2、西雅图 3、新加坡 4、法兰克福 5、广州 6。`endpoint` 填地域公开入口的根地址。使用私有 CA 时补充 `caFile`。管理链接用 `adminURL`，不向汇总机提供任何地域密钥。
 
 ```sh
-/opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json
-/opt/frp-plus/frp-plus-overview -c /etc/frp-plus/overview.json
+/opt/frp-plus/frp-plus-overview verify -c /opt/frp-plus/overview.json
+/opt/frp-plus/frp-plus-overview -c /opt/frp-plus/overview.json
 ```
 
 `ops.py systemd` 只生成主控的单元，汇总程序使用下面的最小 unit。它没有
@@ -177,8 +180,8 @@ Wants=network-online.target
 
 [Service]
 User=frp-plus
-ExecStartPre=/opt/frp-plus/frp-plus-overview verify -c /etc/frp-plus/overview.json
-ExecStart=/opt/frp-plus/frp-plus-overview -c /etc/frp-plus/overview.json
+ExecStartPre=/opt/frp-plus/frp-plus-overview verify -c /opt/frp-plus/overview.json
+ExecStart=/opt/frp-plus/frp-plus-overview -c /opt/frp-plus/overview.json
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -209,9 +212,9 @@ WantedBy=multi-user.target
 `ops.py backup` 收录工具生成的安装文件和一份一致的控制库快照，主控运行时也能做。它不含历史目录，趋势曲线不在备份里。`ops.py restore` 把备份还原到一个未占用的新目录，配置里的路径随目录改写，还原时核对每个文件的摘要、控制库的完整性和版本（只接受 v15）。
 
 ```sh
-python3 scripts/ops.py backup --directory /var/lib/frp-plus \
+python3 scripts/ops.py backup --directory /opt/frp-plus/data \
   --output /secure/backup/region.tar.gz
-python3 scripts/ops.py restore --directory /var/lib/frp-plus \
+python3 scripts/ops.py restore --directory /opt/frp-plus/data \
   --archive /secure/backup/region.tar.gz
 ```
 
@@ -223,10 +226,10 @@ python3 scripts/ops.py restore --directory /var/lib/frp-plus \
 
 ```sh
 systemctl stop frp-plus-server.service
-tar -C /var/lib -czpf /secure/backup/region-full.tar.gz frp-plus
+tar -C /opt/frp-plus -czpf /secure/backup/region-full.tar.gz data
 sha256sum /secure/backup/region-full.tar.gz
-# 目标机，/var/lib/frp-plus 尚不存在
-tar -C /var/lib -xzpf /secure/backup/region-full.tar.gz
+# 目标机，发布包已解压到 /opt/frp-plus，其中的 data/ 尚不存在
+tar -C /opt/frp-plus -xzpf /secure/backup/region-full.tar.gz
 ```
 
 解开后确认目录属主仍是运行用户，目录权限 0700。未验证目标前保留源目录且禁止源服务自动重启。

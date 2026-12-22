@@ -71,8 +71,8 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.target = self.root / 'target'
-        self.data = self.target / 'var/lib/frp-plus-agent'
-        self.program = self.target / 'opt/frp-plus-agent'
+        self.home = self.target / 'opt/frp-plus-agent'
+        self.program = self.home / 'frp-plus-agent'
         self.unit = self.target / 'etc/systemd/system/frp-plus-agent.service'
         self.log = self.root / 'commands.log'
         self.log.write_text('')
@@ -119,35 +119,37 @@ class InstallTests(unittest.TestCase):
         self.assertIn('node 7', installed.stdout)
         self.assertEqual(self.monitor.registrations, [('/agent/v1/enroll', 'Bearer ' + KEY, 'name=edge-01')])
 
-        self.assertEqual(self.data.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'agent.toml', 'agent.token', 'frp.token'})
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o755)
         for name, content in (('agent.token', TOKEN), ('frp.token', FRP_TOKEN)):
-            self.assertEqual((self.data / name).read_text(), content + '\n')
-            self.assertEqual((self.data / name).stat().st_mode & 0o777, 0o600)
-        self.assertEqual((self.data / 'agent.toml').stat().st_mode & 0o777, 0o600)
-        self.assertEqual(tomllib.loads((self.data / 'agent.toml').read_text()), {
+            self.assertEqual((self.home / name).read_text(), content + '\n')
+            self.assertEqual((self.home / name).stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.home / 'agent.toml').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tomllib.loads((self.home / 'agent.toml').read_text()), {
             'serverAddr': 'localhost', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
-            'auth': {'method': 'token', 'tokenSource': {'type': 'file', 'file': {'path': str(self.data / 'frp.token')}}},
+            'auth': {'method': 'token', 'tokenSource': {'type': 'file', 'file': {'path': str(self.home / 'frp.token')}}},
             'telemetry': {'enabled': True, 'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws',
-                          'tokenFile': str(self.data / 'agent.token')},
+                          'tokenFile': str(self.home / 'agent.token')},
         })
-        program = self.program / 'frp-plus-agent'
-        self.assertEqual(program.read_bytes(), self.agent)
-        self.assertEqual(program.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.program.read_bytes(), self.agent)
+        self.assertEqual(self.program.stat().st_mode & 0o777, 0o755)
         if AGENT:
-            checked = subprocess.run([str(program), 'verify', '-c', str(self.data / 'agent.toml')],
+            checked = subprocess.run([str(self.program), 'verify', '-c', str(self.home / 'agent.toml')],
                                      capture_output=True, text=True, timeout=30)
             self.assertEqual(checked.returncode, 0, checked.stderr)
         unit = self.unit.read_text()
         self.assertEqual(self.unit.stat().st_mode & 0o777, 0o644)
-        for line in ('User=frp-plus-agent', 'UMask=0077', f'ExecStartPre={program} verify -c {self.data}/agent.toml',
-                     f'ExecStart={program} -c {self.data}/agent.toml', 'WantedBy=multi-user.target'):
+        for line in ('User=frp-plus-agent', 'UMask=0077', f'ExecStartPre={self.program} verify -c {self.home}/agent.toml',
+                     f'ExecStart={self.program} -c {self.home}/agent.toml', 'WantedBy=multi-user.target'):
             self.assertIn(line + '\n', unit)
         # Mount, network or filesystem isolation would change what the agent measures on the host.
         for option in ('PrivateNetwork=', 'PrivateMounts=', 'PrivateTmp=', 'ProtectProc=', 'ProtectSystem=', 'ProtectHome='):
             self.assertNotIn(option, unit)
         self.assertEqual(self.commands(), [
             'useradd --system --user-group --no-create-home --shell /usr/sbin/nologin frp-plus-agent',
-            f'chown -R frp-plus-agent:frp-plus-agent {self.data}',
+            # Only the private files change hands. The directory and the program stay
+            # with root, so the service cannot replace the program it runs as.
+            f'chown frp-plus-agent:frp-plus-agent {self.home}/agent.token {self.home}/frp.token {self.home}/agent.toml',
             'systemctl daemon-reload',
             'systemctl enable --now frp-plus-agent.service',
         ])
@@ -160,7 +162,7 @@ class InstallTests(unittest.TestCase):
 
         removed = self.script('uninstall')
         self.assertEqual(removed.returncode, 0, removed.stderr)
-        for path in (self.unit, self.data, self.program):
+        for path in (self.unit, self.home):
             self.assertFalse(path.exists())
         self.assertEqual(self.commands()[-2:], ['systemctl disable --now frp-plus-agent.service', 'systemctl daemon-reload'])
 
@@ -182,7 +184,7 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(damaged.returncode, 0)
         self.assertIn('damaged', damaged.stderr)
         self.assertEqual(self.monitor.registrations, [])
-        self.assertFalse((self.program / 'frp-plus-agent').exists())
+        self.assertFalse(self.home.exists())
         # A wrong installation key is refused by the monitor: nothing private is
         # written and no service is set up, so the command can simply be run again.
         self.monitor.files['/install/SHA256SUMS'] = good
@@ -190,7 +192,7 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('401', refused.stderr)
         self.assertEqual(len(self.monitor.registrations), 1)
-        self.assertFalse(self.data.exists())
+        self.assertEqual([path.name for path in self.home.iterdir()], ['frp-plus-agent'])
         self.assertFalse(self.unit.exists())
         self.assertNotIn('systemctl', self.log.read_text())
         self.assertEqual(self.script(self.address, KEY).returncode, 0)

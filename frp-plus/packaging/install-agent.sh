@@ -19,11 +19,13 @@ main() {
     # The tests install into a temporary directory this way; sudo does not pass
     # the variable on, so a normal run writes to the paths below.
     root=${FRP_PLUS_ROOT:-}
-    program=$root/opt/frp-plus-agent
-    data=$root/var/lib/frp-plus-agent
+    # Program, configuration and tokens share this directory. The directory and
+    # the program belong to root, so the service cannot replace its own program;
+    # only the three private files belong to the service user.
+    home=$root/opt/frp-plus-agent
     unit=$root/etc/systemd/system/frp-plus-agent.service
-    # The node keeps a user, a program directory and a data directory of its
-    # own, so it can share a machine with a frp-plus-server.
+    # The node keeps a user and a directory of its own, so it can share a
+    # machine with a frp-plus-server.
     user=frp-plus-agent
 
     [ "$(id -u)" = 0 ] || fail "run this as root"
@@ -33,7 +35,7 @@ main() {
         systemctl disable --now frp-plus-agent.service 2>/dev/null || true
         rm -f "$unit"
         systemctl daemon-reload
-        rm -rf "$data" "$program"
+        rm -rf "$home"
         echo "frp-plus-agent is removed. Delete its node in the admin page."
         return
     fi
@@ -57,7 +59,9 @@ main() {
         command -v "$tool" >/dev/null || fail "$tool is required"
     done
     # Running the command twice would register the machine as a second node.
-    if [ -e "$unit" ] || [ -e "$data" ]; then
+    # The token is the first file written after the registration. The directory
+    # itself proves nothing: a refused registration leaves it with the program.
+    if [ -e "$unit" ] || [ -e "$home/agent.token" ]; then
         fail "frp-plus-agent is already installed here; run this script with 'uninstall' first"
     fi
 
@@ -71,8 +75,8 @@ main() {
     (cd "$work" && sha256sum -c sum >/dev/null) || fail "the downloaded program is damaged"
 
     id "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
-    install -d -m 755 "$program"
-    install -m 755 "$work/$binary" "$program/frp-plus-agent"
+    install -d -m 755 "$home"
+    install -m 755 "$work/$binary" "$home/frp-plus-agent"
 
     # The monitor creates the node and answers with the token that belongs to
     # it; from here on the installation key is not used again.
@@ -81,25 +85,24 @@ main() {
     field() { printf '%s\n' "$answer" | sed -n "s/^$1=//p"; }
 
     umask 077
-    mkdir -p "$data"
-    field token >"$data/agent.token"
-    field frp_token >"$data/frp.token"
+    field token >"$home/agent.token"
+    field frp_token >"$home/frp.token"
     # Tunnels are added to this file in native FRP syntax.
-    cat >"$data/agent.toml" <<EOF
+    cat >"$home/agent.toml" <<EOF
 serverAddr = "${host%%:*}"
 serverPort = $(field frp_port)
 clientID = "$(field client_id)"
 loginFailExit = false
 auth.method = "token"
 auth.tokenSource.type = "file"
-auth.tokenSource.file.path = "$data/frp.token"
+auth.tokenSource.file.path = "$home/frp.token"
 
 [telemetry]
 enabled = true
 endpoint = "wss://$host/agent/v1/ws"
-tokenFile = "$data/agent.token"
+tokenFile = "$home/agent.token"
 EOF
-    chown -R "$user:$user" "$data"
+    chown "$user:$user" "$home/agent.token" "$home/frp.token" "$home/agent.toml"
 
     # The agent keeps the host's view of mounts and network, so the unit adds
     # no filesystem sandbox: one would change what the agent measures.
@@ -117,9 +120,9 @@ Type=simple
 User=$user
 Group=$user
 UMask=0077
-WorkingDirectory=$data
-ExecStartPre=$program/frp-plus-agent verify -c $data/agent.toml
-ExecStart=$program/frp-plus-agent -c $data/agent.toml
+WorkingDirectory=$home
+ExecStartPre=$home/frp-plus-agent verify -c $home/agent.toml
+ExecStart=$home/frp-plus-agent -c $home/agent.toml
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
