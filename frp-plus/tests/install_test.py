@@ -1,7 +1,7 @@
 """Run the node install script against a stand-in monitor.
 
 The script needs root, systemd and Linux. Here the commands that touch the
-system (id, uname, useradd, chown, systemctl) are replaced by recorders on
+system (id, uname, useradd, chown, systemctl, sudo) are replaced by recorders on
 PATH and FRP_PLUS_ROOT points the script at a temporary directory, so every
 other step runs for real: the downloads over verified TLS, the checksum, the
 registration request and the files it writes.
@@ -36,6 +36,7 @@ STUBS = {
     'useradd': 'echo "useradd $*" >>"$STUB_LOG"\n',
     'chown': 'echo "chown $*" >>"$STUB_LOG"\n',
     'systemctl': 'echo "systemctl $*" >>"$STUB_LOG"\n',
+    'sudo': 'echo "sudo $*" >>"$STUB_LOG"\nSTUB_UID=0 exec "$@"\n',
 }
 
 
@@ -93,6 +94,7 @@ class InstallTests(unittest.TestCase):
         self.agent = Path(AGENT).read_bytes() if AGENT else b'#!/bin/sh\nexit 0\n'
         self.monitor.files = {
             '/install/' + BINARY: self.agent,
+            '/install/agent.sh': SCRIPT.read_bytes(),
             '/install/SHA256SUMS': f'{hashlib.sha256(self.agent).hexdigest()}  {BINARY}\n'.encode(),
         }
         self.monitor.downloads, self.monitor.registrations = [], []
@@ -168,10 +170,42 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(path.exists())
         self.assertEqual(self.commands()[-2:], ['systemctl disable --now frp-plus-agent.service', 'systemctl daemon-reload'])
 
+    def test_a_user_without_root_installs_through_sudo(self):
+        # Root runs the command as it is; the script turns to sudo for anyone else.
+        installed = self.script(self.address, KEY, STUB_UID='1000')
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertIn('node 7', installed.stdout)
+        self.assertEqual(self.commands()[0], f'sudo sh -s -- {self.address} {KEY}')
+        self.assertEqual(self.commands()[-1], 'systemctl enable --now frp-plus-agent.service')
+        self.assertEqual(self.monitor.downloads[0], '/install/agent.sh')
+        self.assertEqual(len(self.monitor.registrations), 1)
+        self.assertTrue(self.unit.exists())
+        # A failure behind sudo is a failure of the command.
+        self.assertNotEqual(self.script(self.address, KEY, STUB_UID='1000').returncode, 0)
+
+    def test_a_user_who_cannot_become_root_is_told_so(self):
+        bare = self.root / 'bare'
+        bare.mkdir()
+        for name in ('id', 'uname'):
+            (bare / name).symlink_to(self.root / 'stubs' / name)
+        for tool in TOOLS[:2]:
+            (bare / Path(tool).name).symlink_to(tool)
+        missing = subprocess.run([TOOLS[0], str(SCRIPT), self.address, KEY], capture_output=True, text=True, timeout=60,
+                                 env={**self.environment, 'PATH': str(bare), 'STUB_UID': '1000'})
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('run this as root', missing.stderr)
+        # Without the script to hand over, sudo is never started.
+        del self.monitor.files['/install/agent.sh']
+        offline = self.script(self.address, KEY, STUB_UID='1000')
+        self.assertNotEqual(offline.returncode, 0)
+        self.assertIn('install script', offline.stderr)
+        self.assertEqual(self.commands(), [])
+        self.assertEqual(self.monitor.registrations, [])
+
     def test_a_run_that_cannot_finish_leaves_no_node_and_no_service(self):
         # Refused before anything is fetched.
         for arguments, environment in (
-            ((self.address, KEY), {'STUB_UID': '1000'}),
+            (('uninstall',), {'STUB_UID': '1000'}),
             ((self.address.replace('https://', 'http://'), KEY), {}),
             ((self.address + '/admin', KEY), {}),
             ((self.address,), {}),

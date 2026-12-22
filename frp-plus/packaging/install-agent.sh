@@ -3,7 +3,11 @@
 # machine as a node of the monitor the script was downloaded from. The admin
 # page shows the full command, which carries the installation key:
 #
-#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- https://monitor.example.invalid <installation key>
+#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- https://monitor.example.invalid <installation key>
+#
+# The command names no sudo: root does not need it, some systems lack it, and
+# where the machine cannot resolve its own name sudo prints a warning that looks
+# like a failed installation. Any other user is asked for sudo by the script.
 #
 # The admin page also generates a reinstall command for a node that exists
 # already. It looks the same; its key makes the machine that node again instead
@@ -12,7 +16,7 @@
 # To remove the service and its files again (the node itself stays in the admin
 # page, to be reinstalled or deleted there):
 #
-#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- uninstall
+#   curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- uninstall
 #
 # The script is one function called on its last line, so a download that was
 # cut short runs nothing.
@@ -33,10 +37,10 @@ main() {
     # machine with a frp-plus-server.
     user=frp-plus-agent
 
-    [ "$(id -u)" = 0 ] || fail "run this as root"
     [ "$(uname -s)" = Linux ] || fail "only Linux is supported"
 
     if [ "${1:-}" = uninstall ]; then
+        [ "$(id -u)" = 0 ] || fail "run this as root, or write 'sudo sh' instead of 'sh' in the command"
         systemctl disable --now frp-plus-agent.service 2>/dev/null || true
         rm -f "$unit"
         systemctl daemon-reload
@@ -52,6 +56,16 @@ main() {
     host=${base#https://}
     case "$base" in https://?*) ;; *) fail "the monitor address must start with https://" ;; esac
     case "$host" in *[!A-Za-z0-9.:-]*) fail "the monitor address must be https://<host> without a path" ;; esac
+
+    if [ "$(id -u)" != 0 ]; then
+        command -v sudo >/dev/null || fail "run this as root"
+        # The shell read this script from a pipe, so there is no file to hand to
+        # sudo: fetch it again. It is complete before sudo starts, because an
+        # empty script would count as a successful run.
+        script=$(curl -fsSL "$base/install/agent.sh") || fail "the monitor does not offer the install script"
+        printf '%s\n' "$script" | sudo sh -s -- "$@"
+        return
+    fi
 
     case "$(uname -m)" in
         x86_64 | amd64) binary=frp-plus-agent-linux-amd64 ;;

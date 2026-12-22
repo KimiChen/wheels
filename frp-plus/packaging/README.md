@@ -128,15 +128,18 @@ Debian、Ubuntu 自带的 `nginx.conf` 在 `http` 块里开了 gzip，模板因�
 
 ## 节点接入
 
-节点不需要发布包，也不需要 Python。在该地域的管理页“节点管理 → 接入节点”生成安装命令，在要接入的 Linux 机器上以 root 执行：
+节点不需要发布包，也不需要 Python。在该地域的管理页“节点管理 → 接入节点”生成安装命令，在要接入的 Linux 机器上执行：
 
 ```sh
-curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- https://monitor.example.invalid <安装密钥>
+curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- https://monitor.example.invalid <安装密钥>
 ```
 
-上例域名是占位符，管理页生成的命令已带本地域的地址和安装密钥。脚本（源码 [install-agent.sh](install-agent.sh)）依次：
+上例域名是占位符，管理页生成的命令已带本地域的地址和安装密钥。脚本（源码 [install-agent.sh](install-agent.sh)）依次做下面几步。
 
-1. 检查 root、Linux、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
+命令里没有 `sudo`：用 root 执行时不需要它。普通用户执行时，脚本自己通过 `sudo` 重新运行，按提示输入密码即可；这时系统可能提示 `sudo: unable to resolve host …`，意思是那台机器的主机名没有写进 `/etc/hosts`，不影响安装。
+
+
+1. 检查 Linux、root 权限、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
 2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
 3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。目录和程序归 root，运行用户不能替换自己的程序。
 4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。主控新建节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`）、frps 端口和本地域的 FRP token。
@@ -152,7 +155,7 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 | 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
 | 隧道 | 按原生 FRP 语法追加到 `/opt/frp-plus-agent/frpc.toml`，重启服务 |
 | 出口地址 | 需要时在 `frp-plus-agent.toml` 里加 `[publicIP]`，见 [Agent 配置](../agent/README.md) |
-| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道也在里面，需要的先把 `frpc.toml` 里的 `[[proxies]]` 另存。节点记录留在主控上，可以用重装命令装回来，不再使用的在管理页撤销 |
+| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`，用 root 执行，普通用户把命令里的 `sh` 写成 `sudo sh`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道也在里面，需要的先把 `frpc.toml` 里的 `[[proxies]]` 另存。节点记录留在主控上，可以用重装命令装回来，不再使用的在管理页撤销 |
 | 重新安装 | 节点失联、卸载过或换机器时，在节点详情的“重装与凭据”里生成重装命令，到机器上执行。装好后仍是原来的编号，设置、套餐账本和历史都保留，原来的令牌失效。命令一小时内有效，只能用一次；机器上还装着节点程序的先卸载，手工加的隧道配置要重新加。用普通的安装命令重装会得到新的节点编号 |
 
 前提和脚本不处理的情况：

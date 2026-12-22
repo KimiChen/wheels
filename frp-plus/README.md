@@ -230,10 +230,10 @@ flowchart LR
 
 ### 设备接入
 
-在所属地域的管理页“节点管理 → 接入节点”生成安装命令，在设备上以 root 执行：
+在所属地域的管理页“节点管理 → 接入节点”生成安装命令，在设备上执行，需要 root 或 sudo 权限：
 
 ```sh
-curl -fsSL https://hk.example.invalid/install/agent.sh | sudo sh -s -- https://hk.example.invalid <安装密钥>
+curl -fsSL https://hk.example.invalid/install/agent.sh | sh -s -- https://hk.example.invalid <安装密钥>
 ```
 
 脚本从该地域的域名下载节点程序，凭安装密钥向主控注册；主控新建一个节点，发回只属于它的令牌；脚本随后写好配置并启动 `frp-plus-agent` 服务。步骤、前提和卸载见[节点接入](packaging/README.md#节点接入)。

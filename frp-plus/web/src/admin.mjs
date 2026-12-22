@@ -42,8 +42,8 @@ function openInstall(node = null) {
 function renderInstall() {
   $("install-title").textContent = reinstall ? `重新安装节点 #${reinstall.id}` : "接入节点";
   $("install-intro").textContent = reinstall
-    ? `在要安装的 Linux 机器上以 root 执行。装好后仍是「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
-    : "在要接入的 Linux 机器上以 root 执行安装命令。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
+    ? `在要安装的 Linux 机器上执行，需要 root 或 sudo 权限。装好后仍是「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
+    : "在要接入的 Linux 机器上执行安装命令，需要 root 或 sudo 权限。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
   if (reinstall) {
     const until = reinstall.expiresAt;
     $("install-state").textContent = until ? `命令只能用一次，有效到 ${dateTimeText(until)}。` : "命令只能用一次，一小时内有效。执行之前，节点现有的连接不受影响。";
@@ -408,7 +408,7 @@ $("install-generate").addEventListener("click", () => mutation(async () => {
   const target = reinstall;
   const result = await client.request(target ? `/api/admin/v1/nodes/${encodeURIComponent(target.id)}/reinstall` : "/api/admin/v1/enrollment", {method: "POST"});
   if (target) target.expiresAt = result.expires_at;
-  $("install-command").value = `curl -fsSL ${location.origin}/install/agent.sh | sudo sh -s -- ${location.origin} ${result.token}`;
+  $("install-command").value = `curl -fsSL ${location.origin}/install/agent.sh | sh -s -- ${location.origin} ${result.token}`;
   await refreshNodes(true);
   $("install-command").focus(); $("install-command").select();
 }, "安装命令已生成，只显示这一次，请复制保存。"));

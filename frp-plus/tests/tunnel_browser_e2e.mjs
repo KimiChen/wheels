@@ -134,7 +134,7 @@ try {
     document.querySelector("#install-dialog [data-dialog-notice]").textContent.includes("安装命令已生成"),
   );
   const command = (await page.locator("#install-command").inputValue()).match(
-    /^curl -fsSL (\S+)\/install\/agent\.sh \| sudo sh -s -- (\S+) ([A-Za-z0-9_-]{43})$/,
+    /^curl -fsSL (\S+)\/install\/agent\.sh \| sh -s -- (\S+) ([A-Za-z0-9_-]{43})$/,
   );
   assert(command && command[1] === fixture.url && command[2] === fixture.url);
   assert.match(await page.locator("#install-state").innerText(), /安装密钥生成于/);
