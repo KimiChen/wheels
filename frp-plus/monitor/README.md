@@ -105,6 +105,7 @@ monitor:
 节点令牌由至少 32 个随机字节进行无填充 base64url 编码；`token_sha256` 只保存该
 编码文本的 SHA256 小写摘要。注册和轮换响应仅返回一次明文，读取接口不返回令牌或摘要。
 安装密钥的格式和保存方式相同，放在只有一行的 `enrollment` 表里，重新生成即替换。
+重装密钥的格式相同，摘要只在内存里，主控重启后失效。
 不复用 FRP/OIDC/Dashboard 凭据。轮换关闭旧监控连接，包括尚未完成 hello 的连接；
 删除节点后，公开列表和历史入口立即不再提供该节点。
 原生 FRP 连接与凭据不随监控凭据操作改变。
@@ -119,6 +120,8 @@ monitor:
 - 主控用默认配置新建节点（公开），返回 201 和 `text/plain` 正文，每行一个 `名称=值`：`id`、`token`（这个节点自己的令牌）、`client_id`（`node-<id>`）、`frp_port`（本进程 frps 的 `bindPort`）、`frp_token`（`frpTokenFile` 的内容）。响应禁止缓存。
 - 没有安装密钥、密钥不对或已被替换返回 401；控制库不可用、未配置 `frpTokenFile` 或还没取到 frps 快照返回 503；握手准入限额用尽返回 429；`name` 不合法返回 400。
 - 安装密钥只能用在这里：它打不开 `/agent/v1/ws`，节点令牌也不能用来注册。重新生成安装密钥不影响已注册的节点。
+- 请求头也可以带某个节点的重装密钥（`POST /api/admin/v1/nodes/{id}/reinstall` 生成）。主控这时不新建节点，只给该节点换一份新令牌，应答格式相同。名称、设置、套餐账本和历史不变，请求里的 `name` 不使用。旧令牌失效，旧连接关闭。
+- 重装密钥一小时内有效，只能用一次。再次生成、轮换令牌、删除节点或重启主控都会使它失效，失效后返回 401。生成它不影响节点现有的连接；400、429 和 503 不消耗它。
 - `frpTokenFile` 在启动时读取一次，要求 0600、单行、非空，否则主控拒绝启动。frps 换了 token 后重启主控。
 节点归属由数据库凭据确定，正文不允许注册或指定节点。先完成 `hello`，再发送 `report`；
 同一节点的新连接顶替旧连接。握手之后主控只发送心跳，不再下发任何数据帧。
@@ -223,6 +226,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
 | `POST /api/admin/v1/nodes/{id}/rotate` | 返回新的一次性节点 token |
+| `POST /api/admin/v1/nodes/{id}/reinstall` | 生成该节点的重装密钥并替换旧的，返回一次性明文 `{id, token, expires_at}` |
 | `DELETE /api/admin/v1/nodes/{id}` | 删除节点 |
 
 配置和计费修改写入 SQLite，不改外部 JSON 文件。修订冲突返回 409，未知节点 404，

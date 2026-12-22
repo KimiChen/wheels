@@ -231,16 +231,16 @@ func validName(name string) bool {
 
 // addNode creates a node with the default settings and a token of its own, and
 // publishes it before returning. The token is returned once and stored nowhere.
-func (s *Service) addNode(name string) (*control.Node, string, error) {
-	token := randomToken()
+func (s *Service) addNode(name string) (id, token string, err error) {
+	token = randomToken()
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	created, err := s.control.CreateNode(s.ctx, control.DefaultNodeConfig(name), tokenHash(token))
 	if err != nil {
-		return nil, "", err
+		return "", "", err
 	}
 	s.refreshCommitted()
-	return created, token, nil
+	return created.ID, token, nil
 }
 
 // rotateEnrollment generates the installation key, replacing the one before it.
@@ -274,6 +274,10 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 	}
 	if action == "settings" || action == "reset-traffic" {
 		s.updateSettings(w, r, id, action == "reset-traffic")
+		return
+	}
+	if action == "reinstall" {
+		s.createReinstallKey(w, r, id)
 		return
 	}
 	var methods []string

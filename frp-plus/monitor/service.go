@@ -49,6 +49,10 @@ type node struct {
 	facts               *shared.Facts
 	network             shared.NetworkSnapshot
 	metrics             *shared.Metrics
+	// The digest of a pending reinstall key and when it expires; see
+	// createReinstallKey. A new node token drops it along with the rest.
+	reinstallSHA256 string
+	reinstallUntil  time.Time
 }
 
 type Service struct {

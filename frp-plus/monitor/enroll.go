@@ -1,18 +1,26 @@
 package monitor
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
 	flog "github.com/fatedier/frp/pkg/util/log"
 )
 
-// handleEnroll registers the calling machine as a new node. The caller proves
-// itself with the installation key, which every machine of this region shares
-// and which opens nothing else: the answer carries a token of the new node's
-// own, and from then on the node is known, rotated and removed by that token.
+// reinstallKeyLifetime bounds how long a generated reinstall command works.
+// The key takes over an existing node, so an unused one must not stay valid in
+// a shell history or a chat.
+const reinstallKeyLifetime = time.Hour
+
+// handleEnroll registers the calling machine. The key it presents decides as
+// what: the installation key, which every machine of this region shares, makes
+// it a new node; a reinstall key makes it the one node the key was generated
+// for. Neither key opens anything else. The answer carries a token of the
+// node's own, and from then on the node is known, rotated and removed by it.
 //
 // The install script talks to this endpoint with curl and sed, so the request
 // is a form and the answer is one name=value per line.
@@ -29,13 +37,18 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "control unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	s.mu.Lock()
-	want := s.enrollment.TokenSHA256
-	s.mu.Unlock()
-	if want == "" || !equalToken(tokenHash(key), want) {
+	unauthorized := func() {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	hash := tokenHash(key)
+	s.mu.Lock()
+	want := s.enrollment.TokenSHA256
+	reinstall := s.reinstallTarget(hash) != ""
+	s.mu.Unlock()
+	if !reinstall && (want == "" || !equalToken(hash, want)) {
+		unauthorized()
 		return
 	}
 	if !s.admit() {
@@ -43,7 +56,7 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The node logs in to the frps of this process, so both its port and its
-	// token must be known before a node is created for nothing.
+	// token must be known before a node is created, or a key spent, for nothing.
 	frps := s.serverSnapshot.Load()
 	if s.frpToken == "" || frps == nil || frps.BindPort == 0 {
 		http.Error(w, "enrollment unavailable", http.StatusServiceUnavailable)
@@ -54,15 +67,96 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	created, token, err := s.addNode(r.PostForm.Get("name"))
+	var id, token string
+	var err error
+	if reinstall {
+		// The node keeps the name it has: an administrator may have changed it.
+		id, token, err = s.reinstallNode(hash)
+	} else {
+		id, token, err = s.addNode(r.PostForm.Get("name"))
+	}
+	if errors.Is(err, control.ErrNotFound) {
+		// The reinstall key was spent, replaced or dropped since the check above.
+		unauthorized()
+		return
+	}
 	if err != nil {
 		controlError(w, r, err)
 		return
 	}
 	// The name comes from the machine and stays out of the log.
-	flog.Infof("frp-plus registered node %s with the installation key", created.ID)
+	if reinstall {
+		flog.Infof("frp-plus registered node %s again with its reinstall key", id)
+	} else {
+		flog.Infof("frp-plus registered node %s with the installation key", id)
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusCreated)
-	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_port=%d\nfrp_token=%s\n", created.ID, token, created.ID, frps.BindPort, s.frpToken)
+	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.BindPort, s.frpToken)
+}
+
+// createReinstallKey generates the key of one node's reinstall command and
+// replaces the one before it. Nothing else changes yet: a node that is still
+// running keeps its session until a machine registers with the key.
+//
+// The key is kept in memory only. It is short-lived, and after a restart of the
+// monitor the administrator generates another.
+func (s *Service) createReinstallKey(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	// Without the control store the node list is empty, which is no 404.
+	if s.credentialError.Load() {
+		http.Error(w, "control unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	token, until := randomToken(), time.Now().Add(reinstallKeyLifetime)
+	s.mu.Lock()
+	n := s.nodes[id]
+	if n != nil {
+		n.reinstallSHA256, n.reinstallUntil = tokenHash(token), until
+	}
+	s.mu.Unlock()
+	if n == nil {
+		http.NotFound(w, r)
+		return
+	}
+	adminJSON(w, 200, map[string]any{"id": id, "token": token, "expires_at": until.UTC()})
+}
+
+// reinstallTarget returns the ID of the node whose valid reinstall key has this
+// digest, or "" when there is none. Caller holds mu.
+func (s *Service) reinstallTarget(hash string) string {
+	now := time.Now()
+	for id, n := range s.nodes {
+		if n.reinstallSHA256 != "" && now.Before(n.reinstallUntil) && equalToken(hash, n.reinstallSHA256) {
+			return id
+		}
+	}
+	return ""
+}
+
+// reinstallNode gives the node its reinstall key belongs to a new token and
+// leaves its settings, traffic account and history alone. The token change also
+// spends the key and closes the session of the previous installation
+// (applyNodes). configMu is held from the lookup to the publication, so of two
+// machines presenting the same key only the first gets the node; the other
+// finds none and gets ErrNotFound.
+func (s *Service) reinstallNode(hash string) (string, string, error) {
+	token := randomToken()
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.mu.Lock()
+	id := s.reinstallTarget(hash)
+	s.mu.Unlock()
+	if id == "" {
+		return "", "", control.ErrNotFound
+	}
+	if err := s.control.RotateToken(s.ctx, id, tokenHash(token)); err != nil {
+		return "", "", err
+	}
+	s.refreshCommitted()
+	return id, token, nil
 }

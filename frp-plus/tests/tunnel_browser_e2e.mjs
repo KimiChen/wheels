@@ -177,6 +177,41 @@ try {
   await page.locator("#rotate").click();
   await page.locator("#confirm-yes").click();
   assert.notEqual(before, await oneTime());
+  report.stage = "node_reinstall";
+  await created.click();
+  const number = await page.locator("#node-id").innerText();
+  await page.locator('[data-editor-pane="access"]').click();
+  await layout();
+  await page.locator("#reinstall").click();
+  await page.locator("#node-panel").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#install-title").innerText(), `重新安装节点 #${number}`);
+  assert.match(await page.locator("#install-intro").innerText(), /仍是「Disposable」/);
+  assert.equal(await page.locator("#install-command").inputValue(), "");
+  await page.locator("#install-generate").click();
+  await page.waitForFunction(() =>
+    document.querySelector("#install-dialog [data-dialog-notice]").textContent.includes("安装命令已生成"),
+  );
+  assert.match(await page.locator("#install-state").innerText(), /只能用一次，有效到/);
+  const reinstall = (await page.locator("#install-command").inputValue()).match(/ ([A-Za-z0-9_-]{43})$/)[1];
+  assert.notEqual(reinstall, command[3]);
+  await layout();
+  const machine = {
+    method: "POST",
+    headers: { Authorization: `Bearer ${reinstall}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "name=another-host",
+  };
+  const back = await fetch(fixture.url + "/agent/v1/enroll", machine);
+  assert.equal(back.status, 201);
+  assert.match(await back.text(), new RegExp(`^id=${number}$`, "m"));
+  assert.equal((await fetch(fixture.url + "/agent/v1/enroll", machine)).status, 401);
+  await page.locator("#install-dialog [data-close-dialog]").click();
+  await page.waitForFunction(() => document.querySelector("#install-command").value === "");
+  assert.equal(await page.locator("#install-title").textContent(), "接入节点");
+  await page.locator("#refresh").click();
+  await created.click();
+  assert.equal(await page.locator("#node-id").innerText(), number);
+  assert.equal(await page.locator("#settings-form [name=private_note]").inputValue(), "private note");
+  await page.locator("#node-panel [data-close-dialog]").first().click();
   report.stage = "node_revoke";
   await created.click();
   await page.locator('[data-editor-pane="access"]').click();

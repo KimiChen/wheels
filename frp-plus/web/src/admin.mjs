@@ -13,6 +13,9 @@ let liveView = false, renderedAt = 0;
 const cards = new Map();
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1), calendarDay = null;
 let settingsNeedsReload = false;
+// The node whose reinstall command the install dialog generates, null while the
+// dialog adds a new node. expiresAt is set once its command has been generated.
+let reinstall = null;
 const acknowledgedSettings = new Map();
 const frp = createFRPView({request: client.request});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
@@ -29,10 +32,24 @@ function showSecret(data) {
   $("secret-id").value = data.id; $("secret-token").value = data.token; openDialog("credential-result");
   $("secret-token").focus(); $("secret-token").select();
 }
-// The command carries the installation key, which the server shows once: it
-// leaves the page as soon as the dialog closes.
-function clearInstall() { $("install-command").value = ""; }
+// The command carries a key the server shows once: it leaves the page as soon
+// as the dialog closes, and so does the node name.
+function clearInstall() { $("install-command").value = ""; reinstall = null; renderInstall(); }
+function openInstall(node = null) {
+  clearInstall(); reinstall = node && {id: node.id, name: node.name, expiresAt: null};
+  renderInstall(); openDialog("install-dialog"); $("install-generate").focus();
+}
 function renderInstall() {
+  $("install-title").textContent = reinstall ? `重新安装节点 #${reinstall.id}` : "接入节点";
+  $("install-intro").textContent = reinstall
+    ? `在要安装的 Linux 机器上以 root 执行。装好后仍是「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
+    : "在要接入的 Linux 机器上以 root 执行安装命令。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
+  if (reinstall) {
+    const until = reinstall.expiresAt;
+    $("install-state").textContent = until ? `命令只能用一次，有效到 ${dateTimeText(until)}。` : "命令只能用一次，一小时内有效。执行之前，节点现有的连接不受影响。";
+    $("install-generate").textContent = until ? "重新生成，旧命令失效" : "生成重装命令";
+    return;
+  }
   const at = snapshot?.enrollment_at;
   $("install-state").textContent = at ? `安装密钥生成于 ${dateTimeText(at)}。重新生成后旧命令立即失效，已装好的节点不受影响。` : "还没有安装密钥。";
   $("install-generate").textContent = at ? "重新生成，旧命令失效" : "生成安装命令";
@@ -290,7 +307,7 @@ async function mutation(action, success) {
 function requestConfirmation(kind) {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;
   pendingAction = {kind, id: node.id, name: node.name}; $("confirm-action").hidden = false;
-  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需在节点更新令牌文件并重新连接监控。` : `确认撤销「${node.name}」？将删除该节点的资料和账本，重新接入需新建节点。`;
+  $("confirm-copy").textContent = kind === "rotate" ? `确认轮换「${node.name}」的令牌？旧令牌立即失效，需在节点更新令牌文件并重新连接监控。` : `确认撤销「${node.name}」？将删除该节点的资料和账本，之后只能作为新节点接入。只是重装机器时，请改用重装命令。`;
   $("confirm-yes").textContent = kind === "rotate" ? "确认轮换" : "确认撤销"; $("confirm-yes").focus();
 }
 function loadSettings(node) {
@@ -388,7 +405,9 @@ $("logout").addEventListener("click", async () => {
   finally { locked(message); setBusy(false); }
 });
 $("install-generate").addEventListener("click", () => mutation(async () => {
-  const result = await client.request("/api/admin/v1/enrollment", {method: "POST"});
+  const target = reinstall;
+  const result = await client.request(target ? `/api/admin/v1/nodes/${encodeURIComponent(target.id)}/reinstall` : "/api/admin/v1/enrollment", {method: "POST"});
+  if (target) target.expiresAt = result.expires_at;
   $("install-command").value = `curl -fsSL ${location.origin}/install/agent.sh | sudo sh -s -- ${location.origin} ${result.token}`;
   await refreshNodes(true);
   $("install-command").focus(); $("install-command").select();
@@ -399,6 +418,11 @@ $("install-copy").addEventListener("click", async () => {
   catch { $("install-command").focus(); $("install-command").select(); notice("浏览器不允许自动复制，请复制已选中的命令。", "error"); }
 });
 $("install-dialog").addEventListener("close", clearInstall);
+$("reinstall").addEventListener("click", () => {
+  const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node || busy) return;
+  if (settingsDirty) { $("settings-status").textContent = "请先保存或重新读取设置，再生成重装命令。"; return; }
+  closeNodeEditor(); openInstall(node);
+});
 $("rotate").addEventListener("click", () => requestConfirmation("rotate"));
 $("revoke").addEventListener("click", () => requestConfirmation("revoke"));
 $("confirm-no").addEventListener("click", () => { pendingAction = null; $("confirm-action").hidden = true; $("rotate").focus(); });
@@ -418,7 +442,7 @@ $("secret-copy").addEventListener("click", async () => {
 });
 $("refresh").addEventListener("click", () => refreshNodes());
 for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { frp.refresh(); void refreshNodes(); });
-for (const button of document.querySelectorAll("#install-node, [data-install-node]")) button.addEventListener("click", () => { renderInstall(); openDialog("install-dialog"); $("install-generate").focus(); });
+for (const button of document.querySelectorAll("#install-node, [data-install-node]")) button.addEventListener("click", () => openInstall());
 for (const button of document.querySelectorAll("[data-node-filter]")) button.addEventListener("click", () => openNodeFilter(button.dataset.nodeFilter));
 for (const button of document.querySelectorAll("[data-directory-filter]")) button.addEventListener("click", () => { $("node-filter").value = button.dataset.directoryFilter; filterNodes(); });
 for (const [id, delta] of [["calendar-prev", -1], ["calendar-next", 1]]) $(id).addEventListener("click", () => {

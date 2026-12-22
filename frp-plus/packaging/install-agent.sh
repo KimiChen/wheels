@@ -5,8 +5,12 @@
 #
 #   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- https://monitor.example.invalid <installation key>
 #
-# To remove the service and its files again (the node itself is deleted in the
-# admin page):
+# The admin page also generates a reinstall command for a node that exists
+# already. It looks the same; its key makes the machine that node again instead
+# of a new one.
+#
+# To remove the service and its files again (the node itself stays in the admin
+# page, to be reinstalled or deleted there):
 #
 #   curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- uninstall
 #
@@ -36,7 +40,7 @@ main() {
         rm -f "$unit"
         systemctl daemon-reload
         rm -rf "$home"
-        echo "frp-plus-agent is removed. Delete its node in the admin page."
+        echo "frp-plus-agent is removed. Its node stays in the admin page: generate a reinstall command there to bring it back, or delete it."
         return
     fi
 
@@ -78,10 +82,10 @@ main() {
     install -d -m 755 "$home"
     install -m 755 "$work/$binary" "$home/frp-plus-agent"
 
-    # The monitor creates the node and answers with the token that belongs to
-    # it; from here on the installation key is not used again.
+    # The monitor creates the node, or finds the one a reinstall key belongs to,
+    # and answers with a new token for it. The key is not used again here.
     answer=$(curl -fsS -H "Authorization: Bearer $key" --data-urlencode "name=$(uname -n)" "$base/agent/v1/enroll") ||
-        fail "the monitor refused the registration (401: wrong or replaced installation key, 429: too many attempts, 503: the monitor cannot register nodes yet)"
+        fail "the monitor refused the registration (401: wrong, replaced, used or expired key, 429: too many attempts, 503: the monitor cannot register nodes yet)"
     field() { printf '%s\n' "$answer" | sed -n "s/^$1=//p"; }
 
     umask 077

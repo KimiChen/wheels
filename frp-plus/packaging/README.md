@@ -107,7 +107,7 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 1. 检查 root、Linux、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
 2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
 3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。目录和程序归 root，运行用户不能替换自己的程序。
-4. 向 `/agent/v1/enroll` 提交安装密钥和主机名。主控新建节点，发回节点编号、节点令牌、`clientID`（`node-<节点编号>`）、frps 端口和本地域的 FRP token。
+4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。主控新建节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`）、frps 端口和本地域的 FRP token。
 5. 在同一目录写入 `agent.token`、`frp.token` 和 `agent.toml`（0600，归运行用户），写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
 
 第 4 步之前失败不会留下节点，修正后重新执行即可。
@@ -120,8 +120,8 @@ curl -fsSL https://monitor.example.invalid/install/agent.sh | sudo sh -s -- http
 | 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
 | 隧道 | 按原生 FRP 语法追加到 `/opt/frp-plus-agent/agent.toml`，重启服务 |
 | 出口地址 | 需要时在 `agent.toml` 里加 `[telemetry.publicIP]`，见 [Agent 配置](../agent/README.md) |
-| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道配置也在里面，需要的先另存。节点记录在管理页撤销 |
-| 重新安装 | 先卸载并在管理页撤销旧节点，再执行安装命令，得到新的节点编号 |
+| 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道配置也在里面，需要的先另存。节点记录留在主控上，可以用重装命令装回来，不再使用的在管理页撤销 |
+| 重新安装 | 节点失联、卸载过或换机器时，在节点详情的“重装与凭据”里生成重装命令，到机器上执行。装好后仍是原来的编号，设置、套餐账本和历史都保留，原来的令牌失效。命令一小时内有效，只能用一次；机器上还装着节点程序的先卸载，手工加的隧道配置要重新加。用普通的安装命令重装会得到新的节点编号 |
 
 前提和脚本不处理的情况：
 
