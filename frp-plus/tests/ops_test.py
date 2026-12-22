@@ -31,22 +31,29 @@ class OpsTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_restore_keeps_client_events(self):
-        with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as db, db:
+        with closing(sqlite3.connect(self.runtime / 'data/control.sqlite')) as db, db:
             db.execute("INSERT INTO frps_client_events VALUES (1,'example',?,'demo','cli',0,1,9000000,0,?,1)",
                        ('a' * 64, '11111111-1111-4111-8111-111111111111'))
         backup = ops.backup(self.runtime, self.backups / 'events.tar.gz')
         target = ops.restore(backup, self.root / 'events-restored')
-        with closing(sqlite3.connect(target / 'control.sqlite')) as db:
+        with closing(sqlite3.connect(target / 'data/control.sqlite')) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (15,))
             self.assertEqual(db.execute('SELECT client_id,online FROM frps_client_events').fetchall(), [('cli', 1)])
 
-    def test_unknown_installation_metadata_is_not_backed_up(self):
-        (self.runtime / 'installation.json').write_text('{"format":2,"roles":["agent"],"managed":{}}')
-        with self.assertRaises(ValueError):
-            ops.backup(self.runtime, self.backups / 'unknown-metadata.tar.gz')
+    def test_only_a_complete_pair_of_configurations_is_backed_up(self):
+        for name in ('frps.toml', 'frp-plus.toml', 'frpc.toml', 'frp-plus-agent.toml'):
+            text = (self.runtime / name).read_text()
+            (self.runtime / name).unlink()
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'requires frps.toml'):
+                ops.backup(self.runtime, self.backups / 'incomplete.tar.gz')
+            local.private(self.runtime / name, text)
+        empty = self.root / 'empty'
+        empty.mkdir()
+        with self.assertRaisesRegex(ValueError, 'requires frps.toml'):
+            ops.backup(empty, self.backups / 'empty.tar.gz')
 
     def test_backup_recovers_committed_wal_and_remaps_private_paths(self):
-        database = self.runtime / 'control.sqlite'
+        database = self.runtime / 'data/control.sqlite'
         connection = sqlite3.connect(database)
         database.chmod(0o600)
         try:
@@ -59,24 +66,23 @@ class OpsTests(unittest.TestCase):
             archive = ops.backup(self.runtime, self.backups / 'snapshot.tar.gz')
             connection.execute('insert into samples values (?)', ('later',))
             connection.commit()
-            (self.runtime / 'server.log').write_text('not backed up')
+            (self.runtime / 'data/server.log').write_text('not backed up')
             destination = self.root / '恢复目录'
             ops.restore(archive, destination)
-            restored = sqlite3.connect(destination / 'control.sqlite')
+            restored = sqlite3.connect(destination / 'data/control.sqlite')
             try:
                 self.assertEqual(restored.execute('select value from samples').fetchall(), [('18446744073709551616',)])
                 self.assertEqual(restored.execute('pragma integrity_check').fetchone(), ('ok',))
             finally:
                 restored.close()
-            config = tomllib.loads((destination / 'server.toml').read_text())
-            self.assertEqual(config['monitor']['databaseFile'], str(destination / 'control.sqlite'))
-            self.assertEqual(config['monitor']['historyDataPath'], '')
-            self.assertNotIn('adminCredentialsFile', config['monitor'])
-            self.assertEqual(json.loads((destination / 'installation.json').read_text())['format'], 2)
-            self.assertFalse((destination / 'server.log').exists())
+            config = tomllib.loads((destination / 'frp-plus.toml').read_text())
+            self.assertEqual(config['databaseFile'], str(destination / 'data/control.sqlite'))
+            self.assertEqual(config['historyDataPath'], '')
+            self.assertEqual((destination / 'frps.toml').read_text(), (self.runtime / 'frps.toml').read_text())
+            self.assertFalse((destination / 'data/server.log').exists())
             self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
-            for path in destination.iterdir():
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            for path in destination.rglob('*'):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
             # A restored installation can itself be backed up.
             ops.backup(destination, self.backups / 'again.tar.gz')
             with self.assertRaises(ValueError):
@@ -91,16 +97,57 @@ class OpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, path)
 
+    def test_installation_shares_the_directory_with_the_programs(self):
+        # The way a server is set up: root unpacks the programs, nginx reads
+        # install/, and the group of the service reads the configuration.
+        programs = self.root / 'programs'
+        (programs / 'install').mkdir(parents=True)
+        programs.chmod(0o755)
+        (programs / 'frp-plus-server').write_text('program')
+        archive = ops.backup(self.runtime, self.backups / 'shared.tar.gz')
+        self.assertEqual(ops.restore(archive, programs), programs)
+        self.assertEqual({path.name for path in programs.iterdir()},
+                         {'install', 'frp-plus-server', 'data', 'frps.toml', 'frp-plus.toml', 'frpc.toml', 'frp-plus-agent.toml'})
+        self.assertEqual(programs.stat().st_mode & 0o777, 0o755)
+        for name in ('frps.toml', 'frp-plus.toml'):
+            (programs / name).chmod(0o640)
+        ops.backup(programs, self.backups / 'again.tar.gz')
+        # One name that is taken stops a restore before it changes anything.
+        (programs / 'frps.toml').write_text('kept')
+        for name in ('frp-plus.toml', 'frpc.toml', 'frp-plus-agent.toml'):
+            (programs / name).unlink()
+        (programs / 'data').rename(programs / 'old-data')
+        before = {path.name for path in programs.iterdir()}
+        with self.assertRaisesRegex(ValueError, 'exists already'):
+            ops.restore(archive, programs)
+        self.assertEqual({path.name for path in programs.iterdir()}, before)
+        self.assertEqual((programs / 'frps.toml').read_text(), 'kept')
+
     def test_rejects_external_config_reference_and_permissions(self):
-        target = self.runtime / 'agent.token'
-        target.chmod(0o644)
-        with self.assertRaises(ValueError):
+        for target, mode in ((self.runtime / 'frps.toml', 0o644), (self.runtime / 'data', 0o750), (self.runtime / 'data/control.sqlite', 0o640)):
+            original = target.stat().st_mode & 0o777
+            target.chmod(mode)
+            with self.subTest(target=target.name), self.assertRaisesRegex(ValueError, 'mode 0600|mode 0700|0600 file'):
+                ops.backup(self.runtime, self.backups / 'bad.tar.gz')
+            target.chmod(original)
+        plus, native = self.runtime / 'frp-plus.toml', self.runtime / 'frps.toml'
+        text = plus.read_text()
+        plus.write_text(text.replace(str(self.runtime / 'data/control.sqlite'), '/tmp/outside.sqlite'))
+        with self.assertRaisesRegex(ValueError, 'inside the data directory'):
             ops.backup(self.runtime, self.backups / 'bad.tar.gz')
-        target.chmod(0o600)
-        config = self.runtime / 'server.toml'
-        config.write_text(config.read_text().replace(str(self.runtime / 'frp.token'), '/tmp/outside.token'))
-        with self.assertRaises(ValueError):
-            ops.backup(self.runtime, self.backups / 'bad.tar.gz')
+        plus.write_text(text)
+        # Native settings that point at further files, which the backup would miss.
+        text = native.read_text()
+        for extra in ('includes = ["/tmp/more.toml"]\n', '[auth.tokenSource]\ntype = "file"\nfile.path = "/tmp/token"\n',
+                      '[store]\npath = "/tmp/store.json"\n', '[webServer.tls]\ncertFile = "/tmp/a.crt"\n'):
+            native.write_text(extra + text if extra.startswith('includes') else text + extra)
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'does not cover|inside the data directory'):
+                ops.backup(self.runtime, self.backups / 'bad.tar.gz')
+        # A path of a URL is no file.
+        native.write_text(text)
+        client = self.runtime / 'frpc.toml'
+        client.write_text(client.read_text() + '[[proxies]]\nname = "web"\ntype = "tcp"\nlocalPort = 80\n[proxies.healthCheck]\ntype = "http"\npath = "/health"\n')
+        ops.backup(self.runtime, self.backups / 'health-check.tar.gz')
 
     def test_backup_rejects_all_nested_runtime_destinations(self):
         child = self.runtime / 'backups'
@@ -109,7 +156,7 @@ class OpsTests(unittest.TestCase):
         nested.mkdir(mode=0o700)
         for parent in (self.runtime, child, nested):
             output = parent / 'snapshot.tar.gz'
-            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, 'outside the runtime'):
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, 'outside the installation'):
                 ops.backup(self.runtime, output)
             self.assertFalse(output.exists())
             self.assertEqual(list(parent.glob('.frp-backup-*')), [])
@@ -124,7 +171,7 @@ class OpsTests(unittest.TestCase):
             archive = self.backups / (kind + '.tar.gz')
             with tarfile.open(archive, 'w:gz') as out:
                 data = b'{}'
-                member = tarfile.TarInfo('../escape' if kind == 'traversal' else 'installation.json')
+                member = tarfile.TarInfo('../escape' if kind == 'traversal' else 'frps.toml')
                 member.size = len(data)
                 if kind == 'link':
                     member.type, member.linkname = tarfile.SYMTYPE, '/tmp/escape'
@@ -134,7 +181,7 @@ class OpsTests(unittest.TestCase):
                 if kind == 'duplicate':
                     out.addfile(member, io.BytesIO(data))
                 if kind == 'hash':
-                    data = json.dumps({'format': 2, 'original_directory': '/old', 'sha256': {'installation.json': '0' * 64}}).encode()
+                    data = json.dumps({'format': 3, 'original_directory': '/old', 'sha256': {'frps.toml': '0' * 64}}).encode()
                     member = tarfile.TarInfo('BACKUP.json')
                     member.size = len(data)
                     out.addfile(member, io.BytesIO(data))
@@ -145,16 +192,17 @@ class OpsTests(unittest.TestCase):
         self.assertFalse((self.root / 'escape').exists())
 
     def test_unit_generation_confines_writes_and_blocks_injection(self):
-        unit = ops.systemd_unit('/opt/frp-plus/data', '/opt/frp-plus')
-        for line in ('User=frp-plus', 'UMask=0077', 'ExecStartPre=/opt/frp-plus/frp-plus-server verify -c /opt/frp-plus/data/server.toml',
-                     'ExecStart=/opt/frp-plus/frp-plus-server -c /opt/frp-plus/data/server.toml',
+        unit = ops.systemd_unit('/opt/frp-plus', '/opt/frp-plus')
+        configs = '-c /opt/frp-plus/frps.toml --plus-config /opt/frp-plus/frp-plus.toml'
+        for line in ('User=frp-plus', 'UMask=0077', 'ExecStartPre=/opt/frp-plus/frp-plus-server verify ' + configs,
+                     'ExecStart=/opt/frp-plus/frp-plus-server ' + configs, 'WorkingDirectory=/opt/frp-plus/data',
                      'ProtectSystem=strict', 'ReadWritePaths=/opt/frp-plus/data'):
             self.assertIn(line + '\n', unit)
         for path in ('/tmp/%n', '/tmp/$HOME', '/tmp/a\nExecStart=/bin/sh', '/tmp/a b', '/tmp/../escape'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 ops.systemd_unit(path, '/opt/frp-plus')
 
-    def test_server_init_uses_empty_control_store_and_github_secret_file(self):
+    def test_server_init_writes_two_configurations_and_an_empty_control_store(self):
         # Reuse a generated local certificate to test exact installation bytes.
         certificate_source = self.root / 'tls-source'
         local.initialize(certificate_source, config=local.settings(self.root, {}))
@@ -163,44 +211,49 @@ class OpsTests(unittest.TestCase):
         config = local.settings(self.root, {'FRP_GITHUB_CLIENT_ID': 'example-id', 'FRP_GITHUB_CLIENT_SECRET_FILE': str(secret),
             'FRP_GITHUB_CALLBACK_URL': 'https://monitor.example.invalid/api/admin/v1/auth/github/callback', 'FRP_GITHUB_ADMIN_IDS': '42'})
         args = argparse.Namespace(directory=str(self.root / 'server🛰'), server_id='primary🛰', bind='127.0.0.1',
-            tls_cert=str(certificate_source / 'local.crt'), tls_key=str(certificate_source / 'local.key'))
+            tls_cert=str(certificate_source / 'data/local.crt'), tls_key=str(certificate_source / 'data/local.key'))
         with mock.patch.object(ops, 'settings', return_value=config):
             folder = ops.server_init(args)
-        text = (folder / 'server.toml').read_text()
-        monitor = tomllib.loads(text)['monitor']
+        self.assertEqual({path.name for path in folder.iterdir()}, {'frps.toml', 'frp-plus.toml', 'data'})
+        self.assertEqual({path.name for path in (folder / 'data').iterdir()}, {'control.sqlite', 'tls.crt', 'tls.key'})
+        native = tomllib.loads((folder / 'frps.toml').read_text())
+        self.assertEqual(set(native), {'bindAddr', 'bindPort', 'auth'})
+        self.assertRegex(native['auth']['token'], '^[0-9a-f]{64}$')
+        monitor = tomllib.loads((folder / 'frp-plus.toml').read_text())
         self.assertEqual(monitor['serverID'], 'primary🛰')
-        self.assertEqual(monitor['databaseFile'], str(folder / 'control.sqlite'))
-        self.assertEqual(monitor['certFile'], str(folder / 'tls.crt'))
-        self.assertEqual(monitor['keyFile'], str(folder / 'tls.key'))
+        self.assertEqual(monitor['databaseFile'], str(folder / 'data/control.sqlite'))
+        self.assertEqual(monitor['certFile'], str(folder / 'data/tls.crt'))
+        self.assertEqual(monitor['keyFile'], str(folder / 'data/tls.key'))
         self.assertEqual(monitor['historyDataPath'], '')
-        self.assertNotIn('historyEnabled', monitor)
         self.assertEqual(monitor['githubAdminIDs'], [42])
-        self.assertEqual(monitor['githubClientSecretFile'], str(folder / 'github.secret'))
-        self.assertNotIn('example-oauth-secret', text)
-        self.assertFalse((folder / 'admin.token').exists())
-        connection = sqlite3.connect(folder / 'control.sqlite')
+        self.assertEqual(monitor['githubClientSecret'], 'example-oauth-secret')
+        connection = sqlite3.connect(folder / 'data/control.sqlite')
         self.assertEqual(connection.execute('SELECT count(*) FROM nodes').fetchone(), (0,))
         connection.close()
         archive = ops.backup(folder, self.backups / 'github.tar.gz')
         restored = ops.restore(archive, self.root / 'github-restored🛰')
-        self.assertEqual((restored / 'github.secret').read_text(), 'example-oauth-secret\n')
-        restored_config = tomllib.loads((restored / 'server.toml').read_text())['monitor']
-        self.assertEqual(restored_config['githubClientSecretFile'], str(restored / 'github.secret'))
+        restored_config = tomllib.loads((restored / 'frp-plus.toml').read_text())
+        self.assertEqual(restored_config['githubClientSecret'], 'example-oauth-secret')
+        self.assertEqual(restored_config['certFile'], str(restored / 'data/tls.crt'))
 
     def test_restore_preserves_non_path_values_equal_to_an_old_path(self):
-        config = self.runtime / 'agent.toml'
+        # The demo agent trusts the certificate in the data directory.
+        plus = self.runtime / 'frp-plus-agent.toml'
+        certificate = self.runtime / 'data/local.crt'
+        local.private(certificate, 'certificate')
+        plus.write_text(plus.read_text() + 'caFile = ' + json.dumps(str(certificate)) + '\n')
+        config = self.runtime / 'frpc.toml'
         before = config.read_text()
-        before += '\n[metadatas]\noperator_note = ' + json.dumps(str(self.runtime / 'agent.token')) + '\n'
+        before += '\n[metadatas]\noperator_note = ' + json.dumps(str(certificate)) + '\n'
         config.write_text(before)
         archive = ops.backup(self.runtime, self.backups / 'paths.tar.gz')
         restored = self.root / 'restored-paths'
         ops.restore(archive, restored)
-        data = tomllib.loads((restored / 'agent.toml').read_text())
-        self.assertEqual(data['metadatas']['operator_note'], str(self.runtime / 'agent.token'))
-        self.assertEqual(data['telemetry']['tokenFile'], str(restored / 'agent.token'))
+        self.assertEqual((restored / 'frpc.toml').read_text(), before)
+        self.assertEqual(tomllib.loads((restored / 'frp-plus-agent.toml').read_text())['caFile'], str(restored / 'data/local.crt'))
 
     def test_remap_rejects_changes_inside_manual_multiline_string(self):
-        text = 'note = """\npath = "/old/agent.token"\n"""\n'
+        text = 'note = """\ncaFile = "/old/data/local.crt"\n"""\n'
         with self.assertRaises(ValueError):
             ops.remap_paths(text, '/old', self.root / 'new')
 
@@ -221,29 +274,29 @@ class OpsTests(unittest.TestCase):
 
 
     def test_backup_excludes_tsdb_but_restores_control_configuration_and_counters(self):
-        history = self.runtime / 'metrics'
-        config = self.runtime / 'server.toml'
+        history = self.runtime / 'data/metrics'
+        config = self.runtime / 'frp-plus.toml'
         config.write_text(config.read_text().replace('historyDataPath = ""', 'historyDataPath = ' + json.dumps(str(history))))
         history.mkdir(mode=0o700)
         (history / 'tsdb-sample').write_text('not included')
-        db = sqlite3.connect(self.runtime / 'control.sqlite')
+        db = sqlite3.connect(self.runtime / 'data/control.sqlite')
         with db:
             db.execute("UPDATE nodes SET traffic_period_rx_bytes='9007199254740993',traffic_adjustment_bytes='-3',private_note='private'")
         db.close()
         archive = ops.backup(self.runtime, self.backups / 'control.tar.gz')
         restored = self.root / 'control-restored'
         ops.restore(archive, restored)
-        self.assertFalse((restored / 'metrics').exists())
-        config = tomllib.loads((restored / 'server.toml').read_text())
-        self.assertEqual(config['monitor']['historyDataPath'], str(restored / 'metrics'))
-        db = sqlite3.connect(restored / 'control.sqlite')
+        self.assertFalse((restored / 'data/metrics').exists())
+        config = tomllib.loads((restored / 'frp-plus.toml').read_text())
+        self.assertEqual(config['historyDataPath'], str(restored / 'data/metrics'))
+        db = sqlite3.connect(restored / 'data/control.sqlite')
         self.assertEqual(db.execute('SELECT traffic_period_rx_bytes,traffic_adjustment_bytes,private_note FROM nodes').fetchone(), ('9007199254740993', '-3', 'private'))
         db.close()
 
     def test_restore_rejects_databases_from_other_releases(self):
         for version, application in ((14, 1179798836), (16, 1179798836), (15, 123)):
             with self.subTest(version=version, application=application):
-                with closing(sqlite3.connect(self.runtime / 'control.sqlite')) as database:
+                with closing(sqlite3.connect(self.runtime / 'data/control.sqlite')) as database:
                     database.executescript(f'PRAGMA user_version={version}; PRAGMA application_id={application};')
                 archive = ops.backup(self.runtime, self.backups / f'unsupported-{version}-{application}.tar.gz')
                 target = self.root / f'unsupported-{version}-{application}'
@@ -251,21 +304,10 @@ class OpsTests(unittest.TestCase):
                     ops.restore(archive, target)
                 self.assertFalse(target.exists())
 
-    def test_old_installation_format_and_missing_control_database_are_rejected(self):
-        metadata = self.runtime / 'installation.json'
-        original = metadata.read_text()
-        metadata.write_text('{"format":1,"roles":["server"]}')
-        with self.assertRaises(ValueError):
-            ops.backup(self.runtime, self.backups / 'old.tar.gz')
-        metadata.write_text(original)
-        (self.runtime / 'control.sqlite').unlink()
+    def test_missing_control_database_is_rejected(self):
+        (self.runtime / 'data/control.sqlite').unlink()
         with self.assertRaises(ValueError):
             ops.backup(self.runtime, self.backups / 'missing.tar.gz')
-
-    def test_bad_installation_metadata_is_rejected_cleanly(self):
-        (self.runtime / 'installation.json').write_text('[]')
-        with self.assertRaises(ValueError):
-            ops.backup(self.runtime, self.backups / 'bad-metadata.tar.gz')
 
     def test_literal_rejects_whitespace(self):
         for value in ('has space', 'tab\tseparated', 'line\nbreak', ' lead', 'trail '):

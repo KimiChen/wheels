@@ -24,6 +24,14 @@ ROOT = Path(__file__).resolve().parents[1]
 KEYS = {"FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS", "FRP_AGENT_NAME", "FRP_AGENT_IFACE", "FRP_MONITOR_HISTORY_DATA_PATH", "FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_IDS"}
 
 
+# An installation directory holds the native FRP configuration of each program
+# and, next to it, the one frp-plus adds. The control database, certificates and
+# history are in its data/ directory, which only the service can open.
+SERVER_CONFIGS = ("frps.toml", "frp-plus.toml")
+AGENT_CONFIGS = ("frpc.toml", "frp-plus-agent.toml")
+DATA_FILES = ("control.sqlite", "local.crt", "local.key", "tls.crt", "tls.key")
+
+
 def github_admin_ids(raw):
     if not raw.strip():
         return []
@@ -106,11 +114,11 @@ def private(path: Path, text: str):
         stream.write(text)
 
 
-def read_private(path, limit=1024 * 1024):
-    """Read one bounded 0600 file. The mode check catches a secret left readable by others."""
+def read_private(path, limit=1024 * 1024, modes=(0o600,)):
+    """Read one bounded private file. The mode check catches a secret left readable by others."""
     with open(path, "rb") as stream:
-        if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != 0o600:
-            raise ValueError("private inputs must be 0600 files")
+        if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) not in modes:
+            raise ValueError("private files must have mode " + " or ".join(f"{mode:04o}" for mode in modes))
         value = stream.read(limit + 1)
     if len(value) > limit:
         raise ValueError("input exceeds size limit")
@@ -118,7 +126,7 @@ def read_private(path, limit=1024 * 1024):
 
 
 def _history_directory(value, destination, *, check_files=True):
-    """Resolve optional history inside the private runtime, without creating it."""
+    """Resolve optional history inside the private data directory, without creating it."""
     if not value:
         return ""
     requested = Path(value)
@@ -126,12 +134,9 @@ def _history_directory(value, destination, *, check_files=True):
         raise ValueError("history directory must not contain parent traversal")
     path = requested if requested.is_absolute() else destination / requested
     if path == destination or destination not in path.parents:
-        raise ValueError("history directory must be inside the private runtime directory")
+        raise ValueError("history directory must be inside the private data directory")
     relative = path.relative_to(destination)
-    reserved = {"server.toml", "agent.toml", "control.sqlite", "control.sqlite-wal", "control.sqlite-shm",
-                "installation.json", "github.secret", "agent.token", "frp.token",
-                "tls.crt", "tls.key", "local.crt", "local.key"}
-    if relative.parts[0] in reserved:
+    if relative.parts[0] in {"control.sqlite-wal", "control.sqlite-shm", *DATA_FILES}:
         raise ValueError("history directory conflicts with a runtime file")
     current = path
     while check_files and current != destination:
@@ -163,10 +168,10 @@ def toml_value(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def github_config(config, staging, destination):
-    """Copy a configured OAuth secret without writing it into TOML or stdout."""
+def github_config(config):
+    """Render the OAuth settings with the content of the configured secret file."""
     secret_path = config["FRP_GITHUB_CLIENT_SECRET_FILE"]
-    target = ""
+    secret = ""
     if secret_path:
         source = Path(secret_path).expanduser()
         if not source.is_absolute():
@@ -174,43 +179,34 @@ def github_config(config, staging, destination):
         secret = read_private(source, 4096).decode("utf-8").strip()
         if not 8 <= len(secret.encode("utf-8")) <= 256 or any(char in secret for char in "\0\r\n\t "):
             raise ValueError("GitHub secret file contains an invalid value")
-        private(staging / "github.secret", secret + "\n")
-        target = str(destination / "github.secret")
     return (f'githubClientID = {toml_value(config["FRP_GITHUB_CLIENT_ID"])}\n'
-            f'githubClientSecretFile = {toml_value(target)}\n'
+            f'githubClientSecret = {toml_value(secret)}\n'
             f'githubCallbackURL = {toml_value(config["FRP_GITHUB_CALLBACK_URL"])}\n'
             f'githubAdminIDs = {toml_value(config["FRP_GITHUB_ADMIN_IDS"])}\n')
 
 
-def render_auth(directory):
-    return ('auth.method = "token"\nauth.tokenSource.type = "file"\n'
-            f'auth.tokenSource.file.path = {toml_value(str(directory / "frp.token"))}\n')
+def render_auth(token):
+    """The login token, in the native syntax both frps.toml and frpc.toml use."""
+    return f'auth.method = "token"\nauth.token = {toml_value(token)}\n'
 
 
-def installation_metadata(roles):
-    """Declare the generated layout without storing any runtime identity or secret."""
-    result = {"format": 2, "roles": roles}
-    return json.dumps(result) + "\n"
-
-
-def render_monitor(config, directory, *, bind, server_id, cert_file="", key_file="", oauth=""):
-    q = lambda name: toml_value(str(directory / name))
-    return ('\n[monitor]\nenabled = true\n'
-            f'bindAddr = {toml_value(bind)}\nbindPort = {config["FRP_MONITOR_PORT"]}\nserverID = {toml_value(server_id)}\n'
+def render_monitor(config, data, *, bind, server_id, cert_file="", key_file=""):
+    """The content of frp-plus.toml."""
+    q = lambda name: toml_value(str(data / name))
+    return (f'bindAddr = {toml_value(bind)}\nbindPort = {config["FRP_MONITOR_PORT"]}\nserverID = {toml_value(server_id)}\n'
             + (f'certFile = {q(cert_file)}\nkeyFile = {q(key_file)}\n' if cert_file else '')
-            + f'databaseFile = {q("control.sqlite")}\nfrpTokenFile = {q("frp.token")}\n'
+            + f'databaseFile = {q("control.sqlite")}\n'
             f'reportIntervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\n'
-            f'historyDataPath = {toml_value(_history_directory(config["FRP_MONITOR_HISTORY_DATA_PATH"], directory))}\n'
-            f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + oauth)
+            f'historyDataPath = {toml_value(_history_directory(config["FRP_MONITOR_HISTORY_DATA_PATH"], data))}\n'
+            f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + github_config(config))
 
 
-def render_telemetry(config, directory, *, endpoint, ca_file="", allow_insecure_loopback=False):
-    q = lambda name: toml_value(str(directory / name))
-    return ('\n[telemetry]\nenabled = true\n'
-            f'endpoint = {toml_value(endpoint)}\n'
-            f'tokenFile = {q("agent.token")}\niface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
+def render_agent(config, data, *, endpoint, token, ca_file="", allow_insecure_loopback=False):
+    """The content of frp-plus-agent.toml."""
+    return (f'endpoint = {toml_value(endpoint)}\ntoken = {toml_value(token)}\n'
+            f'iface = {toml_value(config["FRP_AGENT_IFACE"])}\n'
             f'allowInsecureLoopback = {str(allow_insecure_loopback).lower()}\n'
-            + (f'caFile = {q(ca_file)}\n' if ca_file else ''))
+            + (f'caFile = {toml_value(str(data / ca_file))}\n' if ca_file else ''))
 
 
 def new_directory(destination: Path, write):
@@ -240,30 +236,29 @@ def initialize(destination: Path, *, plain_http=False, config=None):
 
     def write(staging, _):
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-        private(staging / "agent.token", token + "\n")
-        private(staging / "frp.token", secrets.token_hex(32) + "\n")
-        control_database(staging / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token)
-        oauth = github_config(c, staging, destination)
+        files, data = staging / "data", destination / "data"
+        files.mkdir(mode=0o700)
+        control_database(files / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token)
         if not plain_http:
             try:
                 result = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
                     "-subj", "/CN=frp-plus-local", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-keyout", str(staging / "local.key"), "-out", str(staging / "local.crt")], capture_output=True, timeout=30)
+                    "-keyout", str(files / "local.key"), "-out", str(files / "local.crt")], capture_output=True, timeout=30)
             except subprocess.TimeoutExpired as exc:
                 raise ValueError("local TLS certificate generation timed out") from exc
             if result.returncode:
                 raise ValueError("local TLS certificate generation failed (OpenSSL with -addext required)")
-            (staging / "local.key").chmod(0o600)
-            (staging / "local.crt").chmod(0o600)
-        auth = render_auth(destination)
-        private(staging / "server.toml", f'bindAddr = "127.0.0.1"\nbindPort = {c["FRP_SERVER_PORT"]}\nproxyBindAddr = "127.0.0.1"\n'
-            + auth + render_monitor(c, destination, bind="127.0.0.1", server_id="local",
-                cert_file="" if plain_http else "local.crt", key_file="" if plain_http else "local.key", oauth=oauth))
+            (files / "local.key").chmod(0o600)
+            (files / "local.crt").chmod(0o600)
+        auth = render_auth(secrets.token_hex(32))
+        private(staging / "frps.toml", f'bindAddr = "127.0.0.1"\nbindPort = {c["FRP_SERVER_PORT"]}\nproxyBindAddr = "127.0.0.1"\n' + auth)
+        private(staging / "frp-plus.toml", render_monitor(c, data, bind="127.0.0.1", server_id="local",
+            cert_file="" if plain_http else "local.crt", key_file="" if plain_http else "local.key"))
         scheme = "ws" if plain_http else "wss"
-        private(staging / "agent.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n'
-            + auth + render_telemetry(c, destination, endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
-                ca_file="" if plain_http else "local.crt", allow_insecure_loopback=plain_http))
-        private(staging / "installation.json", installation_metadata(["server", "agent"]))
+        private(staging / "frpc.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n' + auth)
+        private(staging / "frp-plus-agent.toml", render_agent(c, data, token=token,
+            endpoint=f'{scheme}://127.0.0.1:{c["FRP_MONITOR_PORT"]}/agent/v1/ws',
+            ca_file="" if plain_http else "local.crt", allow_insecure_loopback=plain_http))
     return new_directory(destination, write)
 
 

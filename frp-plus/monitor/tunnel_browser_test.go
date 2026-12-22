@@ -30,20 +30,13 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	}
 	token := randomToken()
 	cfg := testControlConfig(t, "Tunnel browser fixture", token)
-	secret := filepath.Join(filepath.Dir(cfg.DatabaseFile), "github.secret")
-	if err := os.WriteFile(secret, []byte("synthetic-oauth-secret"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg.GitHubClientID, cfg.GitHubClientSecretFile = "synthetic-client", secret
+	cfg.GitHubClientID, cfg.GitHubClientSecret = "synthetic-client", "synthetic-oauth-secret"
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
 	cfg.GitHubAdminIDs = []int64{42}
 	cfg.HistoryDataPath = filepath.Join(filepath.Dir(cfg.DatabaseFile), "history")
 	// A machine registers through the install command the page generates, and
 	// the registration answer needs the token of the frps in this process.
-	cfg.FRPTokenFile = filepath.Join(filepath.Dir(cfg.DatabaseFile), "frp.token")
-	if err := os.WriteFile(cfg.FRPTokenFile, []byte("synthetic-frp-token\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	cfg.FRPToken = "synthetic-frp-token"
 	cfg.RetentionDays = 7
 	value := func(v string) *string { return &v }
 	now := time.Now()

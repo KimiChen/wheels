@@ -6,7 +6,7 @@ import (
 )
 
 func TestMonitorConfigurationBoundary(t *testing.T) {
-	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", TokenFile: "token"}
+	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43)}
 	if err := a.Complete(); err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestGitHubCallbackValidation(t *testing.T) {
 	m := MonitorConfig{
 		Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "default",
 		DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
-		GitHubClientID: "client", GitHubClientSecretFile: "secret",
+		GitHubClientID: "client", GitHubClientSecret: "example-secret",
 		GitHubCallbackURL: "https://monitor.example.invalid/api/admin/v1/auth/github/callback",
 		GitHubAdminIDs:    []int64{42},
 	}
@@ -78,6 +78,34 @@ func TestGitHubCallbackValidation(t *testing.T) {
 		m.GitHubCallbackURL = callback
 		if m.Validate() == nil {
 			t.Errorf("accepted forbidden callback %s", callback)
+		}
+	}
+}
+
+// The files hold the credentials themselves, so a bad one is found by verify
+// and not only by the first connection.
+func TestCredentialValues(t *testing.T) {
+	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws"}
+	for value, valid := range map[string]bool{
+		strings.Repeat("A", 43): true, strings.Repeat("A", 42): false, "": false,
+		strings.Repeat("A", 42) + "=": false, strings.Repeat("A", 43) + "\n": false, strings.Repeat("A", 400): false,
+	} {
+		a.Token = value
+		if err := a.Validate(); (err == nil) != valid {
+			t.Errorf("token of %d bytes: %v", len(value), err)
+		}
+	}
+	m := MonitorConfig{
+		Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
+		GitHubClientID: "client", GitHubCallbackURL: "https://admin.example.invalid/api/admin/v1/auth/github/callback", GitHubAdminIDs: []int64{42},
+	}
+	for value, valid := range map[string]bool{
+		"12345678": true, strings.Repeat("a", 256): true, "": false, "1234567": false, strings.Repeat("a", 257): false,
+		"abcd efgh": false, "abcdefgh\n": false, "abcd\tefgh": false,
+	} {
+		m.GitHubClientSecret = value
+		if err := m.Validate(); (err == nil) != valid {
+			t.Errorf("client secret of %d bytes: %v", len(value), err)
 		}
 	}
 }
@@ -110,7 +138,7 @@ func TestAdminIDListBounds(t *testing.T) {
 		t.Fatal("OAuth is optional", err)
 	}
 	m.GitHubClientID = "example"
-	m.GitHubClientSecretFile = "secret"
+	m.GitHubClientSecret = "example-secret"
 	m.GitHubCallbackURL = "https://admin.example.invalid/api/admin/v1/auth/github/callback"
 	for _, ids := range [][]int64{nil, {0}, {-1}, {42, 42}, make([]int64, 33)} {
 		m.GitHubAdminIDs = ids

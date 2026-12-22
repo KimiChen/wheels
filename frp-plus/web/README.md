@@ -168,8 +168,8 @@ FRP 接收方向为公网访客 → frpc，发送为 frpc → 公网访客，协
 
 ## 可选指标历史
 
-指标历史使用服务进程内嵌的 VictoriaMetrics TSDB，不需要额外进程。原生 FRP 配置的
-`monitor.historyDataPath` 默认为空，表示关闭。配置非空目录即启用，没有独立开关。
+指标历史使用服务进程内嵌的 VictoriaMetrics TSDB，不需要额外进程。`frp-plus.toml` 的
+`historyDataPath` 默认为空，表示关闭。配置非空目录即启用，没有独立开关。
 只有存在且当前可见的独立节点详情页请求
 `GET /api/public/v1/nodes/{id}/history?window=1h`，之后每 30 秒刷新，单次请求
 10 秒超时。支持 1 小时、6 小时、24 小时和 7 天范围。首页不轮询历史。

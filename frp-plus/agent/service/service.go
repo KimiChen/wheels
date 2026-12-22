@@ -5,10 +5,8 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,7 +58,6 @@ type Service struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	cfg             shared.AgentConfig
-	token           string
 	dialer          websocket.Dialer
 	collector       sampler
 	mu              sync.Mutex
@@ -91,8 +88,7 @@ func Start(ctx context.Context, cfg shared.AgentConfig) (*Service, error) {
 }
 
 func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...addressWorker) (*Service, error) {
-	token, err := readToken(cfg.TokenFile)
-	if err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	tlsCfg, err := shared.ClientTLS(cfg.CAFile)
@@ -100,7 +96,7 @@ func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...ad
 		return nil, errors.New("telemetry CA unavailable")
 	}
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{ctx: child, cancel: cancel, cfg: cfg, token: token, collector: c, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
+	s := &Service{ctx: child, cancel: cancel, cfg: cfg, collector: c, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
 	s.addresses = address.New(cfg.PublicIP)
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
@@ -120,18 +116,6 @@ func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...ad
 	return s, nil
 }
 
-func readToken(path string) (string, error) {
-	data, err := shared.ReadPrivateFile(path, 512)
-	if err != nil {
-		return "", errors.New("telemetry credential requires a readable 0600 file")
-	}
-	token := strings.TrimSpace(string(data))
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(raw) < 32 || len(raw) > 256 {
-		return "", errors.New("telemetry credential must be base64url with at least 32 bytes")
-	}
-	return token, nil
-}
 func (s *Service) guarded(run func()) {
 	defer s.wg.Done()
 	defer func() {
@@ -255,7 +239,7 @@ func jitter(base time.Duration) time.Duration {
 // reconnect backoff.
 func (s *Service) connect() (bool, bool) {
 	header := http.Header{}
-	header.Set("Authorization", "Bearer "+s.token)
+	header.Set("Authorization", "Bearer "+s.cfg.Token)
 	c, response, err := s.dialer.DialContext(s.ctx, s.cfg.Endpoint, header)
 	if err != nil {
 		if response != nil {

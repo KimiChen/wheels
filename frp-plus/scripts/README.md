@@ -2,7 +2,7 @@
 
 `scripts/frp.py` 是 Python 3.11+ 标准库 CLI；运行平台为 macOS/Linux，需要 Git、
 本机 Go 1.26.6+、Node.js 与 npm。输出包含 SQLite 节点存储、可选 TSDB 与 GitHub 管理登录。
-保留原生 frpc/frps 功能和 Dashboard。通过 `[telemetry]` / `[monitor]` 显式启用独立采集、存储与网页。
+保留原生 frpc/frps 功能和 Dashboard。通过 `--plus-config` 指定专用配置后启用独立采集、存储与网页。
 
 从 `frp-plus/` 运行：
 
@@ -112,11 +112,11 @@ FRP 实际转发与重连验收另见 `tests/README.md`。
 |---|---|
 | `FRP_MONITOR_PORT` / `FRP_SERVER_PORT` | 17401 / 9737，两个端口必须不同 |
 | `FRP_MONITOR_INTERVAL_SECONDS` | 1，范围 1–3600 |
-| `FRP_MONITOR_HISTORY_DATA_PATH` | 空为关闭；目录非空启用，相对路径按本次运行数据目录解析 |
+| `FRP_MONITOR_HISTORY_DATA_PATH` | 空为关闭；目录非空启用，相对路径按本次安装的 `data/` 目录解析 |
 | `FRP_MONITOR_RETENTION_DAYS` | 7，范围 1–365 |
 | `FRP_AGENT_NAME` / `FRP_AGENT_IFACE` | 本地演示节点 / 空接口筛选 |
 | `FRP_GITHUB_CLIENT_ID` | GitHub OAuth App 的客户端 ID |
-| `FRP_GITHUB_CLIENT_SECRET_FILE` | 外部私有密钥文件路径 |
+| `FRP_GITHUB_CLIENT_SECRET_FILE` | 保存 Client Secret 的私有文件路径，内容写进生成的 `frp-plus.toml` |
 | `FRP_GITHUB_CALLBACK_URL` | 管理入口 HTTPS callback |
 | `FRP_GITHUB_ADMIN_IDS` | 逗号分隔的 GitHub 数字账户 ID，最多 32 项 |
 
@@ -124,22 +124,23 @@ OAuth 四项一起配置；全部留空时管理登录不可用，公开监控�
 工具只按 UTF-8 读取字面量，不执行 shell 或展开凭据。其他 `.env` 键不传入运行进程。
 `.env` 最多读取 1 MiB。
 
-初始化在 `data/local/` 创建 `control.sqlite`，预置自增数字 ID 的本地节点、节点令牌
-摘要；生成独立 FRP/节点 Token、TOML 与带回环 SAN 的 30 天自签证书。
+初始化在 `data/local/` 生成四份配置：主控的 `frps.toml`、`frp-plus.toml`，节点的 `frpc.toml`、
+`frp-plus-agent.toml`，其中写好独立随机的 FRP token 和节点令牌。里面的 `data/` 目录放
+`control.sqlite`（预置自增数字 ID 的本地节点和令牌摘要）与带回环 SAN 的 30 天自签证书。
 目录 0700，文件 0600；不覆盖已有目录，新建库使用 v15，主控不打开其他版本的库。可用
 `--directory data/another-demo` 新建安装；`--http` 显式选择回环明文开发。
 证书不加入系统信任，也不跳过 TLS 验证。
 
-历史默认关闭；初始化配置将非空历史目录写到 `monitor.historyDataPath`，不再生成单独开关。
+历史默认关闭；初始化将非空历史目录写到 `frp-plus.toml` 的 `historyDataPath`，没有单独开关。
 目录不是 SQLite 文件，不需要独立服务。
 管理员在 `/admin/` 选择 GitHub 登录。只有配置的数字 ID 可以登录，初始化不生成管理员令牌。
 
-初始化只生成配置，不启动程序。用 `dist/<OS>-<ARCH>/` 的 `frp-plus-server -c <目录>/server.toml` 和
-`frp-plus-agent -c <目录>/agent.toml` 分别启动，启动前可用各自的 `verify -c` 校验配置。
+初始化只生成配置，不启动程序。用 `dist/<OS>-<ARCH>/` 的 `frp-plus-server -c <目录>/frps.toml --plus-config <目录>/frp-plus.toml` 和
+`frp-plus-agent -c <目录>/frpc.toml --plus-config <目录>/frp-plus-agent.toml` 分别启动，启动前可在程序名后加 `verify` 校验两份配置。
 回环证书 30 天后过期，过期后在新目录重新初始化；HTTP 演示没有证书。已有安装不会随 `.env` 自动更新；
 TOML、OAuth 允许列表与启动密钥修改后重启，节点业务通过管理界面即时更新。
 
 `ops.py` 提供 server/agent 私有配置初始化、控制库在线备份、恢复验证和 systemd 模板。
-控制库快照覆盖当前配置及账本，不含 TSDB 历史；连同历史搬迁要停机后打包整个运行目录。
+控制库快照覆盖当前配置及账本，不含 TSDB 历史；连同历史搬迁要停机后打包两份配置和整个 `data/`。
 工具不安装服务、不执行远程命令，完整命令见
 [发布与恢复](../packaging/README.md)。

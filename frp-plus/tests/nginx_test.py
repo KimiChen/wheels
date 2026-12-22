@@ -97,7 +97,7 @@ class NginxTests(unittest.TestCase):
         install = self.root / 'package/install'
         install.mkdir(parents=True)
         (install / 'agent.sh').write_text('install script fixture\n', encoding='utf-8')
-        (self.root / 'package/server.toml').write_text('outside the served directory\n', encoding='utf-8')
+        (self.root / 'package/frps.toml').write_text('outside the served directory\n', encoding='utf-8')
         fragment = fragment.replace('alias /opt/frp-plus/install/;', f'alias "{install}/";')
         # Exercise all sample virtual hosts in one isolated listener.
         for suffix, domain, port in [('overview', 'status', 7402), ('vhost', 'hk', 18081)]:
@@ -278,7 +278,7 @@ http {{
         self.assertEqual((status, body), (200, b'install script fixture\n'))
         # Only the install directory is exposed, not the package around it.
         self.assertEqual(self.request('/install/missing')[0], 404)
-        self.assertNotIn(b'outside', self.request('/install/../server.toml')[2])
+        self.assertNotIn(b'outside', self.request('/install/../frps.toml')[2])
         statuses = [self.request('/agent/v1/enroll')[0] for _ in range(8)]
         self.assertEqual(statuses[:6], [200] * 6)
         self.assertEqual(statuses[6:], [429, 429])

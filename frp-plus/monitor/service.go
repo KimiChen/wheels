@@ -92,9 +92,6 @@ type Service struct {
 	admin           *adminState
 	serverProvider  shared.ServerProvider
 	serverSnapshot  atomic.Pointer[shared.ServerSnapshot]
-	// frpToken is the content of cfg.FRPTokenFile, read once at start: frps
-	// reads the same file once, so a later change needs a restart of both.
-	frpToken string
 }
 
 // Start takes the read-only snapshot provider of the frps in this process.
@@ -126,14 +123,6 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	child, cancel := context.WithCancel(ctx)
 	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
 	s.serverProvider = server
-	if cfg.FRPTokenFile != "" {
-		data, err := shared.ReadPrivateFile(cfg.FRPTokenFile, 4096)
-		s.frpToken = strings.TrimSpace(string(data))
-		if err != nil || s.frpToken == "" || strings.ContainsAny(s.frpToken, "\r\n") {
-			cancel()
-			return nil, errors.New("FRP token file unavailable")
-		}
-	}
 	s.admin, err = newAdmin(cfg)
 	if err != nil {
 		cancel()

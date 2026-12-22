@@ -23,9 +23,10 @@ main() {
     # The tests install into a temporary directory this way; sudo does not pass
     # the variable on, so a normal run writes to the paths below.
     root=${FRP_PLUS_ROOT:-}
-    # Program, configuration and tokens share this directory. The directory and
-    # the program belong to root, so the service cannot replace its own program;
-    # only the three private files belong to the service user.
+    # Program and configuration share this directory. The directory and the
+    # program belong to root, so the service cannot replace its own program; only
+    # the two configuration files, which hold the tokens, belong to the service
+    # user.
     home=$root/opt/frp-plus-agent
     unit=$root/etc/systemd/system/frp-plus-agent.service
     # The node keeps a user and a directory of its own, so it can share a
@@ -63,9 +64,9 @@ main() {
         command -v "$tool" >/dev/null || fail "$tool is required"
     done
     # Running the command twice would register the machine as a second node.
-    # The token is the first file written after the registration. The directory
-    # itself proves nothing: a refused registration leaves it with the program.
-    if [ -e "$unit" ] || [ -e "$home/agent.token" ]; then
+    # This configuration is the first file written after the registration. The
+    # directory proves nothing: a refused registration leaves it with the program.
+    if [ -e "$unit" ] || [ -e "$home/frp-plus-agent.toml" ]; then
         fail "frp-plus-agent is already installed here; run this script with 'uninstall' first"
     fi
 
@@ -88,25 +89,25 @@ main() {
         fail "the monitor refused the registration (401: wrong, replaced, used or expired key, 429: too many attempts, 503: the monitor cannot register nodes yet)"
     field() { printf '%s\n' "$answer" | sed -n "s/^$1=//p"; }
 
+    # The node's token is base64url. The FRP token is whatever the administrator
+    # chose, so the characters that end or change a TOML string are escaped.
+    frp_token=$(field frp_token | sed 's/[\\"]/\\&/g')
+
     umask 077
-    field token >"$home/agent.token"
-    field frp_token >"$home/frp.token"
-    # Tunnels are added to this file in native FRP syntax.
-    cat >"$home/agent.toml" <<EOF
+    cat >"$home/frp-plus-agent.toml" <<EOF
+endpoint = "wss://$host/agent/v1/ws"
+token = "$(field token)"
+EOF
+    # The native frpc configuration. Tunnels are added here, as FRP documents them.
+    cat >"$home/frpc.toml" <<EOF
 serverAddr = "${host%%:*}"
 serverPort = $(field frp_port)
 clientID = "$(field client_id)"
 loginFailExit = false
 auth.method = "token"
-auth.tokenSource.type = "file"
-auth.tokenSource.file.path = "$home/frp.token"
-
-[telemetry]
-enabled = true
-endpoint = "wss://$host/agent/v1/ws"
-tokenFile = "$home/agent.token"
+auth.token = "$frp_token"
 EOF
-    chown "$user:$user" "$home/agent.token" "$home/frp.token" "$home/agent.toml"
+    chown "$user:$user" "$home/frpc.toml" "$home/frp-plus-agent.toml"
 
     # The agent keeps the host's view of mounts and network, so the unit adds
     # no filesystem sandbox: one would change what the agent measures.
@@ -125,8 +126,8 @@ User=$user
 Group=$user
 UMask=0077
 WorkingDirectory=$home
-ExecStartPre=$home/frp-plus-agent verify -c $home/agent.toml
-ExecStart=$home/frp-plus-agent -c $home/agent.toml
+ExecStartPre=$home/frp-plus-agent verify -c $home/frpc.toml --plus-config $home/frp-plus-agent.toml
+ExecStart=$home/frp-plus-agent -c $home/frpc.toml --plus-config $home/frp-plus-agent.toml
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

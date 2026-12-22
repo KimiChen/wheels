@@ -1,32 +1,37 @@
 # Agent
 
 由 `collect/` 采样、`address/` 查询出口地址、`service/` 独立上报，上游补丁提供只读 FRP 适配器。
-原生 frpc 的 `[telemetry]` 默认为关闭；在现有 TOML 中可加入：
+监控的配置单独放在 `frp-plus-agent.toml`，用 `--plus-config` 指定；原生的 `frpc.toml` 仍用 `-c` 指定，写法与官方 frpc 相同。不带 `--plus-config` 时不采集也不上报。
+
+```sh
+frp-plus-agent verify -c /private/frpc.toml --plus-config /private/frp-plus-agent.toml
+frp-plus-agent -c /private/frpc.toml --plus-config /private/frp-plus-agent.toml
+```
+
+`frp-plus-agent.toml` 的内容：
 
 ```toml
-[telemetry]
-enabled = true
 endpoint = "wss://monitor.example.invalid/agent/v1/ws"
-tokenFile = "/path/to/private/agent.token"
+token = "<节点令牌>"
 # caFile = "/path/to/private/monitor-ca.pem"
 iface = ""
 
 # 出口地址查询独立于主机指标，显式启用才会请求外部 HTTPS 服务。
-[telemetry.publicIP]
+[publicIP]
 enabled = true
 # endpoints = ["https://address.example.invalid/ip"]
 ```
 
-占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的配置、令牌文件和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，和节点程序一起位于 `/opt/frp-plus-agent/`。
+占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的两份配置和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，和节点程序一起位于 `/opt/frp-plus-agent/`。
 远程连接必须 WSS 并校验服务器证书；默认使用系统 CA，配置 `caFile` 后仅信任该 CA，
 系统根池不再参与校验，避免任一公共 CA 冒充主控。
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
-Token 是至少 32 随机字节的无填充 base64url 编码，文件权限恰为 0600，
-与 FRP token 分离；服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
+`token` 是至少 32 随机字节的无填充 base64url 编码，与 FRP token 分离；配置里有它，
+文件权限必须是 0600 或 0640。服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
 
 ## 原生配置与监控
 
-Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 不读取也不上报它们的状态。frps 上的连接和代理由主控独立观测，不和节点对应。原生 reload 更新转发快照，修改 `[telemetry]` 后应重启。
+Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 不读取也不上报它们的状态。frps 上的连接和代理由主控独立观测，不和节点对应。原生 reload 只重新读取 `frpc.toml`，修改 `frp-plus-agent.toml` 后应重启。一台机器是一个节点，因此 `--plus-config` 不能和同时运行多个 frpc 的 `--config_dir` 一起使用。
 
 原生 Store 在它的文件旁边新建临时文件再改名，所在目录要对运行用户可写。`/opt/frp-plus-agent/` 归 root，启用 Store 时在里面单独建一个归 `frp-plus-agent` 的子目录，把 `store.path` 指到那里。
 
@@ -36,7 +41,7 @@ Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Stor
 网卡地址不同，也不证明此地址能接收入站连接。Agent 不采集本机网卡地址。
 FRP 隧道的访问入口沿用原生配置和运行状态，节点身份只使用监控凭据。clientID 用于原生 FRP 登记。
 
-缺省未配置 `[telemetry.publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
+缺省未配置 `[publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
 IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，禁用环境代理和重定向，
 不使用 telemetry Token 或主控专用 CA。默认依次查询 Cloudflare trace 和 ipify；设置 `endpoints`
 后改用所列候选源，支持纯 IP 文本及含唯一 `ip=` 行的 trace 文本。最多 8 个 HTTPS 源，
@@ -59,7 +64,7 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 等采集器给出新样本再上报。主控按收到的时间判断新鲜度，重发旧样本会让卡住的采集器看起来仍在更新。
 握手后存活不足 10 秒的会话视为失败连接，继续退避而不重置。监控在首次 FRP 登录前异步启动，
 若需在 FRP 登录失败后持续监控，原生配置须使用 `loginFailExit = false`。
-改动 telemetry 配置或 token 后重启 agent；原生 Proxy reload/ProxyStore 变化会自动反映。
+改动 `frp-plus-agent.toml` 后重启 agent；原生 Proxy reload/ProxyStore 变化会自动反映。
 `--monitor-version` 同时输出监控版本与 FRP 基线，原生 `-v` 保持 FRP 版本输出。
 
 本目录由 Overlay 构建映射到固定 FRP `v0.72.1` 源码的

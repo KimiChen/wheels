@@ -15,10 +15,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import local
-from smoke import (LOOPBACK, PublicAPI, SmokeFailure, assert_redacted, child, interrupted,
+from smoke import (LOOPBACK, PublicAPI, SmokeFailure, arguments, assert_redacted, child, interrupted,
                    port_open, positive_timeout, reserve_port, verify, wait_for, write_private)
 
 
@@ -47,7 +48,7 @@ def run(agent, server, overview, timeout, browser):
 
         def launch(index):
             folder = folders[index]
-            return stack.enter_context(child("monitor", [str(server), "-c", "server.toml"], folder))
+            return stack.enter_context(child("monitor", [str(server), *arguments("frps.toml", "frp-plus.toml")], folder))
 
         for index, name in enumerate(names):
             number = index + 1
@@ -59,25 +60,25 @@ def run(agent, server, overview, timeout, browser):
             })
             folder = local.initialize(root / str(number), config=settings)
             folders.append(folder)
-            path = folder / "server.toml"
+            path = folder / "frp-plus.toml"
             path.write_text(path.read_text().replace('serverID = "local"', f'serverID = "region-{number}"'))
             private = f"private-note-{number}"
-            secrets.extend([private, (folder / "agent.token").read_text().strip(),
-                            (folder / "frp.token").read_text().strip(), "local-demo"])
-            with closing(sqlite3.connect(folder / "control.sqlite")) as db, db:
+            secrets.extend([private, tomllib.loads((folder / "frp-plus-agent.toml").read_text())["token"],
+                            tomllib.loads((folder / "frps.toml").read_text())["auth"]["token"], "local-demo"])
+            with closing(sqlite3.connect(folder / "data/control.sqlite")) as db, db:
                 # Only the first region fills in billing; a node without any shows none.
                 db.execute("UPDATE nodes SET private_note=?,public_note=?,price=?",
                            (private, f"public-{number}", "88 USD" if index == 0 else ""))
             regions.append({"id": number, "name": name, "endpoint": f"https://{LOOPBACK}:{web_port}",
-                            "caFile": str(folder / "local.crt")})
+                            "caFile": str(folder / "data/local.crt")})
             control.close()
             web.close()
             monitor = launch(index)
             servers.append(monitor)
             wait_for("regional listeners", lambda: port_open(web_port) and port_open(control_port),
                      (monitor,), timeout)
-            agents.append(stack.enter_context(child("agent", [str(agent), "-c", "agent.toml"], folder)))
-            api = PublicAPI(web_port, folder / "local.crt")
+            agents.append(stack.enter_context(child("agent", [str(agent), *arguments("frpc.toml", "frp-plus-agent.toml")], folder)))
+            api = PublicAPI(web_port, folder / "data/local.crt")
             wait_for("regional report", lambda: api.node()["freshness"] == "fresh", (monitor, agents[-1]), timeout)
             if "groups" in api.node():
                 raise SmokeFailure("regional monitor supplied a local group")
@@ -142,7 +143,7 @@ def run(agent, server, overview, timeout, browser):
 
         # A server restart reads the same database with a private node.
         servers.pop(1).stop()
-        with closing(sqlite3.connect(folders[1] / "control.sqlite")) as db, db:
+        with closing(sqlite3.connect(folders[1] / "data/control.sqlite")) as db, db:
             db.execute("UPDATE nodes SET is_public=0")
         servers.insert(1, launch(1))
         wait_for("unpublished second region",

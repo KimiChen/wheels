@@ -10,7 +10,8 @@
 
 ## 启动配置与存储身份
 
-`MonitorConfig` 对应 frps 的 `[monitor]`，启用后必须设置 SQLite `databaseFile`。
+`MonitorConfig` 对应 `frp-plus.toml`，必须设置 SQLite `databaseFile`；`AgentConfig` 对应 `frp-plus-agent.toml`。
+两个文件由 `plusconfig/` 加载，与原生 FRP 配置分开，规则见[配置加载](../monitor/README.md#配置加载)。
 节点主键是 SQLite 自增整数，API 中使用十进制字符串；它与 JSON-RPC 的请求 id
 是不同概念。认证只认数据库中当前节点令牌摘要。
 节点费用、套餐、今日统计及计数器基线保存到同一节点行。
@@ -21,9 +22,9 @@
 不参与 SQLite 精确流量记账。今日日期和套餐的每月重置都按主控系统时区划分。
 时间戳均使用 UTC 毫秒或 API 规定的 RFC3339 格式。
 
-管理员只通过 github.com OAuth 登录。`githubClientID`、`githubClientSecretFile`、
+管理员只通过 github.com OAuth 登录。`githubClientID`、`githubClientSecret`、
 `githubCallbackURL`、`githubAdminIDs` 必须成组配置。允许列表最多 32 个互异的正整数，用户名只用于显示。
-密钥由外部 0600 文件提供，不写入业务表。未配置时不开放管理功能；部分配置或非法
+密钥只在配置文件里，不写入业务表。未配置时不开放管理功能；部分配置或非法
 callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth/github/callback`，
 要求 HTTPS，字面量 loopback 的 HTTP 仅用于本机开发。具体 API 见
 [monitor/README.md](../monitor/README.md)。

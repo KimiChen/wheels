@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"encoding/base64"
 	"errors"
 	"net"
 	"strings"
@@ -8,20 +9,21 @@ import (
 
 const Version = "0.4.0-p4"
 
-// AgentConfig is embedded in the native frpc configuration as [telemetry].
-// Runtime secrets are loaded from private files, never from these public types.
+// AgentConfig is the content of frp-plus-agent.toml. The native frpc.toml has
+// no field for it, so that file stays valid for the original frpc.
 type AgentConfig struct {
-	Enabled               bool            `json:"enabled,omitempty"`
+	// Enabled is set by whoever loads the file: having the file is the switch.
+	Enabled               bool            `json:"-"`
 	Endpoint              string          `json:"endpoint,omitempty"`
-	TokenFile             string          `json:"tokenFile,omitempty"`
+	Token                 string          `json:"token,omitempty"`
 	CAFile                string          `json:"caFile,omitempty"`
 	Iface                 string          `json:"iface,omitempty"`
 	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
 	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
 }
 
-// Complete has no defaults to fill. The native loader completes every section
-// of the frpc configuration the same way, so telemetry answers the same call.
+// Complete has no defaults to fill. Both files are loaded by the same code,
+// which completes what it read.
 func (c *AgentConfig) Complete() error { return c.Validate() }
 
 func (c AgentConfig) Validate() error {
@@ -31,8 +33,13 @@ func (c AgentConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if !configPath(c.TokenFile, true) || !configPath(c.CAFile, false) {
-		return errors.New("invalid telemetry credential or CA file path")
+	// The decoder skips line breaks, which would end the header carrying the token.
+	raw, err := base64.RawURLEncoding.DecodeString(c.Token)
+	if err != nil || strings.ContainsAny(c.Token, "\r\n") || len(raw) < 32 || len(raw) > 256 {
+		return errors.New("telemetry token must be base64url with at least 32 bytes")
+	}
+	if !configPath(c.CAFile, false) {
+		return errors.New("invalid telemetry CA file path")
 	}
 	if len(c.Endpoint) > 4096 {
 		return errors.New("telemetry endpoint is too long")
@@ -53,26 +60,28 @@ func (c AgentConfig) Validate() error {
 	return nil
 }
 
-// MonitorConfig is embedded in the native frps configuration as [monitor].
+// MonitorConfig is the content of frp-plus.toml. The native frps.toml has no
+// field for it, so that file stays valid for the original frps.
 type MonitorConfig struct {
-	Enabled                bool    `json:"enabled,omitempty"`
-	BindAddr               string  `json:"bindAddr,omitempty"`
-	BindPort               int     `json:"bindPort,omitempty"`
-	ServerID               string  `json:"serverID,omitempty"`
-	CertFile               string  `json:"certFile,omitempty"`
-	KeyFile                string  `json:"keyFile,omitempty"`
-	ReportIntervalSeconds  int     `json:"reportIntervalSeconds,omitempty"`
-	DatabaseFile           string  `json:"databaseFile,omitempty"`
-	RetentionDays          int     `json:"retentionDays,omitempty"`
-	HistoryDataPath        string  `json:"historyDataPath,omitempty"`
-	GitHubClientID         string  `json:"githubClientID,omitempty"`
-	GitHubClientSecretFile string  `json:"githubClientSecretFile,omitempty"`
-	GitHubCallbackURL      string  `json:"githubCallbackURL,omitempty"`
-	GitHubAdminIDs         []int64 `json:"githubAdminIDs,omitempty"`
-	// FRPTokenFile is the token file of the frps in this process. A machine
-	// that registers itself as a node receives its content, because the node
-	// logs in to that frps. Without it no machine can register.
-	FRPTokenFile string `json:"frpTokenFile,omitempty"`
+	// Enabled is set by whoever loads the file: having the file is the switch.
+	Enabled               bool    `json:"-"`
+	BindAddr              string  `json:"bindAddr,omitempty"`
+	BindPort              int     `json:"bindPort,omitempty"`
+	ServerID              string  `json:"serverID,omitempty"`
+	CertFile              string  `json:"certFile,omitempty"`
+	KeyFile               string  `json:"keyFile,omitempty"`
+	ReportIntervalSeconds int     `json:"reportIntervalSeconds,omitempty"`
+	DatabaseFile          string  `json:"databaseFile,omitempty"`
+	RetentionDays         int     `json:"retentionDays,omitempty"`
+	HistoryDataPath       string  `json:"historyDataPath,omitempty"`
+	GitHubClientID        string  `json:"githubClientID,omitempty"`
+	GitHubClientSecret    string  `json:"githubClientSecret,omitempty"`
+	GitHubCallbackURL     string  `json:"githubCallbackURL,omitempty"`
+	GitHubAdminIDs        []int64 `json:"githubAdminIDs,omitempty"`
+	// FRPToken is the login token of the frps in this process, handed over by
+	// that frps and never written in this file. A machine that registers itself
+	// as a node receives it. Without it no machine can register.
+	FRPToken string `json:"-"`
 }
 
 func (c *MonitorConfig) Complete() error {
@@ -108,19 +117,22 @@ func (c MonitorConfig) Validate() error {
 	if !bounded(c.ServerID, 128, false) || c.ReportIntervalSeconds < 1 || c.ReportIntervalSeconds > 3600 {
 		return errors.New("invalid monitor serverID or reportIntervalSeconds")
 	}
-	if !configPath(c.DatabaseFile, true) || !configPath(c.CertFile, false) || !configPath(c.KeyFile, false) || !configPath(c.FRPTokenFile, false) {
-		return errors.New("invalid monitor credential or TLS file path")
+	if !configPath(c.DatabaseFile, true) || !configPath(c.CertFile, false) || !configPath(c.KeyFile, false) {
+		return errors.New("invalid monitor database or TLS file path")
 	}
-	if !configPath(c.HistoryDataPath, c.HistoryDataPath != "") || !configPath(c.GitHubClientSecretFile, false) {
-		return errors.New("invalid monitor history or GitHub secret path")
+	if !configPath(c.HistoryDataPath, c.HistoryDataPath != "") {
+		return errors.New("invalid monitor history path")
 	}
 	if c.HistoryDataPath != "" && (c.RetentionDays < 1 || c.RetentionDays > 365) {
 		return errors.New("monitor retentionDays must be 1..365")
 	}
-	configured := c.GitHubClientID != "" || c.GitHubClientSecretFile != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
+	configured := c.GitHubClientID != "" || c.GitHubClientSecret != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {
-		if !bounded(c.GitHubClientID, 256, false) || !configPath(c.GitHubClientSecretFile, true) || len(c.GitHubAdminIDs) == 0 || len(c.GitHubAdminIDs) > 32 {
-			return errors.New("GitHub client, secret file, callback and numeric administrator IDs are required together")
+		if !bounded(c.GitHubClientID, 256, false) || c.GitHubClientSecret == "" || len(c.GitHubAdminIDs) == 0 || len(c.GitHubAdminIDs) > 32 {
+			return errors.New("GitHub client, secret, callback and numeric administrator IDs are required together")
+		}
+		if n := len(c.GitHubClientSecret); n < 8 || n > 256 || strings.ContainsAny(c.GitHubClientSecret, "\x00\r\n\t ") {
+			return errors.New("invalid GitHub client secret")
 		}
 		if len(c.GitHubCallbackURL) > 4096 {
 			return errors.New("GitHub callback URL is too long")

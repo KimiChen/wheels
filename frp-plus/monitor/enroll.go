@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
 	flog "github.com/fatedier/frp/pkg/util/log"
@@ -57,8 +58,9 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	// The node logs in to the frps of this process, so both its port and its
 	// token must be known before a node is created, or a key spent, for nothing.
+	// The answer below has one value per line, so the token must fit in a line.
 	frps := s.serverSnapshot.Load()
-	if s.frpToken == "" || frps == nil || frps.BindPort == 0 {
+	if s.cfg.FRPToken == "" || strings.ContainsFunc(s.cfg.FRPToken, unicode.IsControl) || frps == nil || frps.BindPort == 0 {
 		http.Error(w, "enrollment unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -93,7 +95,7 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusCreated)
-	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.BindPort, s.frpToken)
+	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.BindPort, s.cfg.FRPToken)
 }
 
 // createReinstallKey generates the key of one node's reinstall command and

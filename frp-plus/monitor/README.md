@@ -8,24 +8,21 @@
 
 ## 启动配置
 
-原生 frps 的 `[monitor]` 默认关闭。启用后默认监听 `127.0.0.1:7401`，需要指定
+监控的配置单独放在 `frp-plus.toml`，用 `--plus-config` 指定；不指定时监控关闭。默认监听 `127.0.0.1:7401`，需要指定
 `databaseFile`。非 loopback 监听必须配置 `certFile` / `keyFile`；可以使用内置 TLS，
 或在回环 Listener 前放置 HTTPS/WSS 反向代理。不要复用 Dashboard 或 FRP 控制端口。
 
 ```toml
-[monitor]
-enabled = true
 bindAddr = "127.0.0.1"
 bindPort = 7401
-databaseFile = "/private/frp-plus/control.sqlite"
-frpTokenFile = "/private/frp-plus/frp.token" # 本进程 frps 的登录 token，节点注册时发给节点
+databaseFile = "/private/frp-plus/data/control.sqlite"
 reportIntervalSeconds = 1
 historyDataPath = "" # 留空关闭；填写私有目录即启用
 retentionDays = 7
 
 # 以下四项一起配置后开放 GitHub 管理登录。
 githubClientID = "OAUTH_APP_CLIENT_ID"
-githubClientSecretFile = "/private/frp-plus/github.secret"
+githubClientSecret = "OAUTH_APP_CLIENT_SECRET"
 githubCallbackURL = "https://monitor.example.invalid/api/admin/v1/auth/github/callback"
 githubAdminIDs = [123456789] # 占位值，须替换
 ```
@@ -34,41 +31,41 @@ githubAdminIDs = [123456789] # 占位值，须替换
 本机开发可显式使用字面量 loopback 的 HTTP 地址；路径固定为
 `/api/admin/v1/auth/github/callback`。代理应保留外部 Host。安全 Cookie 根据 TLS
 连接或配置的 HTTPS callback 设置，不信任客户端提供的转发头。
-启动配置改变后重启，密钥必须是外部 0600 文件，不写入 SQLite、页面或公开 API。
+启动配置改变后重启。Client Secret 只在这份配置里，不写入 SQLite、页面、日志或公开 API；文件权限必须是 0600 或 0640。
+
+节点注册时要用的 FRP token 不在这里重复填写，主控直接取本进程 frps 的 `auth.token`。
 
 ## 配置加载
 
-借鉴哪吒的单文件配置方式，复用 FRP 原生加载器，不增加监控专用配置文件或加载库。
-服务端与客户端各使用自己的单一配置文件；分别将 `monitor` / `telemetry` 放入原生
-FRP 配置中。TOML、YAML、JSON 使用相同的 camelCase 字段。
+原生配置和专用配置是两个文件，互不包含。`frps.toml` 因此始终是官方 frps 也能读的文件，
+照官方文档修改即可；frp-plus 的设置全部在 `frp-plus.toml` 的顶层。两个文件用同一个
+FRP 原生加载器读取，TOML、YAML、JSON 使用相同的 camelCase 字段。
 
 ```sh
-frp-plus-server verify -c /private/frp-plus/server.yaml
-frp-plus-server -c /private/frp-plus/server.yaml
-frp-plus-agent -c /private/frp-plus/agent.toml
+frp-plus-server verify -c /private/frp-plus/frps.toml --plus-config /private/frp-plus/frp-plus.toml
+frp-plus-server -c /private/frp-plus/frps.toml --plus-config /private/frp-plus/frp-plus.toml
 ```
 
-启动顺序为：读取 `-c` 指定文件 → 展开 FRP 的 `{{ .Envs.NAME }}` 环境变量模板 →
+启动顺序为：读取两个文件 → 展开 FRP 的 `{{ .Envs.NAME }}` 环境变量模板 →
 按格式解析 → 补默认值 → 校验配置 → 初始化 SQLite、管理登录与可选 TSDB。
-保留原生严格模式，未知字段报错。运行二进制不自动读取 `.env`、不扫描其他目录，
-不合并第二份监控配置，也不自动回写文件。
+未知字段报错：写在 `frps.toml` 里的 `[monitor]`、写在 `frp-plus.toml` 里的原生设置都会拒绝启动。
+专用配置始终按严格模式读取，不受 `--strict_config` 影响。运行二进制不自动读取 `.env`、不扫描其他目录，
+也不自动回写文件。
 
 环境变量只影响显式引用它的字段，不自动覆盖同名配置。例如以下 YAML 片段：
 
 ```yaml
-monitor:
-  enabled: true
-  databaseFile: /private/frp-plus/control.sqlite
-  historyDataPath: {{ printf "%q" (or .Envs.FRP_MONITOR_HISTORY_DATA_PATH "") }}
-  retentionDays: 7
-  githubClientID: OAUTH_APP_CLIENT_ID
-  githubClientSecretFile: /private/frp-plus/github.secret
-  githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
-  githubAdminIDs: [123456789]
+databaseFile: /private/frp-plus/data/control.sqlite
+historyDataPath: {{ printf "%q" (or .Envs.FRP_MONITOR_HISTORY_DATA_PATH "") }}
+retentionDays: 7
+githubClientID: OAUTH_APP_CLIENT_ID
+githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
+githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
+githubAdminIDs: [123456789]
 ```
 
 未提供环境变量时，例中的历史目录为空；设置变量后启用。管理员名单仍直接写在主控
-配置里。密钥用外部私有文件，配置模板只引用路径。相对运行路径按进程工作目录解析，
+配置里。不想把密钥写进文件时，可以像例中那样从进程环境变量取。相对运行路径按进程工作目录解析，
 部署建议使用绝对路径或固定 systemd `WorkingDirectory`。今日统计取主控系统时区，
 也可由启动进程的标准 `TZ` 环境变量确定；套餐的每月重置用同一个时区，不另设时区配置。
 
@@ -117,12 +114,12 @@ monitor:
 节点不在管理页创建。待接入的机器向 `POST /agent/v1/enroll` 注册，由[安装脚本](../packaging/README.md#节点接入)调用：
 
 - 请求头 `Authorization: Bearer <安装密钥>`，表单正文只有一个 `name`（节点名称，脚本填主机名）。
-- 主控用默认配置新建节点（公开），返回 201 和 `text/plain` 正文，每行一个 `名称=值`：`id`、`token`（这个节点自己的令牌）、`client_id`（`node-<id>`）、`frp_port`（本进程 frps 的 `bindPort`）、`frp_token`（`frpTokenFile` 的内容）。响应禁止缓存。
-- 没有安装密钥、密钥不对或已被替换返回 401；控制库不可用、未配置 `frpTokenFile` 或还没取到 frps 快照返回 503；握手准入限额用尽返回 429；`name` 不合法返回 400。
+- 主控用默认配置新建节点（公开），返回 201 和 `text/plain` 正文，每行一个 `名称=值`：`id`、`token`（这个节点自己的令牌）、`client_id`（`node-<id>`）、`frp_port`（本进程 frps 的 `bindPort`）、`frp_token`（本进程 frps 的 `auth.token`）。响应禁止缓存。
+- 没有安装密钥、密钥不对或已被替换返回 401；控制库不可用、frps 没有使用 token 认证或还没取到 frps 快照返回 503；握手准入限额用尽返回 429；`name` 不合法返回 400。
 - 安装密钥只能用在这里：它打不开 `/agent/v1/ws`，节点令牌也不能用来注册。重新生成安装密钥不影响已注册的节点。
 - 请求头也可以带某个节点的重装密钥（`POST /api/admin/v1/nodes/{id}/reinstall` 生成）。主控这时不新建节点，只给该节点换一份新令牌，应答格式相同。名称、设置、套餐账本和历史不变，请求里的 `name` 不使用。旧令牌失效，旧连接关闭。
 - 重装密钥一小时内有效，只能用一次。再次生成、轮换令牌、删除节点或重启主控都会使它失效，失效后返回 401。生成它不影响节点现有的连接；400、429 和 503 不消耗它。
-- `frpTokenFile` 在启动时读取一次，要求 0600、单行、非空，否则主控拒绝启动。frps 换了 token 后重启主控。
+- FRP token 取自启动时的 frps 配置，frps 换了 token 要重启，重启后注册发出的就是新值。应答每行一个值，所以 token 不能含换行等控制字符，含有时注册返回 503。
 节点归属由数据库凭据确定，正文不允许注册或指定节点。先完成 `hello`，再发送 `report`；
 同一节点的新连接顶替旧连接。握手之后主控只发送心跳，不再下发任何数据帧。
 每条连接按消息数限速：每秒 6 条、突发 16 条。

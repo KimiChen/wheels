@@ -27,7 +27,8 @@ TOOLS = [shutil.which(name) for name in ('sh', 'curl', 'openssl', 'sha256sum')]
 AGENT = os.environ.get('FRP_TUNNEL_E2E_AGENT')
 KEY = 'k' * 43
 TOKEN = 't' * 43
-FRP_TOKEN = 'frp secret=with/signs'
+# Characters that mean something to TOML, sed or the shell.
+FRP_TOKEN = 'frp "secret"=with\\signs/&$HOME`'
 BINARY = 'frp-plus-agent-linux-amd64'
 STUBS = {
     'id': '[ "$1" = -u ] && echo "${STUB_UID:-0}" && exit 0\nexit 1\n',
@@ -119,37 +120,38 @@ class InstallTests(unittest.TestCase):
         self.assertIn('node 7', installed.stdout)
         self.assertEqual(self.monitor.registrations, [('/agent/v1/enroll', 'Bearer ' + KEY, 'name=edge-01')])
 
-        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'agent.toml', 'agent.token', 'frp.token'})
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frpc.toml', 'frp-plus-agent.toml'})
         self.assertEqual(self.home.stat().st_mode & 0o777, 0o755)
-        for name, content in (('agent.token', TOKEN), ('frp.token', FRP_TOKEN)):
-            self.assertEqual((self.home / name).read_text(), content + '\n')
-            self.assertEqual((self.home / name).stat().st_mode & 0o777, 0o600)
-        self.assertEqual((self.home / 'agent.toml').stat().st_mode & 0o777, 0o600)
-        self.assertEqual(tomllib.loads((self.home / 'agent.toml').read_text()), {
+        native, plus = self.home / 'frpc.toml', self.home / 'frp-plus-agent.toml'
+        for path in (native, plus):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tomllib.loads(native.read_text()), {
             'serverAddr': 'localhost', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
-            'auth': {'method': 'token', 'tokenSource': {'type': 'file', 'file': {'path': str(self.home / 'frp.token')}}},
-            'telemetry': {'enabled': True, 'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws',
-                          'tokenFile': str(self.home / 'agent.token')},
+            'auth': {'method': 'token', 'token': FRP_TOKEN},
+        })
+        self.assertEqual(tomllib.loads(plus.read_text()), {
+            'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws', 'token': TOKEN,
         })
         self.assertEqual(self.program.read_bytes(), self.agent)
         self.assertEqual(self.program.stat().st_mode & 0o777, 0o755)
         if AGENT:
-            checked = subprocess.run([str(self.program), 'verify', '-c', str(self.home / 'agent.toml')],
+            checked = subprocess.run([str(self.program), 'verify', '-c', str(native), '--plus-config', str(plus)],
                                      capture_output=True, text=True, timeout=30)
-            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.count('syntax is ok'), 2)
         unit = self.unit.read_text()
         self.assertEqual(self.unit.stat().st_mode & 0o777, 0o644)
-        for line in ('User=frp-plus-agent', 'UMask=0077', f'ExecStartPre={self.program} verify -c {self.home}/agent.toml',
-                     f'ExecStart={self.program} -c {self.home}/agent.toml', 'WantedBy=multi-user.target'):
+        for line in ('User=frp-plus-agent', 'UMask=0077', f'ExecStartPre={self.program} verify -c {native} --plus-config {plus}',
+                     f'ExecStart={self.program} -c {native} --plus-config {plus}', 'WantedBy=multi-user.target'):
             self.assertIn(line + '\n', unit)
         # Mount, network or filesystem isolation would change what the agent measures on the host.
         for option in ('PrivateNetwork=', 'PrivateMounts=', 'PrivateTmp=', 'ProtectProc=', 'ProtectSystem=', 'ProtectHome='):
             self.assertNotIn(option, unit)
         self.assertEqual(self.commands(), [
             'useradd --system --user-group --no-create-home --shell /usr/sbin/nologin frp-plus-agent',
-            # Only the private files change hands. The directory and the program stay
+            # Only the configuration changes hands. The directory and the program stay
             # with root, so the service cannot replace the program it runs as.
-            f'chown frp-plus-agent:frp-plus-agent {self.home}/agent.token {self.home}/frp.token {self.home}/agent.toml',
+            f'chown frp-plus-agent:frp-plus-agent {native} {plus}',
             'systemctl daemon-reload',
             'systemctl enable --now frp-plus-agent.service',
         ])

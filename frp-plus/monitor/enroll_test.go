@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -68,9 +67,9 @@ func refused(s *Service, token string) bool {
 }
 
 // withFRPS gives the monitor what it has inside a running frps: the port the
-// provider reports and the token read from frpTokenFile at start.
+// provider reports and the login token of that frps.
 func withFRPS(s *Service) {
-	s.frpToken = "frp secret=with/signs"
+	s.cfg.FRPToken = "frp secret=with/signs"
 	s.serverSnapshot.Store(&shared.ServerSnapshot{BindPort: 9737})
 }
 
@@ -206,7 +205,7 @@ func TestReinstallKeyRegistersTheSameNodeOnce(t *testing.T) {
 	}
 
 	status, again := enroll(t, s, key, form)
-	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "9737" || again["frp_token"] != s.frpToken || len(again["token"]) != 43 {
+	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "9737" || again["frp_token"] != s.cfg.FRPToken || len(again["token"]) != 43 {
 		t.Fatalf("reinstall: %d %v", status, again)
 	}
 	// The previous installation is out, the new one is in.
@@ -323,42 +322,5 @@ func TestEnrollmentRefusesWhatItCannotComplete(t *testing.T) {
 	s.invalidateCredentials()
 	if status, _ := enroll(t, s, key, form); status != 503 {
 		t.Fatalf("registered while the control store is unavailable: %d", status)
-	}
-}
-
-func TestFRPTokenFileIsReadAtStart(t *testing.T) {
-	for name, tc := range map[string]struct {
-		content string
-		mode    os.FileMode
-		want    string
-	}{
-		"trimmed":     {"  frp-token\n", 0600, "frp-token"},
-		"empty":       {"\n", 0600, ""},
-		"two lines":   {"a\nb\n", 0600, ""},
-		"world read":  {"frp-token\n", 0644, ""},
-		"not written": {"", 0, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := testControlConfig(t, "node", randomToken())
-			cfg.FRPTokenFile = filepath.Join(filepath.Dir(cfg.DatabaseFile), "frp.token")
-			if tc.mode != 0 {
-				if err := os.WriteFile(cfg.FRPTokenFile, []byte(tc.content), tc.mode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			s, err := Start(context.Background(), cfg)
-			if s != nil {
-				defer s.Close()
-			}
-			if tc.want == "" {
-				if err == nil {
-					t.Fatal("started with an unusable FRP token file")
-				}
-				return
-			}
-			if err != nil || s.frpToken != tc.want {
-				t.Fatal("FRP token not read:", err)
-			}
-		})
 	}
 }

@@ -22,11 +22,12 @@ import ssl
 import sys
 import tempfile
 import time
+import tomllib
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import local
-from smoke import (Bridge, Child, LOOPBACK, PublicAPI, SmokeFailure, assert_redacted,
+from smoke import (Bridge, Child, LOOPBACK, PublicAPI, SmokeFailure, arguments, assert_redacted,
                    child, echo_matches, echo_server, interrupted, port_open,
                    positive_timeout, reserve_port, verify, wait_for, write_private)
 
@@ -64,10 +65,13 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         config = local.settings(root, {"FRP_SERVER_PORT": str(control_port), "FRP_MONITOR_PORT": str(monitor_port),
                                       "FRP_MONITOR_HISTORY_DATA_PATH": "history" if history else "", "FRP_AGENT_NAME": "Smoke public node"})
         folder = local.initialize(root / "runtime", config=config)
-        token_file, database_path = folder / "agent.token", folder / "control.sqlite"
-        token = token_file.read_text().strip()
+        database_path = folder / "data/control.sqlite"
+        server_config, monitor_config = folder / "frps.toml", folder / "frp-plus.toml"
+        agent_plus = tomllib.loads((folder / "frp-plus-agent.toml").read_text())
+        token = agent_plus["token"]
+        frp_token = tomllib.loads(server_config.read_text())["auth"]["token"]
         private_note, private_client_id = "private-smoke-note", "private-smoke-client"
-        hidden = (token, (folder / "frp.token").read_text().strip(), private_note, private_client_id, LOOPBACK, "private-smoke-echo")
+        hidden = (token, frp_token, private_note, private_client_id, LOOPBACK, "private-smoke-echo")
 
         def update(sql, parameters=()):
             with closing(sqlite3.connect(database_path)) as database, database:
@@ -83,10 +87,16 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         for bridge in (telemetry_bridge, frp_bridge):
             bridge.start()
             stack.callback(bridge.stop)
-        server_config = folder / "server.toml"
         replace_private(server_config, f'allowPorts = [{{single={remote_port}}}]\n' + server_config.read_text())
-        base_agent = (folder / "agent.toml").read_text().replace('clientID = "local-demo"', f'clientID = "{private_client_id}"')
-        base_agent = base_agent.replace(f':{monitor_port}/agent/v1/ws', f':{telemetry_bridge.port}/agent/v1/ws')
+        base_agent = (folder / "frpc.toml").read_text().replace('clientID = "local-demo"', f'clientID = "{private_client_id}"')
+
+        def telemetry_config(name, bearer):
+            path = folder / name
+            text = (folder / "frp-plus-agent.toml").read_text().replace(token, bearer)
+            write_private(path, text.replace(f':{monitor_port}/agent/v1/ws', f':{telemetry_bridge.port}/agent/v1/ws'))
+            return path
+
+        plus_config = telemetry_config("telemetry.toml", token)
 
         def agent_config(name, port, proxy=False):
             path = folder / name
@@ -94,19 +104,19 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             if proxy:
                 text += f'\n[[proxies]]\nname = "private-smoke-echo"\ntype = "tcp"\nlocalIP = "{LOOPBACK}"\nlocalPort = {echo_port}\nremotePort = {remote_port}\n'
             write_private(path, text)
-            verify(agent, path, "monitor agent configuration", timeout)
+            verify(agent, path, "monitor agent configuration", timeout, plus_config)
             return path
 
-        failed_config = agent_config("agent-unavailable.toml", refused_port)
-        empty_config = agent_config("agent-empty.toml", frp_bridge.port)
-        client_config = agent_config("agent-tunnel.toml", frp_bridge.port, True)
-        verify(monitor, server_config, "monitor server configuration", timeout)
+        failed_config = agent_config("frpc-unavailable.toml", refused_port)
+        empty_config = agent_config("frpc-empty.toml", frp_bridge.port)
+        client_config = agent_config("frpc-tunnel.toml", frp_bridge.port, True)
+        verify(monitor, server_config, "monitor server configuration", timeout, monitor_config)
         control_socket.close()
         monitor_socket.close()
-        api = PublicAPI(monitor_port, folder / "local.crt")
+        api = PublicAPI(monitor_port, folder / "data/local.crt")
 
         def launch_server():
-            instance = stack.enter_context(child("monitor", [str(monitor), "-c", str(server_config)], folder))
+            instance = stack.enter_context(child("monitor", [str(monitor), *arguments(server_config, monitor_config)], folder))
             wait_for("FRP and monitoring listeners", lambda: port_open(control_port) and port_open(monitor_port), (instance,), timeout)
             return instance
 
@@ -118,7 +128,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             return api.node()["session"] == "offline"
 
         def launch_agent(server):
-            instance = stack.enter_context(child("agent", [str(agent), "-c", str(client_config)], folder))
+            instance = stack.enter_context(child("agent", [str(agent), *arguments(client_config, plus_config)], folder))
             wait_for("FRP tunnel", lambda: echo_matches(remote_port), (server, instance), timeout)
             wait_for("fresh monitoring", online, (server, instance), timeout)
             return instance
@@ -161,12 +171,12 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             raise SmokeFailure("embedded public page or CSP is missing")
         print("PASS monitor: numeric node, private TLS, GitHub-only login and static/public access rules", flush=True)
 
-        with child("FRP unavailable agent", [str(agent), "-c", str(failed_config)], folder) as failed:
+        with child("FRP unavailable agent", [str(agent), *arguments(failed_config, plus_config)], folder) as failed:
             wait_for("monitoring before first FRP login", online, (server, failed), timeout)
         # Each short-lived agent must be seen leaving, so the next "online" is
         # the next agent's own session and not the previous one's.
         wait_for("monitoring ends with the agent", offline, (server,), timeout)
-        with child("no-proxy agent", [str(agent), "-c", str(empty_config)], folder) as empty:
+        with child("no-proxy agent", [str(agent), *arguments(empty_config, plus_config)], folder) as empty:
             wait_for("monitoring without proxies", online, (server, empty), timeout)
         wait_for("monitoring ends with the agent", offline, (server,), timeout)
         remote_socket.close()
@@ -176,7 +186,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         initial = api.history()
         if initial["storage"]["state"] != ("ready" if history else "disabled"):
             raise SmokeFailure("optional history state mismatch")
-        if not history and (folder / "history").exists():
+        if not history and (folder / "data/history").exists():
             raise SmokeFailure("disabled history created a TSDB directory")
         # Linux automatic-interface samples establish a durable baseline; macOS
         # intentionally exposes unsupported network fields.
@@ -224,7 +234,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             raise SmokeFailure("rotated credential remains authorized")
         exercise_tunnel(1, remote_port, (server, client))
         stop_cleanly(client)
-        replace_private(token_file, rotated + "\n")
+        plus_config = telemetry_config("telemetry-rotated.toml", rotated)
         client = launch_agent(server)
         assert_redacted(api.snapshot(), hidden + (rotated,))
         print("PASS monitor: SQLite credential rotation revokes old monitoring access while FRP continues", flush=True)
@@ -253,20 +263,19 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
 
         wait_for("installation key registers a node", register, (server, client), timeout)
         if (answer != {"id": "2", "token": answer.get("token"), "client_id": "node-2", "frp_port": str(control_port),
-                       "frp_token": (folder / "frp.token").read_text().strip()}
+                       "frp_token": frp_token}
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", answer["token"])):
             raise SmokeFailure("registration answer does not carry the node's own token and the FRP access")
-        write_private(folder / "registered.token", answer["token"] + "\n")
-        registered_config = folder / "agent-registered.toml"
+        registered_plus = telemetry_config("telemetry-registered.toml", answer["token"])
+        registered_config = folder / "frpc-registered.toml"
         write_private(registered_config, base_agent.replace(f'clientID = "{private_client_id}"', f'clientID = "{answer["client_id"]}"')
-                      .replace(f'serverPort = {control_port}\n', f'serverPort = {frp_bridge.port}\n')
-                      .replace(str(token_file), str(folder / "registered.token")))
-        verify(agent, registered_config, "registered agent configuration", timeout)
+                      .replace(f'serverPort = {control_port}\n', f'serverPort = {frp_bridge.port}\n'))
+        verify(agent, registered_config, "registered agent configuration", timeout, registered_plus)
 
         def registered_session():
             return {node["id"]: node["session"] for node in api.snapshot()["nodes"]}.get("2")
 
-        with child("registered agent", [str(agent), "-c", str(registered_config)], folder) as registered:
+        with child("registered agent", [str(agent), *arguments(registered_config, registered_plus)], folder) as registered:
             wait_for("registered node comes online", lambda: registered_session() == "online", (server, client, registered), timeout)
         assert_redacted(api.snapshot(), hidden + (rotated, key, answer["token"]))
         update("DELETE FROM nodes WHERE id=2")
@@ -276,9 +285,9 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         # Only optional TSDB initialization may degrade. A control DB failure is
         # covered separately because that database is mandatory.
         stop_cleanly(client, server)
-        broken = folder / "invalid-history"
+        broken = folder / "data/invalid-history"
         write_private(broken, "not a directory\n")
-        replace_private(server_config, re.sub(r'^historyDataPath = .*$', f'historyDataPath = {json.dumps(str(broken))}', server_config.read_text(), flags=re.MULTILINE))
+        replace_private(monitor_config, re.sub(r'^historyDataPath = .*$', f'historyDataPath = {json.dumps(str(broken))}', monitor_config.read_text(), flags=re.MULTILINE))
         server = launch_server()
         client = launch_agent(server)
         if api.history()["storage"]["state"] != "degraded":

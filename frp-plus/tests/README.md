@@ -70,7 +70,7 @@ python3 tests/frp_smoke.py \
 ```
 
 原版二进制必须来自 `upstream.lock` 固定 commit，未经 Overlay 或监控补丁，并保留
-原生 Dashboard。矩阵覆盖增强/增强、原版/增强、增强/原版三种组合，各测 wire v1/v2
+原生 Dashboard。先用原版两端校验初始化工具生成的 `frps.toml` 和 `frpc.toml`，确认原生配置里没有专用设置。矩阵覆盖增强/增强、原版/增强、增强/原版三种组合，各测 wire v1/v2
 的 TCP、UDP、HTTP 虚拟主机和 STCP visitor。关闭监控的增强版不能冒充原版。
 `build_original.py` 从固定 Git archive 独立构建，记录源码、工具链、双 Dashboard 与产物
 摘要，构建前后检查源码未变更。互通脚本默认读取原版二进制同目录 `BUILD.json`，

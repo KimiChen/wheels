@@ -29,8 +29,8 @@ frp-plus 在固定的 [FRP v0.72.1](upstream.lock) 上提供独立主机监控�
 python3 scripts/frp.py build --native
 python3 scripts/local.py init
 B="$PWD/dist/darwin-arm64"
-"$B/frp-plus-server" -c data/local/server.toml
-"$B/frp-plus-agent" -c data/local/agent.toml
+"$B/frp-plus-server" -c data/local/frps.toml --plus-config data/local/frp-plus.toml
+"$B/frp-plus-agent" -c data/local/frpc.toml --plus-config data/local/frp-plus-agent.toml
 ```
 
 两个程序各占一个终端。示例路径以 Apple Silicon 为例，其他机器换成 `build --native` 返回的目录。
@@ -38,7 +38,7 @@ B="$PWD/dist/darwin-arm64"
 数字 ID 节点、独立 FRP/监控凭据和 30 天回环证书。agent 显式信任该证书，不修改系统
 信任。浏览器信任由使用者配置。`Ctrl-C` 结束进程，保留配置和数据。证书过期后在新目录重新初始化。
 
-已有目录不覆盖。可用 `--directory data/demo` 新建安装，启动时把 `-c` 指向该目录下的两份配置。
+已有目录不覆盖。可用 `--directory data/demo` 新建安装，启动时换成该目录下的四份配置。
 初始化加 `--http` 可选择回环明文开发。
 macOS 可验证连接和页面，Linux 专属采集字段显示未知。
 
@@ -48,16 +48,26 @@ macOS 可验证连接和页面，Linux 专属采集字段显示未知。
 
 ## 配置与管理
 
-两端分别共用 FRP 的单一配置文件，通过 `-c` 加载，支持 TOML/YAML/JSON。
-监控使用 `monitor` / `telemetry` 段，运行时环境变量通过 FRP 模板显式引用。
-二进制不自动加载 `.env`，启动配置修改后重启。规则和完整示例见
-[主控配置](monitor/README.md#配置加载)、[Agent 配置](agent/README.md)。
+每个程序有两份配置，原生 FRP 的设置和 frp-plus 自己的设置分开存放：
+
+| 程序 | 原生配置（`-c`） | 专用配置（`--plus-config`） |
+|---|---|---|
+| `frp-plus-server` | `frps.toml`，与官方 frps 的写法完全相同 | `frp-plus.toml`，监控监听、控制库、历史和 GitHub 登录 |
+| `frp-plus-agent` | `frpc.toml`，与官方 frpc 的写法完全相同，隧道加在这里 | `frp-plus-agent.toml`，监控地址、节点令牌、网卡筛选和出口地址查询 |
+
+- 原生配置可以直接交给同版本的官方 frps / frpc 使用。专用设置写进原生配置，或原生设置写进专用配置，都会被当作未知字段拒绝启动。
+- 不带 `--plus-config` 时没有监控，程序等同于原生 frps / frpc。
+- 密钥直接写在配置里，没有另外的密钥文件：FRP token 是原生配置的 `auth.token`，节点令牌和 GitHub Client Secret 在专用配置里。专用配置的权限必须是 0600 或 0640，否则拒绝启动。
+- 两份配置都支持 TOML/YAML/JSON，运行时环境变量通过 FRP 模板显式引用。二进制不自动加载 `.env`。
+- 主控的两份配置和节点的专用配置修改后要重启。节点的 `frpc.toml` 沿用原生 reload。
+
+完整示例见[主控配置](monitor/README.md#启动配置)、[Agent 配置](agent/README.md)。
 
 - 主控 `databaseFile` 指向私有目录中的 SQLite 控制库。
 - `historyDataPath` 留空关闭历史，非空即启用内嵌 VictoriaMetrics。`retentionDays`
   默认 7 天，允许 1–365 天，无额外进程或端口。
-- `/admin/` 使用 GitHub OAuth。配置 `githubClientID`、`githubClientSecretFile`、`githubCallbackURL`、`githubAdminIDs` 四项，或全部留空停用管理登录。回调路径固定为 `/api/admin/v1/auth/github/callback`。Secret 放在 0600 文件。
-- `githubAdminIDs` 是 1 至 32 个互异的正整数，填写已核验的 GitHub 数字账户 ID。登录名仅供显示。初始化工具使用 `FRP_GITHUB_ADMIN_IDS`，以英文逗号分隔。已有安装直接修改私有 `server.toml` 并重启。
+- `/admin/` 使用 GitHub OAuth。在 `frp-plus.toml` 配置 `githubClientID`、`githubClientSecret`、`githubCallbackURL`、`githubAdminIDs` 四项，或全部留空停用管理登录。回调路径固定为 `/api/admin/v1/auth/github/callback`。
+- `githubAdminIDs` 是 1 至 32 个互异的正整数，填写已核验的 GitHub 数字账户 ID。登录名仅供显示。初始化工具使用 `FRP_GITHUB_ADMIN_IDS`，以英文逗号分隔。已有安装直接修改 `frp-plus.toml` 并重启。
 - 节点是否公开由一个开关控制。公开的节点连同套餐用量和已填写的费用、到期时间、续费说明一起公开。公开快照另含允许的主机指标、硬件概况和公开备注。私有备注、IP、主机名、凭据、代理明细和连接事件限于所属地域的管理端。公开备注、名称、费用和续费说明也需自行脱敏。
 
 ### 管理页
@@ -72,7 +82,7 @@ macOS 可验证连接和页面，Linux 专属采集字段显示未知。
 
 ### 转发与观测
 
-设备使用原生 `[[proxies]]`、`[[visitors]]`、`includes` 或原生 Store。通过 `frp-plus-agent verify -c /path/to/agent.toml` 校验，按原生运行方式 reload 或重启。监控配置需重启进程。原生 Dashboard 的权限和写入能力仍由上游配置决定。
+设备使用原生 `[[proxies]]`、`[[visitors]]`、`includes` 或原生 Store。它们写在 `frpc.toml` 里，通过 `frp-plus-agent verify -c /path/to/frpc.toml` 校验，按原生运行方式 reload 或重启。专用配置需重启进程。原生 Dashboard 的权限和写入能力仍由上游配置决定。
 
 主机按监控令牌识别。Agent 的上报不带 frpc 的连接状态和代理数量，节点页面也不显示这些。FRP 的连接和代理信息只来自本进程的 frps 注册表，按 `serverID`、`user`、`clientID` 区分客户端。缺少原生 `clientID` 时使用临时运行标识，重连后可能改变。不会按名称或 IP 推断节点归属。
 
@@ -84,7 +94,7 @@ macOS 可验证连接和页面，Linux 专属采集字段显示未知。
 ## 节点出口地址
 
 管理页显示每个节点的出口 IPv4 和出口 IPv6，即节点访问外部服务时对方看到的地址。
-Agent 的 `[telemetry.publicIP] enabled = true` 显式开启独立 HTTPS 查询，缺省或关闭时
+在 `frp-plus-agent.toml` 的 `[publicIP]` 里写 `enabled = true` 才开启独立 HTTPS 查询，缺省或关闭时
 不请求外部服务，对应节点显示 `—`。IPv4、IPv6 分别连接和退避，正常间隔 30 分钟并有
 ±10% 随机偏移。单次请求 5 秒、一轮 10 秒，这些时间是固定值，可配置的只有查询源。
 使用系统 CA、禁止环境代理和重定向，查询不携带监控凭据。原生启动配置改变后需要重启。
@@ -141,7 +151,7 @@ Max 对整周期累计收发取较大值。手工校准不改原始 RX/TX、今�
 旧版的节点、令牌、套餐账本和历史不带到新版。旧库只能用旧程序查阅。
 
 1. 停掉旧服务，把旧程序、服务单元、配置、凭据、SQLite 和历史目录整套移到别处保留。
-2. 按[服务端初始化](packaging/README.md#服务端初始化)用新版发布包建立新的运行目录。配置、控制库、FRP 认证材料和证书引用都由初始化工具重新生成，不沿用旧文件。
+2. 按[服务端初始化](packaging/README.md#服务端初始化)用新版发布包生成新的配置和数据目录。配置、控制库、FRP 认证材料和证书引用都由初始化工具重新生成，不沿用旧文件。
 3. 在节点管理中生成安装命令，逐台按[节点接入](packaging/README.md#节点接入)重新安装，节点上的旧 Agent 先停掉并移走。节点程序从主控的 `/install/` 下载，和主控出自同一个发布包。
 4. 校验管理员登录、节点首报、公开开关、套餐数值、历史、实际业务转发和连接事件。
 5. 需要退回时停掉新进程，把第 1 步保留的整套旧目录和旧程序放回原处。旧程序不能打开 v15 库。
@@ -230,12 +240,12 @@ curl -fsSL https://hk.example.invalid/install/agent.sh | sudo sh -s -- https://h
 
 - 安装密钥每个地域一把，长期有效，可以在多台设备上反复使用。它只能注册新节点，读不到监控数据，也不能冒充已有节点。泄露或人员变动时在管理页重新生成，旧密钥立即失效，已接入的节点不受影响。
 - 已有的节点失联、卸载过或要换机器时，在节点详情里生成重装命令，装好后仍是原来的编号，设置、套餐账本和历史都保留。重装命令只对这一个节点有效，一小时内可用，只能用一次。
-- 注册的回复里带着本地域的 FRP token，和每台已接入的设备拿到的是同一份。拿到安装密钥的人因此也能在本地域的 frps 上登录和开隧道。安装密钥泄露后，除了重新生成，还要核对节点列表里有没有不认识的节点，并决定是否更换 FRP token；更换后所有节点的 `frp.token` 都要更新。
+- 注册的回复里带着本地域的 FRP token，和每台已接入的设备拿到的是同一份。拿到安装密钥的人因此也能在本地域的 frps 上登录和开隧道。安装密钥泄露后，除了重新生成，还要核对节点列表里有没有不认识的节点，并决定是否更换 FRP token；更换后所有节点 `frpc.toml` 里的 `auth.token` 都要更新。
 - 每台设备有自己的节点令牌，在节点详情里单独轮换或撤销。
 - 新节点的名称是设备的主机名，默认公开，装好后主机名就出现在公开页上。主机名不适合公开的设备，安装前先改主机名，或装好后立即在节点详情里改名、改为私有。
-- `clientID` 是 `node-<节点编号>`，在本地域内唯一且稳定，重连后历史连续。隧道按原生 FRP 语法加在生成的配置里。
+- `clientID` 是 `node-<节点编号>`，在本地域内唯一且稳定，重连后历史连续。隧道按原生 FRP 语法加在 `frpc.toml` 里。
 
-生成的配置如下，域名、端口和编号以实际为准：
+生成的两份配置如下，域名、端口和编号以实际为准。`/opt/frp-plus-agent/frpc.toml`：
 
 ```toml
 serverAddr = "hk.example.invalid"
@@ -243,13 +253,14 @@ serverPort = 9737
 clientID = "node-12"
 loginFailExit = false
 auth.method = "token"
-auth.tokenSource.type = "file"
-auth.tokenSource.file.path = "/opt/frp-plus-agent/frp.token"
+auth.token = "<本地域的 FRP token>"
+```
 
-[telemetry]
-enabled = true
+`/opt/frp-plus-agent/frp-plus-agent.toml`：
+
+```toml
 endpoint = "wss://hk.example.invalid/agent/v1/ws"
-tokenFile = "/opt/frp-plus-agent/agent.token"
+token = "<这个节点的令牌>"
 ```
 
 `loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集面向 Linux amd64 和 arm64。
@@ -296,7 +307,7 @@ Overview 默认每 5 秒从每个主控的 `/api/public/v1/nodes` 读取公开�
 | GitHub | 身份可信 | OAuth 回调 | state、PKCE、数字 ID 白名单 | 会话对应一个已授权的账户 |
 | 地域主控，从 Overview 看 | 不可信 | Overview 读取快照处 | TLS、快照结构、节点编号范围、公开字段投影 | 合并后的节点编号不冲突，字段都是公开字段。主控可能失联或重发旧快照 |
 | 反向代理 nginx | 可信 | 无 | 主控不读取转发头，没有来自反代的输入需要校验 | 公网部署时主控只监听回环，按来源限流由 nginx 完成 |
-| 本机文件系统：配置、密钥文件、控制库、历史目录、证书 | 可信，服务账户独占 | 进程启动时 | 密钥文件和数据目录的权限，用来发现部署失误 | 运行期间不被他人改写。库里的数据都是本程序写入的 |
+| 本机文件系统：配置（含密钥）、控制库、历史目录、证书 | 可信，只有 root 和服务账户能读 | 进程启动时 | 专用配置和数据目录的权限，用来发现部署失误 | 运行期间不被他人改写。库里的数据都是本程序写入的 |
 | 运维者和运维脚本 | 可信 | 脚本参数、`verify` | 防误操作：格式、路径、备份校验和 | 参数表达的就是运维者的意图 |
 | 同进程的原生 frps / frpc | 可信 | 无 | 无 | 快照可能暂时取不到 |
 | 构建输入：上游 FRP、Go 模块、npm 包 | 按内容摘要信任 | 构建时 | 固定提交、`go.sum`、`package-lock.json` | 通过摘要校验的源码即预期源码 |

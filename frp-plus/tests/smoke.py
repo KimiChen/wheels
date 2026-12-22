@@ -464,9 +464,9 @@ def make_configs(
         'log.level = "info"\n'
         'log.disablePrintColor = true\n'
     )
-    server = directory / "server.toml"
-    no_proxy = directory / "agent-empty.toml"
-    tcp = directory / "agent-tcp.toml"
+    server = directory / "frps.toml"
+    no_proxy = directory / "frpc-empty.toml"
+    tcp = directory / "frpc-tcp.toml"
     server_config = (
         f'bindAddr = "{LOOPBACK}"\n'
         f'proxyBindAddr = "{LOOPBACK}"\n'
@@ -503,8 +503,13 @@ def make_configs(
     return server, no_proxy, tcp
 
 
-def verify(binary: Path, config: Path, label: str, timeout: float) -> None:
-    with child(label, [str(binary), "verify", "-c", str(config)], config.parent) as check:
+def arguments(config: Path, plus: Path | None = None) -> list[str]:
+    """The native configuration and, when monitoring is on, the one of frp-plus."""
+    return ["-c", str(config)] + (["--plus-config", str(plus)] if plus else [])
+
+
+def verify(binary: Path, config: Path, label: str, timeout: float, plus: Path | None = None) -> None:
+    with child(label, [str(binary), "verify", *arguments(config, plus)], config.parent) as check:
         try:
             code = check.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired as exc:

@@ -82,19 +82,11 @@ func newAdmin(cfg shared.MonitorConfig) (*adminState, error) {
 	if cfg.GitHubClientID == "" {
 		return nil, nil
 	}
-	data, err := shared.ReadPrivateFile(cfg.GitHubClientSecretFile, 4096)
-	if err != nil {
-		return nil, errors.New("GitHub client secret unavailable")
-	}
-	secret := strings.TrimSpace(string(data))
-	if len(secret) < 8 || len(secret) > 256 || strings.ContainsAny(secret, "\x00\r\n\t ") {
-		return nil, errors.New("invalid GitHub client secret")
-	}
 	seal, err := newOAuthSeal()
 	if err != nil {
 		return nil, errors.New("OAuth cookie key unavailable")
 	}
-	g := &githubAuth{clientID: cfg.GitHubClientID, secret: secret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, seal: seal, exchanges: make(chan struct{}, maxOAuthExchanges), client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	g := &githubAuth{clientID: cfg.GitHubClientID, secret: cfg.GitHubClientSecret, callback: cfg.GitHubCallbackURL, allowed: map[int64]bool{}, seal: seal, exchanges: make(chan struct{}, maxOAuthExchanges), client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for _, id := range cfg.GitHubAdminIDs {
 		g.allowed[id] = true
 	}

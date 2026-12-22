@@ -11,7 +11,7 @@ diff --git a/cmd/frps/root.go b/cmd/frps/root.go
  
  	"github.com/spf13/cobra"
  
-@@ -129,6 +131,12 @@
+@@ -143,6 +145,12 @@
  		return err
  	}
  	log.Infof("frps started successfully")

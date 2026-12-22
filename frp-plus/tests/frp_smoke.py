@@ -28,7 +28,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import local
 
-from smoke import (LOOPBACK, PAYLOAD, SmokeFailure, child, child_environment,
+from smoke import (LOOPBACK, PAYLOAD, SmokeFailure, arguments, child, child_environment,
                    echo_matches, echo_server, interrupted, port_open,
                    positive_timeout, reserve_port, verify, wait_for, write_private)
 from build_original import verify_original_binaries, frp as original_pipeline
@@ -124,16 +124,19 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
         token, monitor_token, secret = secrets.token_hex(32), secrets.token_urlsafe(32), secrets.token_hex(32)
         common = (f'auth.method = "token"\nauth.token = "{token}"\n'
                   'log.to = "console"\nlog.level = "info"\nlog.disablePrintColor = true\n')
-        database, token_file = directory / "control.sqlite", directory / "agent.token"
+        database = directory / "control.sqlite"
         local.control_database(database, node_name="Protocol test", token=monitor_token)
-        write_private(token_file, monitor_token + "\n")
         server_config, agent_config, visitor_config = [directory / name for name in ("frps.toml", "frpc.toml", "visitor.toml")]
         text = (f'bindAddr = "{LOOPBACK}"\nproxyBindAddr = "{LOOPBACK}"\nbindPort = {control_port}\n'
                 f'vhostHTTPPort = {http_port}\nallowPorts = [{{single={remote_port}}},{{single={udp_remote}}}]\n' + common)
-        if enhanced_server:
-            text += (f'\n[monitor]\nenabled = true\nbindAddr = "{LOOPBACK}"\nbindPort = {monitor_port}\n'
-                     f'serverID = "protocol"\ndatabaseFile = {json.dumps(str(database))}\n')
         write_private(server_config, text)
+        # The native files are the same for both kinds of program. Only the
+        # enhanced one is given a second file, for what frp-plus adds.
+        server_plus = agent_plus = None
+        if enhanced_server:
+            server_plus = directory / "frp-plus.toml"
+            write_private(server_plus, f'bindAddr = "{LOOPBACK}"\nbindPort = {monitor_port}\n'
+                          f'serverID = "protocol"\ndatabaseFile = {json.dumps(str(database))}\n')
         client_common = (f'serverAddr = "{LOOPBACK}"\nserverPort = {control_port}\nuser = ""\n'
                          'loginFailExit = false\ntransport.protocol = "tcp"\ntransport.tls.enable = true\n'
                          f'transport.wireProtocol = "{wire}"\n' + common)
@@ -141,8 +144,9 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
         if enhanced_agent:
             # When the server is original this endpoint remains refused. FRP
             # must still forward while independent monitoring keeps retrying.
-            text += (f'\n[telemetry]\nenabled = true\nendpoint = "ws://{LOOPBACK}:{monitor_port}/agent/v1/ws"\n'
-                     f'tokenFile = {json.dumps(str(token_file))}\nallowInsecureLoopback = true\n')
+            agent_plus = directory / "frp-plus-agent.toml"
+            write_private(agent_plus, f'endpoint = "ws://{LOOPBACK}:{monitor_port}/agent/v1/ws"\n'
+                          f'token = "{monitor_token}"\nallowInsecureLoopback = true\n')
         text += (f'\n[[proxies]]\nname = "echo"\ntype = "tcp"\nlocalIP = "{LOOPBACK}"\nlocalPort = {tcp_local}\nremotePort = {remote_port}\n'
                  f'\n[[proxies]]\nname = "datagram"\ntype = "udp"\nlocalIP = "{LOOPBACK}"\nlocalPort = {udp_local}\nremotePort = {udp_remote}\n'
                  f'\n[[proxies]]\nname = "web"\ntype = "http"\nlocalIP = "{LOOPBACK}"\nlocalPort = {http_local}\ncustomDomains = ["smoke.invalid"]\n'
@@ -151,16 +155,16 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
         write_private(visitor_config, client_common + 'clientID = "visitor-client"\n' +
                       f'\n[[visitors]]\nname = "private-visitor"\ntype = "stcp"\nserverName = "private-echo"\n'
                       f'secretKey = "{secret}"\nbindAddr = "{LOOPBACK}"\nbindPort = {visitor_port}\n')
-        for binary, config in ((server, server_config), (agent, agent_config), (agent, visitor_config)):
-            verify(binary, config, f"{label} {wire} configuration", timeout)
+        for binary, config, plus in ((server, server_config, server_plus), (agent, agent_config, agent_plus), (agent, visitor_config, None)):
+            verify(binary, config, f"{label} {wire} configuration", timeout, plus)
         for reserved in reservations:
             reserved.close()
         udp_reservation.close()
-        service = stack.enter_context(child(label + " server", [str(server), "-c", str(server_config)], directory))
+        service = stack.enter_context(child(label + " server", [str(server), *arguments(server_config, server_plus)], directory))
         wait_for("FRP control listener", lambda: port_open(control_port), (service,), timeout)
         if enhanced_server:
             wait_for("monitor listener", lambda: port_open(monitor_port), (service,), timeout)
-        client = stack.enter_context(child(label + " agent", [str(agent), "-c", str(agent_config)], directory))
+        client = stack.enter_context(child(label + " agent", [str(agent), *arguments(agent_config, agent_plus)], directory))
         visitor = stack.enter_context(child(label + " visitor", [str(agent), "-c", str(visitor_config)], directory))
         processes = (service, client, visitor)
         for protocol, check in (("TCP", lambda: echo_matches(remote_port)),
@@ -171,6 +175,16 @@ def run_pair(agent: Path, server: Path, label: str, wire: str, enhanced_agent: b
         for process in processes:
             process.ensure_running()
         print(f"PASS {label} {wire}: TCP/UDP/HTTP/STCP payloads", flush=True)
+
+
+def verify_native_files(agent: Path, server: Path, timeout: float) -> None:
+    """The native files the tools write hold nothing the original programs refuse."""
+    with tempfile.TemporaryDirectory(prefix="frp-plus-native-") as temporary:
+        root = Path(temporary).resolve()
+        folder = local.initialize(root / "runtime", plain_http=True, config=local.settings(root, {}))
+        verify(server, folder / "frps.toml", "generated frps.toml with the original frps", timeout)
+        verify(agent, folder / "frpc.toml", "generated frpc.toml with the original frpc", timeout)
+    print("PASS original programs accept the generated frps.toml and frpc.toml", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -197,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     if not is_original(original_agent) or not is_original(original_server):
         raise SmokeFailure("upstream inputs are enhanced binaries; build exact original archive separately")
     print(f"PASS original provenance: {provenance['upstream']['commit']}; local manifest and binary hashes match", flush=True)
+    verify_native_files(original_agent, original_server, args.timeout)
     for wire in dict.fromkeys(args.wire or ("v1", "v2")):
         run_pair(agent, server, "enhanced-to-enhanced", wire, True, True, args.timeout)
         run_pair(original_agent, server, "original-to-enhanced", wire, False, True, args.timeout)

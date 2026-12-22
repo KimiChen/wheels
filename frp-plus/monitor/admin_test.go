@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,12 +20,8 @@ func testAdmin(t *testing.T) (*Service, string, string) {
 	t.Helper()
 	agentToken := randomToken()
 	cfg := testControlConfig(t, "Public name", agentToken)
-	secret := filepath.Join(filepath.Dir(cfg.DatabaseFile), "github.secret")
-	if err := os.WriteFile(secret, []byte("synthetic-oauth-secret"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	cfg.GitHubClientID = "synthetic-client"
-	cfg.GitHubClientSecretFile = secret
+	cfg.GitHubClientSecret = "synthetic-oauth-secret"
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
 	cfg.GitHubAdminIDs = []int64{42}
 	s, err := Start(context.Background(), cfg)

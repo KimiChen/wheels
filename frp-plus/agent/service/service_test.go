@@ -62,12 +62,10 @@ func fixtures(t *testing.T) *fakeSampler {
 }
 func testConfig(t *testing.T) shared.AgentConfig {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "token")
-	token := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	if err := os.WriteFile(path, []byte(token+"\n"), 0600); err != nil {
-		t.Fatal(err)
+	return shared.AgentConfig{
+		Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", AllowInsecureLoopback: true,
+		Token: base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
 	}
-	return shared.AgentConfig{Enabled: true, TokenFile: path, AllowInsecureLoopback: true}
 }
 
 // answerHello accepts a session the way a monitor does: the request id comes
@@ -186,9 +184,7 @@ func TestClientRejectsUntrustedTLS(t *testing.T) {
 func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 	cfg := testConfig(t)
 	dir := t.TempDir()
-	tokenData, _ := os.ReadFile(cfg.TokenFile)
-	token := strings.TrimSpace(string(tokenData))
-	digest := sha256.Sum256([]byte(token))
+	digest := sha256.Sum256([]byte(cfg.Token))
 	os.Chmod(dir, 0700)
 	database := filepath.Join(dir, "control.sqlite")
 	db, err := control.Open(control.Config{Path: database})
@@ -296,13 +292,8 @@ func TestSlowSamplingStillHeartbeats(t *testing.T) {
 		t.Fatal("heartbeat coupled to slow metric interval")
 	}
 }
-func TestTokenPermissionsAndCloseDuringOutage(t *testing.T) {
+func TestCloseDuringOutage(t *testing.T) {
 	cfg := testConfig(t)
-	os.Chmod(cfg.TokenFile, 0644)
-	if _, err := readToken(cfg.TokenFile); err == nil {
-		t.Fatal("insecure token mode accepted")
-	}
-	os.Chmod(cfg.TokenFile, 0600)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
 	s, err := start(context.Background(), cfg, fixtures(t))
 	if err != nil {

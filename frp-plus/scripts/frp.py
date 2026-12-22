@@ -377,7 +377,7 @@ class Pipeline:
                 if license_path.name in license_names:
                     payload["licenses/" + license_path.relative_to(license_dir).as_posix()] = license_path.read_bytes()
             payload["README.txt"] = ("frp-plus P4: " + BASELINE + ".\nThese executables retain native frpc/frps CLI and configuration.\n"
-                                      "Monitoring is opt-in via [telemetry]/[monitor]; use private credentials and verified TLS.\n"
+                                      "Monitoring is opt-in via --plus-config; use private credentials and verified TLS.\n"
                                       "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
                                       "frp-plus-overview is a separate read-only page merging the public data of several monitors.\n"
                                       "Nodes install frp-plus-agent with install/agent.sh, served by the monitor's reverse proxy.\n"

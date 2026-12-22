@@ -21,19 +21,16 @@ import tempfile
 import time
 import tomllib
 
-from local import (private, read_private, settings, control_database, github_config,
-                   _history_directory, toml_value, render_auth, render_monitor,
-                   installation_metadata, new_directory)
+from local import (SERVER_CONFIGS, AGENT_CONFIGS, DATA_FILES, private, read_private, settings, control_database,
+                   _history_directory, toml_value, render_auth, render_monitor, new_directory)
 
-FILES = frozenset(('server.toml', 'agent.toml', 'github.secret', 'frp.token', 'agent.token',
-                   'local.crt', 'local.key', 'tls.crt', 'tls.key',
-                   'installation.json', 'control.sqlite'))
+DATABASE = 'data/control.sqlite'
+FILES = frozenset((*SERVER_CONFIGS, *AGENT_CONFIGS, *('data/' + name for name in DATA_FILES)))
 MAX_FILE = 1024 * 1024 * 1024
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
 DATABASE_IDENTITY = ((1179798836,), (15,))
-PATH_KEYS = frozenset(('path', 'tokenFile', 'caFile', 'certFile', 'keyFile', 'frpTokenFile',
-                       'githubClientSecretFile', 'databaseFile', 'historyDataPath'))
+PATH_KEYS = frozenset(('caFile', 'certFile', 'keyFile', 'databaseFile', 'historyDataPath'))
 
 
 def absolute_path(value):
@@ -43,7 +40,7 @@ def absolute_path(value):
 def private_directory(value):
     path = absolute_path(value)
     if not path.is_dir() or stat.S_IMODE(path.stat().st_mode) != 0o700:
-        raise ValueError('runtime directory must exist with mode 0700')
+        raise ValueError(f'{path} must be a directory with mode 0700')
     return path
 
 
@@ -61,60 +58,88 @@ def server_init(args):
     cert = read_private(args.tls_cert)
     key = read_private(args.tls_key)
     def write(stage, final):
-        private(stage / 'frp.token', secrets.token_hex(32) + '\n')
-        control_database(stage / 'control.sqlite')
-        oauth = github_config(config, stage, final)
-        private(stage / 'tls.crt', cert.decode('utf-8'))
-        private(stage / 'tls.key', key.decode('utf-8'))
+        data = stage / 'data'
+        data.mkdir(mode=0o700)
+        control_database(data / 'control.sqlite')
+        private(data / 'tls.crt', cert.decode('utf-8'))
+        private(data / 'tls.key', key.decode('utf-8'))
         # Verify the exact bytes being installed, even if a certificate renewal
         # replaced the original paths after read_private returned.
         import ssl
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(stage / 'tls.crt', stage / 'tls.key')
-        private(stage / 'server.toml', f'bindAddr = {toml_value(address)}\nbindPort = {config["FRP_SERVER_PORT"]}\n'
-                + render_auth(final) + render_monitor(config, final, bind=address, server_id=args.server_id,
-                    cert_file="tls.crt", key_file="tls.key", oauth=oauth))
-        private(stage / 'installation.json', installation_metadata(['server']))
-    return new_directory(absolute_path(args.directory), write)
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(data / 'tls.crt', data / 'tls.key')
+        private(stage / 'frps.toml', f'bindAddr = {toml_value(address)}\nbindPort = {config["FRP_SERVER_PORT"]}\n'
+                + render_auth(secrets.token_hex(32)))
+        private(stage / 'frp-plus.toml', render_monitor(config, final / 'data', bind=address, server_id=args.server_id,
+                    cert_file="tls.crt", key_file="tls.key"))
+    return add_to_directory(absolute_path(args.directory), write)
+
+
+def add_to_directory(directory, write):
+    """Write an installation into a directory that may already hold the programs.
+
+    Everything is written aside first. A name that is taken stops the run before
+    anything is moved, so an existing installation is never touched."""
+    if not directory.exists():
+        return new_directory(directory, write)
+    stage = Path(tempfile.mkdtemp(prefix='.frp-init-', dir=directory))
+    moved = []
+    try:
+        write(stage, directory)
+        names = sorted(path.name for path in stage.iterdir())
+        for name in names:
+            if os.path.lexists(directory / name):
+                raise ValueError(f'{directory / name} exists already')
+        for name in names:
+            os.rename(stage / name, directory / name)
+            moved.append(name)
+    except BaseException:
+        for name in moved:
+            os.rename(directory / name, stage / name)
+        raise
+    finally:
+        shutil.rmtree(stage)
+    return directory
 
 
 def installation_files(folder, reference_directory=None):
-    reference_directory = folder if reference_directory is None else reference_directory
-    metadata = json.loads(read_private(folder / 'installation.json'))
-    if not isinstance(metadata, dict):
-        raise ValueError('invalid installation metadata')
-    roles = metadata.get('roles')
-    if (set(metadata) != {'format', 'roles'} or metadata.get('format') != 2 or not isinstance(roles, list) or not roles
-            or any(role not in ('server', 'agent') for role in roles)):
-        raise ValueError('requires configuration created by local.py or ops.py')
+    """Read the files of an installation, except its database, by their relative names."""
+    data = folder / 'data'
+    reference_data = (folder if reference_directory is None else reference_directory) / 'data'
     files = {}
-    for name in sorted(FILES - {'control.sqlite'}):
+    for name in sorted(FILES - {DATABASE}):
         path = folder / name
         if path.exists():
-            files[name] = read_private(path)
-    # Reject external/include paths: a restore must not silently depend on files absent from its backup.
+            # Root may own a configuration file that the service only reads through its group.
+            files[name] = read_private(path, modes=(0o600,) if name.startswith('data/') else (0o600, 0o640))
+    configs = [name for name in (*SERVER_CONFIGS, *AGENT_CONFIGS) if name in files]
+    if not configs or any(len(set(pair) & set(configs)) == 1 for pair in (SERVER_CONFIGS, AGENT_CONFIGS)):
+        raise ValueError('requires frps.toml with frp-plus.toml, or frpc.toml with frp-plus-agent.toml')
+    # Reject references to files outside: a restore must not silently depend on files absent from its backup.
     def check(value):
         if isinstance(value, dict):
             for key, item in value.items():
-                if key == 'includes' and item:
-                    raise ValueError('backup does not support external includes')
+                if item and key in ('includes', 'tokenSource') or key == 'store' and isinstance(item, dict) and item.get('path'):
+                    raise ValueError(f'backup does not cover the files that {key} refers to')
                 if key in PATH_KEYS and isinstance(item, str) and item:
                     path = Path(item)
                     if key == 'historyDataPath':
-                        history = Path(_history_directory(item, reference_directory, check_files=False))
-                        _history_directory(str(folder / history.relative_to(reference_directory)), folder)
+                        history = Path(_history_directory(item, reference_data, check_files=False))
+                        _history_directory(str(data / history.relative_to(reference_data)), data)
                         continue
-                    if path.parent != reference_directory or path.name not in FILES:
-                        raise ValueError('backup requires all runtime file references inside its directory')
-                    if path.name != 'control.sqlite' and path.name not in files:
+                    if path.parent != reference_data or path.name not in DATA_FILES:
+                        raise ValueError('backup requires all file references inside the data directory')
+                    if 'data/' + path.name not in files and 'data/' + path.name != DATABASE:
                         raise ValueError('referenced private file is missing')
                 check(item)
         elif isinstance(value, list):
             for item in value:
                 check(item)
-    for role in roles:
-        check(tomllib.loads(files[role + '.toml'].decode('utf-8')))
-    if 'server' in roles and not (folder / 'control.sqlite').is_file():
-        raise ValueError('control database is required for server installations')
+    for name in configs:
+        check(tomllib.loads(files[name].decode('utf-8')))
+    if 'frp-plus.toml' in files:
+        private_directory(data)
+        if not (folder / DATABASE).is_file():
+            raise ValueError('control database is required for server installations')
     return files
 
 
@@ -157,11 +182,10 @@ def remap_paths(text, old, final):
     """
     names = '|'.join(sorted(PATH_KEYS))
     assignment = re.compile(r'^(\s*(?:[A-Za-z0-9_-]+\.)*(?:' + names + r')\s*=\s*)("(?:[^"\\]|\\.)*")(\s*(?:#.*)?)$')
-    replacements = {str(Path(old) / name): str(final / name) for name in FILES}
-    document = tomllib.loads(text)
-    history = document.get('monitor', {}).get('historyDataPath', '')
+    replacements = {str(Path(old) / 'data' / name): str(final / 'data' / name) for name in DATA_FILES}
+    history = tomllib.loads(text).get('historyDataPath', '')
     if history:
-        history = Path(_history_directory(history, Path(old), check_files=False))
+        history = Path(_history_directory(history, Path(old) / 'data', check_files=False))
         replacements[str(history)] = str(final / history.relative_to(old))
     lines = []
     for line in text.splitlines(keepends=True):
@@ -188,20 +212,20 @@ def remap_paths(text, old, final):
 
 
 def backup(directory, output):
-    folder = private_directory(directory)
+    folder = absolute_path(directory)
     output = absolute_path(output)
     private_directory(output.parent)
     if output.exists() or output == folder or folder in output.parents:
-        raise ValueError('backup output must be new and outside the runtime directory')
+        raise ValueError('backup output must be new and outside the installation directory')
     files = installation_files(folder)
     with tempfile.TemporaryDirectory(prefix='.frp-backup-', dir=output.parent) as temporary:
         temporary = Path(temporary)
-        if (folder / 'control.sqlite').exists():
-            database_snapshot(folder / 'control.sqlite', temporary / 'control.sqlite')
-        manifest = {'format': 2, 'original_directory': str(folder), 'created_at': int(time.time()), 'sha256': {}}
+        if (folder / DATABASE).exists():
+            database_snapshot(folder / DATABASE, temporary / 'control.sqlite')
+        manifest = {'format': 3, 'original_directory': str(folder), 'created_at': int(time.time()), 'sha256': {}}
         payload = {**files}
         if (temporary / 'control.sqlite').exists():
-            payload['control.sqlite'] = temporary / 'control.sqlite'
+            payload[DATABASE] = temporary / 'control.sqlite'
         staged = temporary / 'backup.tar.gz'
         private(staged, '')
         with tarfile.open(staged, 'w:gz', format=tarfile.USTAR_FORMAT) as archive:
@@ -232,6 +256,7 @@ def restore(archive_path, directory):
     def write(stage, final):
         # Members are written under their own names, so only the fixed file
         # names of an installation are accepted, each once.
+        (stage / 'data').mkdir(mode=0o700)
         with tarfile.open(archive_path, 'r:gz') as archive:
             names = set()
             for member in archive:
@@ -253,21 +278,21 @@ def restore(archive_path, directory):
             raise ValueError('invalid backup manifest')
         hashes = manifest.get('sha256')
         old = manifest.get('original_directory')
-        if (manifest.get('format') != 2 or not isinstance(old, str) or not Path(old).is_absolute()
+        if (manifest.get('format') != 3 or not isinstance(old, str) or not Path(old).is_absolute()
                 or not isinstance(hashes, dict) or set(hashes) != names - {'BACKUP.json'}):
             raise ValueError('invalid backup manifest')
         for name, expected in hashes.items():
             with (stage / name).open('rb') as source:
                 if hashlib.file_digest(source, 'sha256').hexdigest() != expected:
                     raise ValueError('backup checksum mismatch')
-        db = stage / 'control.sqlite'
+        db = stage / DATABASE
         if db.exists():
             with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as connection:
                 integrity_check(connection, time.monotonic() + 30)
                 if (connection.execute('PRAGMA application_id').fetchone(), connection.execute('PRAGMA user_version').fetchone()) != DATABASE_IDENTITY:
                     raise ValueError('unsupported control database schema')
         # Generated TOML uses JSON-compatible quoted strings for file paths.
-        for name in ('server.toml', 'agent.toml'):
+        for name in (*SERVER_CONFIGS, *AGENT_CONFIGS):
             path = stage / name
             if path.exists():
                 text = path.read_text(encoding='utf-8')
@@ -276,7 +301,7 @@ def restore(archive_path, directory):
                 path.write_text(text, encoding='utf-8')
         (stage / 'BACKUP.json').unlink()
         installation_files(stage, final)
-    return new_directory(absolute_path(directory), write)
+    return add_to_directory(absolute_path(directory), write)
 
 
 def systemd_unit(directory, binary_directory, user='frp-plus'):
@@ -301,9 +326,9 @@ Type=simple
 User={user}
 Group={user}
 UMask=0077
-WorkingDirectory={directory}
-ExecStartPre={binary_directory}/frp-plus-server verify -c {directory}/server.toml
-ExecStart={binary_directory}/frp-plus-server -c {directory}/server.toml
+WorkingDirectory={directory}/data
+ExecStartPre={binary_directory}/frp-plus-server verify -c {directory}/frps.toml --plus-config {directory}/frp-plus.toml
+ExecStart={binary_directory}/frp-plus-server -c {directory}/frps.toml --plus-config {directory}/frp-plus.toml
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
@@ -311,7 +336,7 @@ KillSignal=SIGTERM
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths={directory}
+ReadWritePaths={directory}/data
 RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 LimitNOFILE=65536
@@ -337,7 +362,7 @@ def main():
     load.add_argument('--archive', required=True)
     load.add_argument('--directory', required=True)
     unit = commands.add_parser('systemd')
-    unit.add_argument('--directory', default='/opt/frp-plus/data')
+    unit.add_argument('--directory', default='/opt/frp-plus')
     unit.add_argument('--binary-directory', default='/opt/frp-plus')
     unit.add_argument('--user', default='frp-plus')
     args = parser.parse_args()
@@ -350,9 +375,9 @@ def main():
              else restore(args.archive, args.directory))
             print(f'Created private {args.action} output.')
     except (OSError, EOFError, ValueError, KeyError, TypeError, sqlite3.Error, tarfile.TarError) as exc:
-        # Print the reason. Errors raised here carry fixed text; operating-system,
-        # parser and SQLite errors name a path, a position or a field. Credentials
-        # live in separate files and never reach these messages.
+        # Print the reason. Errors raised here carry fixed text or a path;
+        # operating-system, parser and SQLite errors name a path, a position or a
+        # field. None of them quotes a value, so no credential is printed.
         print(f'frp-plus operations failed: {type(exc).__name__}: {exc}', file=sys.stderr)
         return 1
     return 0

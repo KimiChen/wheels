@@ -20,39 +20,36 @@ class LocalTests(unittest.TestCase):
             folder = Path(root) / "demo"
             config = local.settings(Path(root), {})
             local.initialize(folder, plain_http=True, config=config)
-            token = (folder / "agent.token").read_text().strip()
-            with closing(sqlite3.connect(folder / "control.sqlite")) as database:
+            files = {name: (folder / name).read_text() for name in ("frps.toml", "frp-plus.toml", "frpc.toml", "frp-plus-agent.toml")}
+            frps, plus, frpc, agent = (tomllib.loads(text) for text in files.values())
+            token = agent["token"]
+            with closing(sqlite3.connect(folder / "data/control.sqlite")) as database:
                 database.row_factory = sqlite3.Row
                 credentials = dict(database.execute("SELECT * FROM nodes").fetchone())
                 self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 15)
                 self.assertEqual(database.execute("SELECT count(*) FROM frps_client_events").fetchone()[0], 0)
-            agent = tomllib.loads((folder / "agent.toml").read_text())
-            server = tomllib.loads((folder / "server.toml").read_text())
+            self.assertEqual({path.name for path in folder.iterdir()}, {*files, "data"})
+            self.assertEqual([path.name for path in (folder / "data").iterdir()], ["control.sqlite"])
             self.assertEqual(credentials["token_sha256"], hashlib.sha256(token.encode()).hexdigest())
-            self.assertEqual("local-demo", agent["clientID"])
-            self.assertEqual(agent["telemetry"]["tokenFile"], str(folder / "agent.token"))
+            self.assertEqual("local-demo", frpc["clientID"])
+            # The original programs read the native files, so these hold native settings only.
+            self.assertEqual(set(frps), {"bindAddr", "bindPort", "proxyBindAddr", "auth"})
+            self.assertEqual(set(frpc), {"serverAddr", "serverPort", "clientID", "loginFailExit", "auth"})
+            self.assertEqual(frps["auth"], {"method": "token", "token": frpc["auth"]["token"]})
             self.assertEqual(credentials["id"], 1)
-            self.assertNotIn("credentialsFile", server["monitor"])
-            self.assertEqual(server["monitor"]["githubAdminIDs"], [])
-            self.assertEqual(server["monitor"]["historyDataPath"], "")
-            self.assertNotIn("historyEnabled", server["monitor"])
-            self.assertFalse((folder / "history").exists())
-            for old in ("admin.token", "admin.json", "credentials.json"):
-                self.assertFalse((folder / old).exists())
-            self.assertTrue(agent["telemetry"]["allowInsecureLoopback"])
-            self.assertNotIn("configManagement", agent["telemetry"])
-            self.assertNotIn("store", agent)
-            self.assertFalse((folder / "managed").exists())
-            self.assertEqual(server["monitor"]["retentionDays"], 7)
-            self.assertEqual(server["monitor"]["databaseFile"], str(folder / "control.sqlite"))
-            self.assertNotIn(token, (folder / "agent.toml").read_text())
-            self.assertNotEqual(token, (folder / "frp.token").read_text().strip())
-            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
-            for path in folder.iterdir():
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(plus["githubAdminIDs"], [])
+            self.assertEqual(plus["historyDataPath"], "")
+            self.assertTrue(agent["allowInsecureLoopback"])
+            self.assertEqual(plus["retentionDays"], 7)
+            self.assertEqual(plus["databaseFile"], str(folder / "data/control.sqlite"))
+            for name, text in files.items():
+                self.assertEqual(token in text, name == "frp-plus-agent.toml")
+                self.assertEqual(frps["auth"]["token"] in text, name in ("frps.toml", "frpc.toml"))
+            for path in (folder, *folder.rglob("*")):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
             with self.assertRaises(ValueError):
                 local.initialize(folder, plain_http=True, config=config)
-            self.assertEqual(token, (folder / "agent.token").read_text().strip())
+            self.assertEqual(files["frp-plus-agent.toml"], (folder / "frp-plus-agent.toml").read_text())
 
     def test_env_is_literal_allowlisted_and_process_values_win(self):
         with tempfile.TemporaryDirectory() as root:
@@ -85,7 +82,7 @@ class LocalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'size limit'):
                 local.settings(root, {})
 
-    def test_github_login_copies_secret_and_uses_allowlist_without_token_fallback(self):
+    def test_github_login_embeds_secret_and_uses_allowlist(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
             secret = root / "oauth🛰secret"
@@ -95,29 +92,26 @@ class LocalTests(unittest.TestCase):
             config = local.settings(root, env)
             folder = root / "demo🛰"
             local.initialize(folder, plain_http=True, config=config)
-            content = (folder / "server.toml").read_text()
-            monitor = tomllib.loads(content)["monitor"]
+            monitor = tomllib.loads((folder / "frp-plus.toml").read_text())
             self.assertEqual(monitor["githubAdminIDs"], [42, 9007199254740993])
-            self.assertEqual(monitor["githubClientSecretFile"], str(folder / "github.secret"))
-            self.assertEqual((folder / "github.secret").stat().st_mode & 0o777, 0o600)
-            self.assertNotIn("example-client-secret", content)
-            self.assertEqual(monitor["historyDataPath"], str(folder / "history🛰"))
-            self.assertFalse((folder / "history🛰").exists())
-            agent = tomllib.loads((folder / "agent.toml").read_text())
-            self.assertEqual(agent["telemetry"]["iface"], "eth🛰")
-            self.assertEqual(agent["auth"]["tokenSource"]["file"]["path"], str(folder / "frp.token"))
+            self.assertEqual(monitor["githubClientSecret"], "example-client-secret")
+            for name in ("frps.toml", "frpc.toml", "frp-plus-agent.toml"):
+                self.assertNotIn("example-client-secret", (folder / name).read_text())
+            self.assertEqual(monitor["historyDataPath"], str(folder / "data/history🛰"))
+            self.assertFalse((folder / "data/history🛰").exists())
+            self.assertEqual(tomllib.loads((folder / "frp-plus-agent.toml").read_text())["iface"], "eth🛰")
             for changed in ({"FRP_GITHUB_CLIENT_ID": ""}, {"FRP_GITHUB_ADMIN_IDS": "bad login"}, {"FRP_GITHUB_CALLBACK_URL": "http://example.invalid/callback"}, {"FRP_MONITOR_HISTORY_DATA_PATH": "../outside"}):
                 with self.subTest(changed=changed), self.assertRaises(ValueError):
                     local.settings(root, {**env, **changed})
 
-    def test_history_path_is_optional_and_confined_to_private_runtime(self):
+    def test_history_path_is_optional_and_confined_to_the_data_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             destination = root / "demo"
             self.assertEqual(local._history_directory("", destination), "")
             self.assertEqual(local._history_directory("history", destination), str(destination / "history"))
             self.assertEqual(local._history_directory(str(destination / "metrics/history"), destination), str(destination / "metrics/history"))
-            for name in ("..", "../outside", ".", str(root / "outside"), "control.sqlite", "agent.token/cache"):
+            for name in ("..", "../outside", ".", str(root / "outside"), "control.sqlite", "tls.key/cache"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     local._history_directory(name, destination)
             destination.mkdir(mode=0o700)
@@ -135,19 +129,15 @@ class LocalTests(unittest.TestCase):
             cases = [("a" * 8, True), ("a" * 256, True), ("密钥AB", True), ("  abcdefgh\n", True),
                      ("a" * 7, False), ("a" * 257, False), ("密" * 86, False),
                      ("abcd efgh", False), ("abcd\tefgh", False), ("abcd\nefgh", False), ("abcd\0efgh", False)]
-            for index, (value, valid) in enumerate(cases):
+            for value, valid in cases:
                 with self.subTest(value_length=len(value.encode()), valid=valid):
                     source.write_text(value, encoding="utf-8")
                     source.chmod(0o600)
-                    staging = root / str(index)
-                    staging.mkdir(mode=0o700)
                     if valid:
-                        local.github_config(config, staging, staging)
-                        self.assertEqual((staging / "github.secret").read_text(), value.strip() + "\n")
+                        self.assertEqual(tomllib.loads(local.github_config(config))["githubClientSecret"], value.strip())
                     else:
                         with self.assertRaises(ValueError):
-                            local.github_config(config, staging, staging)
-                        self.assertFalse((staging / "github.secret").exists())
+                            local.github_config(config)
 
     def test_private_reader_rejects_oversize_public_and_linked_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -157,9 +147,13 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(local.read_private(source, 8), b"12345678")
             with self.assertRaises(ValueError):
                 local.read_private(source, 7)
-            source.chmod(0o644)
+            source.chmod(0o640)
             with self.assertRaises(ValueError):
                 local.read_private(source)
+            self.assertEqual(local.read_private(source, modes=(0o600, 0o640)), b"12345678")
+            source.chmod(0o644)
+            with self.assertRaises(ValueError):
+                local.read_private(source, modes=(0o600, 0o640))
 
     def test_paths_stay_in_private_data(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(local, "ROOT", Path(root)):

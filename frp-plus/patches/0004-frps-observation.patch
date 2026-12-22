@@ -875,19 +875,19 @@ diff --git a/server/service.go b/server/service.go
  
  	if svr.cfg.Monitor.Enabled {
 +		svr.monitorStartedAt = time.Now()
- 		done := make(chan struct{})
- 		go func() {
- 			defer close(done)
-@@ -439,7 +447,7 @@
+ 		monitorCfg := svr.cfg.Monitor
+ 		// A machine that registers as a node logs in to this frps, so it receives
+ 		// the token frps itself checks.
+@@ -445,7 +453,7 @@
  					log.Warnf("frp-plus listener stopped after an internal failure")
  				}
  			}()
--			monitor, err := frpmonitor.Start(ctx, svr.cfg.Monitor)
-+			monitor, err := frpmonitor.Start(ctx, svr.cfg.Monitor, svr.monitorSnapshot)
+-			monitor, err := frpmonitor.Start(ctx, monitorCfg)
++			monitor, err := frpmonitor.Start(ctx, monitorCfg, svr.monitorSnapshot)
  			if err != nil {
  				log.Warnf("frp-plus listener initialization failed: %v", err)
  				return
-@@ -969,6 +977,7 @@
+@@ -975,6 +983,7 @@
  	ctl, err := NewControl(ctx, &SessionContext{
  		RC:             svr.rc,
  		PxyManager:     svr.pxyManager,
