@@ -72,6 +72,7 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 模板对 `/api/public/` 和 `/events/public` 开启 gzip。这两处每次应答都是整份公开快照，一个公开节点约 1.5 KB，
 压缩后整份快照约为原来的五分之一。事件流关闭了代理缓冲，nginx 逐帧压缩并立即发出，不会攒帧。
 登录后的页面和管理接口不压缩：响应里同时有机密和外人能影响的内容时，压缩后的大小会泄露机密。
+Debian、Ubuntu 自带的 `nginx.conf` 在 `http` 块里开了 gzip，模板因此在站点里写明 `gzip off`，只在这两处再打开；合并到现有站点时保留这一行。
 
 程序仍保留 OAuth 回调向 GitHub 出站请求的全站并发上限（4 个）和公开 SSE 的 128 路上限；OAuth 的来源限额只由反代执行，不经反代直接连到主控的来源不受上表约束。公开 SSE 每两秒推送。
 这些限制控制请求与连接数，不是固定的每秒字节带宽保证。共享 NAT 的访客共用来源额度，
@@ -83,7 +84,7 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://monitor.example.
 
 合并到现有站点后执行 `nginx -t`，成功后再 reload。源码测试
 `python3 -m unittest discover -s tests -p nginx_test.py -v` 使用隔离 nginx 和临时证书，
-验证来源限额、回调、伪造 XFF、WSS 升级、安装目录、注册限流和公开数据的压缩。不会修改正在运行的 nginx。
+验证来源限额、回调、伪造 XFF、WSS 升级、安装目录、注册限流和公开数据的压缩；隔离 nginx 的 `http` 块开着 gzip，以确认登录后的应答仍不压缩。不会修改正在运行的 nginx。
 
 ### 独立地域与汇总机
 

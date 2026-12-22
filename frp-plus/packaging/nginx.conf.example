@@ -33,6 +33,9 @@ server {
     # login stay uncompressed: the size of a compressed page that holds both a
     # secret and text an outsider can influence leaks the secret. A request
     # relayed by another proxy (it carries a Via header) is compressed too.
+    # "gzip off" is spelled out because the nginx.conf that Debian and Ubuntu
+    # ship turns compression on for the whole http block.
+    gzip off;
     gzip_types application/json text/event-stream;
     gzip_proxied any;
 

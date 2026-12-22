@@ -113,11 +113,15 @@ class NginxTests(unittest.TestCase):
             fragment = fragment.replace('# allow 192.0.2.10;', 'allow 192.0.2.10;').replace('# deny all;', 'deny all;')
         (self.root / 'monitor.conf').write_text(fragment, encoding='utf-8')
         self.config = self.root / 'nginx.conf'
+        # "gzip on" in the http block is what the nginx.conf of Debian and
+        # Ubuntu ships with. The fragments are tested under it, so that a
+        # fragment relying on compression being off by default fails here.
         self.config.write_text(f'''worker_processes 1;
 pid "{self.root / 'nginx.pid'}";
 error_log "{self.root / 'error.log'}";
 events {{ worker_connections 256; }}
 http {{
+    gzip on;
     access_log off;
     client_body_temp_path "{self.root / 'client_body'}";
     proxy_temp_path "{self.root / 'proxy'}";
