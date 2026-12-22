@@ -12,7 +12,7 @@ frp-plus 在固定的 [FRP v0.72.1](upstream.lock) 上提供独立主机监控�
 
 ## 线上部署状态
 
-本文描述本地源码。仓库最近一次上线记录为 2026-10-04，主控地址显示调整对应 `b00ab2f`，Agent 延续 `e635035`，控制库为 v12。原始记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。上游 v0.72.1、v15、后台精简和多地域部署尚未切换生产。
+本文描述本地源码。仓库最近一次上线记录为 2026-10-04，主控地址显示调整对应 `b00ab2f`，Agent 延续 `e635035`，控制库为 v12。原始记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。上游 v0.72.1、v15、后台精简和多地域部署尚未切换原有生产。香港作为全新地域已于 2026-12-23 按本版本全新安装（v15，历史开启），管理登录在实际入口验证通过，尚未接入节点；其余五个地域和 Overview 尚未安装。
 
 本版本不兼容任何历史版本，不支持从旧版原地升级，上线方式是[全新安装](#全新安装)。新主控只打开空库或 v15 库，遇到其他版本的控制库会拒绝启动，不做迁移；其他版本的备份也不能恢复。
 
@@ -183,7 +183,7 @@ flowchart LR
 |---|---|
 | 机器 | 一台 Linux amd64 或 arm64，规格按节点数、业务并发和历史保留期核对 |
 | 域名与证书 | 一个精确域名和匹配的证书；需要 HTTP 业务时再加地域泛域名和证书 |
-| GitHub OAuth App | 回调为 `https://<地域域名>/api/admin/v1/auth/github/callback`。同一根域下的地域可以[共用一个 App](#github-登录)，根域不同的单独注册；管理员数字账户 ID 各地域可以相同 |
+| GitHub OAuth App | 回调为 `https://<地域域名>/api/admin/v1/auth/github/callback`，在 GitHub 上按完全相同的地址登记。多个地域可以[共用一个 App](#github-登录)，各自的回调逐个登记；管理员数字账户 ID 各地域可以相同 |
 | `serverID` | 每个地域一个固定值，例如 `hk`、`tyo` |
 | 凭据 | FRP token 由该地域的初始化工具生成，安装密钥在该地域的管理页生成，节点令牌在节点注册时由该地域的主控发放，都不跨地域复用 |
 | 时区 | 今日流量和套餐重置按主控机器的系统时区划日。六台主控分属六个时区，安装前定好每台的时区（建议用当地时区），之后保持不变 |
@@ -193,13 +193,14 @@ flowchart LR
 
 管理登录在各地域主控上完成，会话只在该地域有效，六个地域各登录一次。Overview 没有登录，在汇总机上配置 OAuth 不起作用。
 
-同一根域下的地域可以共用一个 GitHub OAuth App：
+多个地域可以共用一个 GitHub OAuth App：
 
-- GitHub 上登记的回调地址填根域上的固定路径，例如 `https://example.invalid/api/admin/v1/auth/github/callback`。
-- 各主控填同一个 Client ID 和同一份 Client Secret。`FRP_GITHUB_CALLBACK_URL` 仍填本地域自己的地址，例如 `https://hk.example.invalid/api/admin/v1/auth/github/callback`。
-- 按 [GitHub 文档](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，回调地址的主机匹配不计子域名，端口和路径必须一致。上线前在第一批地域用真实登录验证，不通过时改回每个地域单独注册。
+- 在这个 App 上把每个地域的回调地址逐个登记，例如 `https://hk.example.invalid/api/admin/v1/auth/github/callback`。一个 App 最多登记 10 个回调地址。
+- 各主控填同一个 Client ID 和同一份 Client Secret。`FRP_GITHUB_CALLBACK_URL` 填本地域自己的地址，与登记的那一条完全相同。
+- GitHub 给每个回调地址单独设有“Allow wildcard matching”开关，新建的 App 默认关闭。关闭时，登录请求里的回调地址必须与登记的某一条完全相同，否则 GitHub 提示回调地址不属于这个应用，见 [GitHub 文档](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)。
+- 按同一份文档，只登记根域上的同一路径并打开这个开关，各地域的子域名回调也能通过。代价是该域下任何子域名都能收到授权码，开了业务泛域名的地域不要这样用。
 - 同一份 Secret 保存在多台主控上。任何一台泄露都要在 GitHub 重新生成，并在所有共用的主控上更换。
-- 根域不同的地域单独注册，例如使用单独备案域名的广州入口。
+- 要把某个地域的 Secret 与其他地域隔开时，为它单独注册一个 App，例如使用单独备案域名的广州入口。
 
 ### 端口与入口
 

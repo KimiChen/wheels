@@ -39,7 +39,7 @@ python3 scripts/ops.py server-init \
 
 - `FRP_GITHUB_CLIENT_ID`：GitHub OAuth App 的 Client ID。
 - `FRP_GITHUB_CLIENT_SECRET_FILE`：保存 Client Secret 的0600文件路径。去除首尾空白后须为8–256字节，不能含空格、制表符、换行或 NUL。工具复制为运行目录 `github.secret`。
-- `FRP_GITHUB_CALLBACK_URL`：本主控的公开 HTTPS 地址，路径必须为 `/api/admin/v1/auth/github/callback`。单独注册 App 时与 GitHub 上登记的回调完全一致；多个地域[共用一个 App](../README.md#github-登录) 时，GitHub 上登记的是根域上的同一路径。
+- `FRP_GITHUB_CALLBACK_URL`：本主控的公开 HTTPS 地址，路径必须为 `/api/admin/v1/auth/github/callback`。与 GitHub 上登记的回调完全一致；多个地域[共用一个 App](../README.md#github-登录) 时，把每个地域的回调逐个登记在这个 App 上。
 - `FRP_GITHUB_ADMIN_IDS`：已核验的 GitHub 数字账户 ID，用英文逗号分隔。最多 32 项，禁止零、负数与重复值。
 
 四项一起填写。全部留空时可以运行公开监控，管理页面显示登录尚未配置。没有管理员令牌
