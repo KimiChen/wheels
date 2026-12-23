@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	flog "github.com/fatedier/frp/pkg/util/log"
 )
 
@@ -18,9 +18,9 @@ import (
 const reinstallKeyLifetime = time.Hour
 
 // handleEnroll registers the calling machine. The key it presents decides as
-// what: the installation key, which every machine of this region shares, makes
-// it a new node; a reinstall key makes it the one node the key was generated
-// for. Neither key opens anything else. The answer carries a token of the
+// what: the installation key, which every machine of one region shares, makes it
+// a new node of that region; a reinstall key makes it the one node the key was
+// generated for. Neither key opens anything else. The answer carries a token of the
 // node's own, and from then on the node is known, rotated and removed by it.
 //
 // The install script talks to this endpoint with curl and sed, so the request
@@ -45,10 +45,19 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	hash := tokenHash(key)
 	s.mu.Lock()
-	want := s.enrollment.TokenSHA256
-	reinstall := s.reinstallTarget(hash) != ""
+	region, known := "", false
+	node := s.reinstallTarget(hash)
+	if reinstalled := s.nodes[node]; reinstalled != nil {
+		region, known = reinstalled.config.Region, true
+	}
+	for id, key := range s.enrollment {
+		if equalToken(hash, key.TokenSHA256) {
+			region, known = id, true
+		}
+	}
 	s.mu.Unlock()
-	if !reinstall && (want == "" || !equalToken(hash, want)) {
+	reinstall := node != ""
+	if !known {
 		unauthorized()
 		return
 	}
@@ -56,12 +65,11 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "try later", http.StatusTooManyRequests)
 		return
 	}
-	// The node logs in to the frps of this process, so both its port and its
-	// token must be known before a node is created, or a key spent, for nothing.
-	// The answer below has one value per line, so the token must fit in a line.
-	frps := s.serverSnapshot.Load()
-	if s.cfg.FRPToken == "" || strings.ContainsFunc(s.cfg.FRPToken, unicode.IsControl) || frps == nil || frps.BindPort == 0 {
-		http.Error(w, "enrollment unavailable", http.StatusServiceUnavailable)
+	// The node signs in to the frps of its region, so the region must still be
+	// configured before a node is created, or a key spent, for nothing.
+	frps, ok := s.regionConfig(region)
+	if !ok {
+		http.Error(w, "the region is not configured", http.StatusServiceUnavailable)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -75,7 +83,7 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// The node keeps the name it has: an administrator may have changed it.
 		id, token, err = s.reinstallNode(hash)
 	} else {
-		id, token, err = s.addNode(r.PostForm.Get("name"))
+		id, token, err = s.addNode(region, r.PostForm.Get("name"))
 	}
 	if errors.Is(err, control.ErrNotFound) {
 		// The reinstall key was spent, replaced or dropped since the check above.
@@ -88,14 +96,23 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	// The name comes from the machine and stays out of the log.
 	if reinstall {
-		flog.Infof("frp-plus registered node %s again with its reinstall key", id)
+		flog.Infof("registered node %s of region %s again with its reinstall key", id, region)
 	} else {
-		flog.Infof("frp-plus registered node %s with the installation key", id)
+		flog.Infof("registered node %s with the installation key of region %s", id, region)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusCreated)
-	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.BindPort, s.cfg.FRPToken)
+	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_addr=%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.ServerAddr, frps.ServerPort, frps.Token)
+}
+
+func (s *Service) regionConfig(id string) (shared.RegionConfig, bool) {
+	for _, r := range s.cfg.Regions {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return shared.RegionConfig{}, false
 }
 
 // createReinstallKey generates the key of one node's reinstall command and

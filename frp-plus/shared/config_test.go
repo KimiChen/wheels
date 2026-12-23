@@ -5,6 +5,50 @@ import (
 	"testing"
 )
 
+func testRegions() []RegionConfig {
+	return []RegionConfig{{ID: "hk", Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "secret"}}
+}
+
+func TestRegionConfiguration(t *testing.T) {
+	valid := MonitorConfig{DatabaseFile: "control.sqlite", Regions: testRegions()}
+	if err := valid.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*MonitorConfig){
+		"no region":        func(c *MonitorConfig) { c.Regions = nil },
+		"no id":            func(c *MonitorConfig) { c.Regions[0].ID = "" },
+		"upper-case id":    func(c *MonitorConfig) { c.Regions[0].ID = "HK" },
+		"no name":          func(c *MonitorConfig) { c.Regions[0].Name = "" },
+		"padded name":      func(c *MonitorConfig) { c.Regions[0].Name = " 香港" },
+		"port in address":  func(c *MonitorConfig) { c.Regions[0].ServerAddr = "hk.example.invalid:9737" },
+		"URL as address":   func(c *MonitorConfig) { c.Regions[0].ServerAddr = "https://hk.example.invalid" },
+		"quote in address": func(c *MonitorConfig) { c.Regions[0].ServerAddr = "hk\"x" },
+		"no port":          func(c *MonitorConfig) { c.Regions[0].ServerPort = 0 },
+		"no token":         func(c *MonitorConfig) { c.Regions[0].Token = "" },
+		"two-line token":   func(c *MonitorConfig) { c.Regions[0].Token = "a\nb" },
+		"same id":          func(c *MonitorConfig) { r := c.Regions[0]; r.Name = "other"; c.Regions = append(c.Regions, r) },
+		"same name":        func(c *MonitorConfig) { r := c.Regions[0]; r.ID = "other"; c.Regions = append(c.Regions, r) },
+		"unknown timezone": func(c *MonitorConfig) { c.Timezone = "Mars/Base" },
+		"machine timezone": func(c *MonitorConfig) { c.Timezone = "Local" },
+		"slow reports":     func(c *MonitorConfig) { c.ReportIntervalSeconds = 61 },
+	} {
+		c := valid
+		c.Regions = testRegions()
+		change(&c)
+		if c.Validate() == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	for _, address := range []string{"192.0.2.1", "2001:db8::1", "hk"} {
+		c := valid
+		c.Regions = testRegions()
+		c.Regions[0].ServerAddr = address
+		if err := c.Validate(); err != nil {
+			t.Errorf("refused %s: %v", address, err)
+		}
+	}
+}
+
 func TestMonitorConfigurationBoundary(t *testing.T) {
 	a := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43)}
 	if err := a.Complete(); err != nil {
@@ -26,8 +70,8 @@ func TestMonitorConfigurationBoundary(t *testing.T) {
 	if err := a.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	m := MonitorConfig{Enabled: true, DatabaseFile: "control.sqlite"}
-	if err := m.Complete(); err != nil || m.BindAddr != "127.0.0.1" || m.BindPort != 7401 {
+	m := MonitorConfig{DatabaseFile: "control.sqlite", Regions: testRegions()}
+	if err := m.Complete(); err != nil || m.BindAddr != "127.0.0.1" || m.BindPort != 7402 || m.ReportIntervalSeconds != 5 || m.Timezone != "Asia/Shanghai" {
 		t.Fatalf("defaults: %v", err)
 	}
 	for _, port := range []int{0, 65536} {
@@ -54,7 +98,7 @@ func TestMonitorConfigurationBoundary(t *testing.T) {
 
 func TestGitHubCallbackValidation(t *testing.T) {
 	m := MonitorConfig{
-		Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "default",
+		BindAddr: "127.0.0.1", BindPort: 7402, Timezone: "UTC", Regions: testRegions(),
 		DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
 		GitHubClientID: "client", GitHubClientSecret: "example-secret",
 		GitHubCallbackURL: "https://monitor.example.invalid/api/admin/v1/auth/github/callback",
@@ -96,7 +140,7 @@ func TestCredentialValues(t *testing.T) {
 		}
 	}
 	m := MonitorConfig{
-		Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
+		BindAddr: "127.0.0.1", BindPort: 7402, Timezone: "UTC", Regions: testRegions(), DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1,
 		GitHubClientID: "client", GitHubCallbackURL: "https://admin.example.invalid/api/admin/v1/auth/github/callback", GitHubAdminIDs: []int64{42},
 	}
 	for value, valid := range map[string]bool{
@@ -111,7 +155,7 @@ func TestCredentialValues(t *testing.T) {
 }
 
 func TestHistoryConfiguration(t *testing.T) {
-	c := MonitorConfig{Enabled: true, DatabaseFile: "control.sqlite", HistoryDataPath: "history"}
+	c := MonitorConfig{Regions: testRegions(), DatabaseFile: "control.sqlite", HistoryDataPath: "history"}
 	if err := c.Complete(); err != nil || c.RetentionDays != 7 {
 		t.Fatalf("history defaults: %v", err)
 	}
@@ -133,7 +177,7 @@ func TestHistoryConfiguration(t *testing.T) {
 }
 
 func TestAdminIDListBounds(t *testing.T) {
-	m := MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: 7401, ServerID: "test", DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1}
+	m := MonitorConfig{BindAddr: "127.0.0.1", BindPort: 7402, Timezone: "UTC", Regions: testRegions(), DatabaseFile: "control.sqlite", ReportIntervalSeconds: 1}
 	if err := m.Validate(); err != nil {
 		t.Fatal("OAuth is optional", err)
 	}

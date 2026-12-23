@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loopback monitor acceptance with current SQLite control and optional history.
+"""Loopback acceptance of the overview, an original frps and one node.
 
 Uses real binaries, TLS and forwarding. SQLite changes simulate local
 operator edits and exercise production reload; GitHub OAuth authorization remains
@@ -55,7 +55,7 @@ def exercise_tunnel(seconds: float, port: int, processes: tuple[Child, ...]):
         time.sleep(.1)
 
 
-def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
+def run(agent: Path, original_frps: Path, overview: Path, timeout: float, history: bool = False):
     with tempfile.TemporaryDirectory(prefix="frp-plus-smoke-") as temporary, ExitStack() as stack:
         root = Path(temporary).resolve()
         reservations = [stack.enter_context(reserve_port()) for _ in range(4)]
@@ -66,7 +66,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
                                       "FRP_MONITOR_HISTORY_DATA_PATH": "history" if history else "", "FRP_AGENT_NAME": "Smoke public node"})
         folder = local.initialize(root / "runtime", config=config)
         database_path = folder / "data/control.sqlite"
-        server_config, monitor_config = folder / "frps.toml", folder / "frp-plus.toml"
+        server_config, monitor_config = folder / "frps.toml", folder / "frp-plus-overview.toml"
         agent_plus = tomllib.loads((folder / "frp-plus-agent.toml").read_text())
         token = agent_plus["token"]
         frp_token = tomllib.loads(server_config.read_text())["auth"]["token"]
@@ -110,14 +110,15 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         failed_config = agent_config("frpc-unavailable.toml", refused_port)
         empty_config = agent_config("frpc-empty.toml", frp_bridge.port)
         client_config = agent_config("frpc-tunnel.toml", frp_bridge.port, True)
-        verify(monitor, server_config, "monitor server configuration", timeout, monitor_config)
+        verify(original_frps, server_config, "frps configuration", timeout)
+        verify(overview, monitor_config, "overview configuration", timeout)
         control_socket.close()
         monitor_socket.close()
         api = PublicAPI(monitor_port, folder / "data/local.crt")
 
         def launch_server():
-            instance = stack.enter_context(child("monitor", [str(monitor), *arguments(server_config, monitor_config)], folder))
-            wait_for("FRP and monitoring listeners", lambda: port_open(control_port) and port_open(monitor_port), (instance,), timeout)
+            instance = stack.enter_context(child("overview", [str(overview), "-c", str(monitor_config)], folder))
+            wait_for("overview listener", lambda: port_open(monitor_port), (instance,), timeout)
             return instance
 
         def online():
@@ -129,13 +130,15 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
 
         def launch_agent(server):
             instance = stack.enter_context(child("agent", [str(agent), *arguments(client_config, plus_config)], folder))
-            wait_for("FRP tunnel", lambda: echo_matches(remote_port), (server, instance), timeout)
-            wait_for("fresh monitoring", online, (server, instance), timeout)
+            wait_for("FRP tunnel", lambda: echo_matches(remote_port), (frps, server, instance), timeout)
+            wait_for("fresh monitoring", online, (frps, server, instance), timeout)
             return instance
 
+        frps = stack.enter_context(child("frps", [str(original_frps), "-c", str(server_config)], folder))
+        wait_for("frps listener", lambda: port_open(control_port), (frps,), timeout)
         server = launch_server()
         node = api.node()
-        if node["id"] != "1" or node["session"] != "waiting" or node.get("billing") is not None:
+        if node["id"] != "1" or node["region"] != {"id": "local", "name": "本机"} or node["session"] != "waiting" or node.get("billing") is not None:
             raise SmokeFailure("new numeric node or public billing policy mismatch")
         if node.get("traffic_plan", {}).get("used_bytes") != "161061273600" or "traffic_today" not in node:
             raise SmokeFailure("current traffic requires persisted calibration without history")
@@ -195,44 +198,51 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
                 with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:
                     row = database.execute("SELECT counter_interface,counter_rx_bytes FROM nodes WHERE id=1").fetchone()
                     return row is not None and row[0] == "" and row[1] is not None
-            wait_for("automatic-interface counter baseline", baseline, (server, client), timeout)
+            wait_for("automatic-interface counter baseline", baseline, (frps, server, client), timeout)
 
+        def frp_connected():
+            with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:
+                return database.execute("SELECT online FROM node_events WHERE node_id=1 AND kind='frp' ORDER BY event_id DESC LIMIT 1").fetchone() == (1,)
+        wait_for("reported FRP session", frp_connected, (frps, server, client), timeout)
         frp_bridge.stop()
-        wait_for("FRP tunnel down", lambda: not echo_matches(remote_port), (server, client), timeout)
-        # A sample newer than the outage shows that monitoring carries on by itself.
-        sampled = api.node()["metrics_at"]
-        wait_for("independent FRP disconnect", lambda: online() and api.node()["metrics_at"] != sampled, (server, client), timeout)
+        wait_for("FRP tunnel down", lambda: not echo_matches(remote_port), (frps, server, client), timeout)
+        # Monitoring carries on by itself: the node tells that its frpc is cut off.
+        wait_for("reported FRP disconnect", lambda: online() and not frp_connected(), (frps, server, client), timeout)
         frp_bridge.start()
-        wait_for("FRP reconnect", lambda: echo_matches(remote_port), (server, client), timeout)
+        wait_for("FRP reconnect", lambda: echo_matches(remote_port) and frp_connected(), (frps, server, client), timeout)
         telemetry_bridge.stop()
-        wait_for("independent monitoring disconnect", offline, (server, client), timeout)
-        exercise_tunnel(1, remote_port, (server, client))
-        wait_for("stale monitoring", lambda: api.node()["freshness"] == "stale", (server, client), max(timeout, 15))
+        wait_for("independent monitoring disconnect", offline, (frps, server, client), timeout)
+        exercise_tunnel(1, remote_port, (frps, server, client))
+        wait_for("stale monitoring", lambda: api.node()["freshness"] == "stale", (frps, server, client), max(timeout, 15))
         telemetry_bridge.start()
-        wait_for("monitoring reconnect", online, (server, client), timeout)
-        exercise_tunnel(1, remote_port, (server, client))
+        wait_for("monitoring reconnect", online, (frps, server, client), timeout)
+        exercise_tunnel(1, remote_port, (frps, server, client))
         print("PASS monitor: independent FRP/monitor disconnect, staleness and reconnect preserve the other service", flush=True)
 
-        stop_cleanly(client, server)
+        # The overview is no part of the forwarding path: tunnels outlive it.
+        stop_cleanly(server)
+        exercise_tunnel(2, remote_port, (frps, client))
         with closing(sqlite3.connect(database_path)) as database:
             if database.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise SmokeFailure("control database integrity failure")
             if database.execute("SELECT traffic_adjustment_bytes FROM nodes WHERE id=1").fetchone() != ("161061273600",):
                 raise SmokeFailure("shutdown lost manual quota calibration")
+        # Without its agent the node has nothing to report after the restart.
+        stop_cleanly(client)
         server = launch_server()
         if api.node()["session"] != "waiting" or api.node()["metrics"] is not None or int(api.node()["traffic_plan"]["used_bytes"]) < 161061273600:
             raise SmokeFailure("restart fabricated live state or lost persisted quota usage")
         if history and not any(point["samples"] for point in api.history()["points"]):
             raise SmokeFailure("graceful restart lost host history")
-        print("PASS monitor: SQLite calibration and optional host history survive graceful restart", flush=True)
+        print("PASS monitor: tunnels outlive the overview; calibration and optional host history survive its restart", flush=True)
 
         client = launch_agent(server)
         rotated = secrets.token_urlsafe(32)
         update("UPDATE nodes SET token_sha256=?,config_revision=config_revision+1 WHERE id=1", (hashlib.sha256(rotated.encode()).hexdigest(),))
-        wait_for("rotation closes old monitoring session", lambda: api.node()["session"] == "waiting", (server, client), timeout)
+        wait_for("rotation closes old monitoring session", lambda: api.node()["session"] == "waiting", (frps, server, client), timeout)
         if api.get("/agent/v1/ws", upgrade | {"Authorization": "Bearer " + token})[0] != 401:
             raise SmokeFailure("rotated credential remains authorized")
-        exercise_tunnel(1, remote_port, (server, client))
+        exercise_tunnel(1, remote_port, (frps, server, client))
         stop_cleanly(client)
         plus_config = telemetry_config("telemetry-rotated.toml", rotated)
         client = launch_agent(server)
@@ -242,7 +252,7 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         # A machine that holds the installation key registers itself, the way the
         # install script does, and its own token then opens a session for the new node.
         key = secrets.token_urlsafe(32)
-        update("INSERT INTO enrollment(id,token_sha256,created_at_ms) VALUES(1,?,?)", (hashlib.sha256(key.encode()).hexdigest(), now))
+        update("INSERT INTO enrollment(region,token_sha256,created_at_ms) VALUES('local',?,?)", (hashlib.sha256(key.encode()).hexdigest(), now))
         answer = {}
 
         def register():
@@ -261,8 +271,8 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
                 raise SmokeFailure("registration with the installation key failed")
             return bool(answer)
 
-        wait_for("installation key registers a node", register, (server, client), timeout)
-        if (answer != {"id": "2", "token": answer.get("token"), "client_id": "node-2", "frp_port": str(control_port),
+        wait_for("installation key registers a node", register, (frps, server, client), timeout)
+        if (answer != {"id": "2", "token": answer.get("token"), "client_id": "node-2", "frp_addr": LOOPBACK, "frp_port": str(control_port),
                        "frp_token": frp_token}
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", answer["token"])):
             raise SmokeFailure("registration answer does not carry the node's own token and the FRP access")
@@ -279,12 +289,14 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
             wait_for("registered node comes online", lambda: registered_session() == "online", (server, client, registered), timeout)
         assert_redacted(api.snapshot(), hidden + (rotated, key, answer["token"]))
         update("DELETE FROM nodes WHERE id=2")
-        wait_for("removed registered node disappears", lambda: registered_session() is None, (server, client), timeout)
+        wait_for("removed registered node disappears", lambda: registered_session() is None, (frps, server, client), timeout)
         print("PASS monitor: the installation key registers a node whose own token opens its session", flush=True)
 
         # Only optional TSDB initialization may degrade. A control DB failure is
         # covered separately because that database is mandatory.
-        stop_cleanly(client, server)
+        stop_cleanly(server)
+        exercise_tunnel(1, remote_port, (frps, client))
+        stop_cleanly(client)
         broken = folder / "data/invalid-history"
         write_private(broken, "not a directory\n")
         replace_private(monitor_config, re.sub(r'^historyDataPath = .*$', f'historyDataPath = {json.dumps(str(broken))}', monitor_config.read_text(), flags=re.MULTILINE))
@@ -292,37 +304,38 @@ def run(agent: Path, monitor: Path, timeout: float, history: bool = False):
         client = launch_agent(server)
         if api.history()["storage"]["state"] != "degraded":
             raise SmokeFailure("unavailable optional history did not expose degraded state")
-        exercise_tunnel(1, remote_port, (server, client))
+        exercise_tunnel(1, remote_port, (frps, server, client))
         assert_redacted(api.history(), hidden + (rotated, str(broken)))
         if api.get("/api/public/v1/nodes/1/history?window=invalid")[0] != 400:
             raise SmokeFailure("unbounded history window was accepted")
         update("DELETE FROM nodes WHERE id=1")
-        wait_for("revoked node disappears", lambda: api.snapshot()["nodes"] == [], (server, client), timeout)
+        wait_for("revoked node disappears", lambda: api.snapshot()["nodes"] == [], (frps, server, client), timeout)
         if api.get("/api/public/v1/nodes/1/history?window=1h")[0] != 404:
             raise SmokeFailure("revoked node history remains public")
-        exercise_tunnel(1, remote_port, (server, client))
+        exercise_tunnel(1, remote_port, (frps, server, client))
         stop_cleanly(client, server)
         server = launch_server()
         if api.snapshot()["nodes"] != []:
             raise SmokeFailure("revoked node reappeared after restart")
-        stop_cleanly(server)
+        stop_cleanly(server, frps)
         print(f"PASS monitor: optional-history failure and node revocation preserve FRP; history {'enabled' if history else 'disabled'} acceptance complete", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", type=Path, required=True)
-    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--frps", type=Path, required=True, help="original frps")
+    parser.add_argument("--overview", type=Path, required=True)
     parser.add_argument("--timeout", type=positive_timeout, default=30)
     parser.add_argument("--history", action="store_true", help="also verify embedded TSDB host persistence")
     args = parser.parse_args()
-    for binary in (args.agent, args.server):
+    for binary in (args.agent, args.frps, args.overview):
         if not binary.is_file() or not os.access(binary, os.X_OK):
-            parser.error("agent and server must be executable binaries for this host")
+            parser.error("agent, frps and overview must be executable binaries for this host")
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupted)
     try:
-        run(args.agent.resolve(), args.server.resolve(), args.timeout, args.history)
+        run(args.agent.resolve(), args.frps.resolve(), args.overview.resolve(), args.timeout, args.history)
     except KeyboardInterrupt:
         print("FAIL monitor: interrupted; test processes cleaned up", file=sys.stderr)
         return 130

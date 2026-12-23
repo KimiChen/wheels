@@ -31,11 +31,11 @@ var settingsOnce sync.Once
 var readMemoryLimit = platformMemoryLimit
 
 type event struct {
-	frps   *frpsSample
-	node   string
-	at     time.Time
-	values map[string]float64
-	flush  chan error
+	tunnels *tunnelReading
+	node    string
+	at      time.Time
+	values  map[string]float64
+	flush   chan error
 }
 
 type Store struct {
@@ -103,8 +103,8 @@ func Open(cfg Config) (out *Store, err error) {
 		}
 	}()
 	settingsOnce.Do(func() {
-		// FRP uses Cobra; the standard flag set may never have been parsed. VM
-		// requires it before initializing memory. Parse no FRP command arguments.
+		// The program parses its arguments with a flag set of its own. VM
+		// requires the standard one to be parsed before it initializes memory.
 		if err := flag.Set("memory.allowedBytes", strconv.Itoa(budget)); err != nil {
 			panic(err)
 		}
@@ -309,8 +309,8 @@ func (s *Store) consume(e event) {
 		s.drop("disk_space_low")
 		return
 	}
-	if e.frps != nil {
-		s.consumeFRPS(*e.frps)
+	if e.tunnels != nil {
+		s.consumeTunnels(*e.tunnels)
 		return
 	}
 	// One row per report lets a query count samples even when every field is missing.
@@ -391,7 +391,7 @@ var errQueryTooLarge = errors.New("history sample limit exceeded")
 
 // maxScanSamples bounds one query. The densest ordinary one is the longest
 // window, a week widened to whole minutes at both ends, of one sample a second
-// in every series a node may have; an frps scope has fewer series. Twice that
+// in every series a node may have; a tunnel trend has fewer series. Twice that
 // leaves room for bursts.
 var maxScanSamples = 2 * maxNodeSeries * (7*24*3600 + 2*60)
 

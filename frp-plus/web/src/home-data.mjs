@@ -18,8 +18,8 @@ export function normalizeHomeFilters(value) {
   return {status: statusFilters.includes(value?.status) ? value.status : "all", expiring: value?.expiring === true};
 }
 
-export function filterHomeNodes(nodes, {group = "all", status = "all", expiring = false} = {}, now = Date.now()) {
+export function filterHomeNodes(nodes, {region = "all", status = "all", expiring = false} = {}, now = Date.now()) {
   const filters = normalizeHomeFilters({status, expiring});
-  return select(nodes, group).filter(node =>
+  return select(nodes, region).filter(node =>
     (filters.status === "all" || node.session === filters.status) && (!filters.expiring || expiresSoon(node, now)));
 }

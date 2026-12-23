@@ -6,9 +6,8 @@ import (
 	"time"
 )
 
-// Both the regional monitor and the read-only overview use this public schema.
-// A disclosure decision is made on the monitor before serialization. Unknown
-// fields, including those nested under metrics, are never re-published.
+// The types below are what visitors see of a node. A value that is not named
+// here never reaches them.
 type PublicBilling struct {
 	Price       string `json:"price"`
 	ExpiresAtMS *int64 `json:"expires_at_ms"`
@@ -81,8 +80,16 @@ func decimal(f Field[uint64]) Field[string] {
 	return out
 }
 
+// Region names the region of a node. The ID stands in for the name when the
+// region is no longer configured.
+type Region struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type PublicNode struct {
 	ID              string          `json:"id"`
+	Region          Region          `json:"region"`
 	Name            string          `json:"name"`
 	Session         string          `json:"session"`
 	Freshness       string          `json:"freshness"`
@@ -101,13 +108,12 @@ type PublicNode struct {
 // HistoryWindow is one of the windows a history query may ask for.
 type HistoryWindow struct {
 	Span time.Duration
-	// Step is the bucket width of a node's history in this window. An frps
+	// Step is the bucket width of a node's history in this window. A tunnel
 	// trend takes the narrowest step that keeps the window within 500 buckets.
 	Step time.Duration
 }
 
-// HistoryWindows are the windows every history endpoint accepts, on the
-// monitor and on the overview that forwards to it.
+// HistoryWindows are the windows every history endpoint accepts.
 var HistoryWindows = map[string]HistoryWindow{
 	"1h":  {time.Hour, time.Minute},
 	"6h":  {6 * time.Hour, time.Minute},

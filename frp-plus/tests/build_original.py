@@ -77,6 +77,8 @@ def source_inventory(directory: Path) -> dict[str, str]:
 
 
 class OriginalPipeline(frp.Pipeline):
+    dashboards = ("frpc", "frps")
+
     def __init__(self, root: Path = ROOT, environ: dict | None = None):
         env = dict(os.environ if environ is None else environ)
         # Override enhanced pipeline destinations even when .env configures them.

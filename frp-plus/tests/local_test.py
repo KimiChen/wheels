@@ -20,14 +20,14 @@ class LocalTests(unittest.TestCase):
             folder = Path(root) / "demo"
             config = local.settings(Path(root), {})
             local.initialize(folder, plain_http=True, config=config)
-            files = {name: (folder / name).read_text() for name in ("frps.toml", "frp-plus.toml", "frpc.toml", "frp-plus-agent.toml")}
+            files = {name: (folder / name).read_text() for name in ("frps.toml", "frp-plus-overview.toml", "frpc.toml", "frp-plus-agent.toml")}
             frps, plus, frpc, agent = (tomllib.loads(text) for text in files.values())
             token = agent["token"]
             with closing(sqlite3.connect(folder / "data/control.sqlite")) as database:
                 database.row_factory = sqlite3.Row
                 credentials = dict(database.execute("SELECT * FROM nodes").fetchone())
-                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 15)
-                self.assertEqual(database.execute("SELECT count(*) FROM frps_client_events").fetchone()[0], 0)
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 16)
+                self.assertEqual(database.execute("SELECT count(*) FROM node_events").fetchone()[0], 0)
             self.assertEqual({path.name for path in folder.iterdir()}, {*files, "data"})
             self.assertEqual([path.name for path in (folder / "data").iterdir()], ["control.sqlite"])
             self.assertEqual(credentials["token_sha256"], hashlib.sha256(token.encode()).hexdigest())
@@ -36,7 +36,8 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(set(frps), {"bindAddr", "bindPort", "proxyBindAddr", "auth"})
             self.assertEqual(set(frpc), {"serverAddr", "serverPort", "clientID", "loginFailExit", "auth"})
             self.assertEqual(frps["auth"], {"method": "token", "token": frpc["auth"]["token"]})
-            self.assertEqual(credentials["id"], 1)
+            self.assertEqual((credentials["id"], credentials["region"]), (1, "local"))
+            self.assertEqual(plus["regions"], [{"id": "local", "name": "本机", "serverAddr": "127.0.0.1", "serverPort": 9737, "token": frps["auth"]["token"]}])
             self.assertEqual(plus["githubAdminIDs"], [])
             self.assertEqual(plus["historyDataPath"], "")
             self.assertTrue(agent["allowInsecureLoopback"])
@@ -44,7 +45,7 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(plus["databaseFile"], str(folder / "data/control.sqlite"))
             for name, text in files.items():
                 self.assertEqual(token in text, name == "frp-plus-agent.toml")
-                self.assertEqual(frps["auth"]["token"] in text, name in ("frps.toml", "frpc.toml"))
+                self.assertEqual(frps["auth"]["token"] in text, name != "frp-plus-agent.toml")
             for path in (folder, *folder.rglob("*")):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
             with self.assertRaises(ValueError):
@@ -92,7 +93,7 @@ class LocalTests(unittest.TestCase):
             config = local.settings(root, env)
             folder = root / "demo🛰"
             local.initialize(folder, plain_http=True, config=config)
-            monitor = tomllib.loads((folder / "frp-plus.toml").read_text())
+            monitor = tomllib.loads((folder / "frp-plus-overview.toml").read_text())
             self.assertEqual(monitor["githubAdminIDs"], [42, 9007199254740993])
             self.assertEqual(monitor["githubClientSecret"], "example-client-secret")
             for name in ("frps.toml", "frpc.toml", "frp-plus-agent.toml"):

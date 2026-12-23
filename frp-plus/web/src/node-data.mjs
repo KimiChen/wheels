@@ -2,13 +2,11 @@ import {UNKNOWN, value} from "./format.mjs";
 
 export function validNodeID(id) { return typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n; }
 export function nodeURL(id) { return validNodeID(id) ? `/node/${id}` : null; }
-export function nodeGroups(node) { return node.groups ?? []; }
 export function sessionCounts(nodes) {
   const counts = {total: nodes.length, online: 0, offline: 0, waiting: 0};
   for (const node of nodes) counts[node.session]++;
   return counts;
 }
-export function groupText(node) { return nodeGroups(node).map(group => group.name).join(" · "); }
 export function nodeID(pathname) {
   const match = /^\/node\/([^/]+)\/?$/.exec(pathname);
   if (!match) return null;

@@ -89,6 +89,7 @@ type Frame struct {
 	Hello   *Hello
 	Report  *Report
 	Network *NetworkSnapshot
+	FRP     *FRPStatus
 }
 
 // StrictJSON decodes exactly one JSON value into target. Unknown fields,
@@ -139,6 +140,9 @@ func DecodeFrame(data []byte) (*Frame, error) {
 	case "network.addresses":
 		f.Network = new(NetworkSnapshot)
 		body = f.Network
+	case "frp.status":
+		f.FRP = new(FRPStatus)
+		body = f.FRP
 	default:
 		return nil, errors.New("unsupported method")
 	}

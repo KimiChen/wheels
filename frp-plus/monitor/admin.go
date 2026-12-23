@@ -125,7 +125,7 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "CSRF token required", http.StatusForbidden)
 		return
 	}
-	if s.handleFRPAdmin(w, r, path) {
+	if s.handleTunnelAdmin(w, r, path) {
 		return
 	}
 	switch path {
@@ -180,23 +180,35 @@ type adminNode struct {
 	Metrics         *PublicMetrics         `json:"metrics"`
 	Facts           *shared.Facts          `json:"facts"`
 	Network         shared.NetworkSnapshot `json:"network"`
+	Region          shared.Region          `json:"region"`
+	FRP             *adminTunnels          `json:"frp"`
 	Settings        *nodeSettings          `json:"settings"`
 	Billing         *nodeBilling           `json:"billing"`
 	TrafficToday    *nodeToday             `json:"traffic_today"`
 	TrafficPlan     *nodePlan              `json:"traffic_plan"`
 }
-type adminSnapshot struct {
-	GeneratedAt      time.Time   `json:"generated_at"`
-	Nodes            []adminNode `json:"nodes"`
-	CredentialsState string      `json:"credentials_state"`
+
+// adminRegion is a region of the configuration without its FRP token.
+type adminRegion struct {
+	shared.Region
+	ServerAddr string `json:"server_addr"`
+	ServerPort int    `json:"server_port"`
 	// EnrollmentAt is when the installation key was generated, nil while none
 	// exists. The key itself is shown once, in the answer that generates it.
-	EnrollmentAt *time.Time            `json:"enrollment_at"`
-	FRP          shared.ServerSnapshot `json:"frp"`
+	EnrollmentAt *time.Time   `json:"enrollment_at"`
+	Totals       tunnelTotals `json:"totals"`
+}
+type adminSnapshot struct {
+	GeneratedAt      time.Time     `json:"generated_at"`
+	IntervalSeconds  int           `json:"interval_seconds"`
+	Nodes            []adminNode   `json:"nodes"`
+	CredentialsState string        `json:"credentials_state"`
+	Regions          []adminRegion `json:"regions"`
+	Totals           tunnelTotals  `json:"totals"`
 }
 
 // adminSnapshot is built for every request and never cached: only signed-in
-// administrators ask for it, once a second at most per open page, and a
+// administrators ask for it, once per report interval and open page, and a
 // request right after a configuration change has to show that change.
 func (s *Service) adminSnapshot() adminSnapshot {
 	// Settings/revision and billing/usage must describe the same configuration.
@@ -204,25 +216,38 @@ func (s *Service) adminSnapshot() adminSnapshot {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	now := time.Now()
-	out := adminSnapshot{GeneratedAt: now.UTC(), CredentialsState: "ready"}
+	out := adminSnapshot{GeneratedAt: now.UTC(), IntervalSeconds: s.cfg.ReportIntervalSeconds, CredentialsState: "ready"}
 	if s.credentialError.Load() {
 		out.CredentialsState = "degraded"
 	}
 	s.mu.Lock()
-	if s.enrollment.TokenSHA256 != "" {
-		at := time.UnixMilli(s.enrollment.CreatedAtMS).UTC()
-		out.EnrollmentAt = &at
+	sums, all := s.regionSums(now)
+	out.Totals = all.totals()
+	for _, r := range s.cfg.Regions {
+		row := adminRegion{Region: s.region(r.ID), ServerAddr: r.ServerAddr, ServerPort: r.ServerPort}
+		if key, ok := s.enrollment[r.ID]; ok {
+			at := time.UnixMilli(key.CreatedAtMS).UTC()
+			row.EnrollmentAt = &at
+		}
+		sum := sums[r.ID]
+		if sum == nil {
+			sum = &tunnelSum{}
+		}
+		row.Totals = sum.totals()
+		out.Regions = append(out.Regions, row)
 	}
 	out.Nodes = make([]adminNode, 0, len(s.nodes))
 	for _, n := range s.nodes {
 		p := s.publicNode(n, now)
-		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, AccountingState: p.AccountingState, Metrics: p.Metrics, Facts: n.facts, Network: n.network, Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
+		row := adminNode{ID: p.ID, Name: p.Name, Session: p.Session, Freshness: p.Freshness, LastSeen: p.LastSeen, MetricsAt: p.MetricsAt, IntervalSeconds: p.IntervalSeconds, AccountingState: p.AccountingState, Metrics: p.Metrics, Facts: n.facts, Network: n.network, Region: p.Region, FRP: n.tunnels.admin(s.reporting(n, now)), Billing: p.Billing, TrafficToday: p.TrafficToday, TrafficPlan: p.TrafficPlan}
 		row.Settings = &nodeSettings{n.config.NodeConfig, n.config.ConfigRevision}
 		out.Nodes = append(out.Nodes, row)
 	}
 	s.mu.Unlock()
-	sort.Slice(out.Nodes, func(i, j int) bool { return nodeIDLess(out.Nodes[i].ID, out.Nodes[j].ID) })
-	out.FRP = s.currentServerSnapshot(now)
+	sort.Slice(out.Nodes, func(i, j int) bool {
+		a, b := &out.Nodes[i], &out.Nodes[j]
+		return s.nodeLess(a.Region.ID, a.ID, b.Region.ID, b.ID)
+	})
 	return out
 }
 func validName(name string) bool {
@@ -231,11 +256,11 @@ func validName(name string) bool {
 
 // addNode creates a node with the default settings and a token of its own, and
 // publishes it before returning. The token is returned once and stored nowhere.
-func (s *Service) addNode(name string) (id, token string, err error) {
+func (s *Service) addNode(region, name string) (id, token string, err error) {
 	token = randomToken()
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	created, err := s.control.CreateNode(s.ctx, control.DefaultNodeConfig(name), tokenHash(token))
+	created, err := s.control.CreateNode(s.ctx, region, control.DefaultNodeConfig(name), tokenHash(token))
 	if err != nil {
 		return "", "", err
 	}
@@ -243,13 +268,24 @@ func (s *Service) addNode(name string) (id, token string, err error) {
 	return created.ID, token, nil
 }
 
-// rotateEnrollment generates the installation key, replacing the one before it.
+// rotateEnrollment generates the installation key of one region, replacing the
+// one before it.
 func (s *Service) rotateEnrollment(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Region string `json:"region"`
+	}
+	if !decodeAdmin(w, r, &input) {
+		return
+	}
+	if _, ok := s.regionConfig(input.Region); !ok {
+		http.Error(w, "unknown region", http.StatusBadRequest)
+		return
+	}
 	token := randomToken()
 	err := func() error {
 		s.configMu.Lock()
 		defer s.configMu.Unlock()
-		if err := s.control.SetEnrollment(s.ctx, tokenHash(token)); err != nil {
+		if err := s.control.SetEnrollment(s.ctx, input.Region, tokenHash(token)); err != nil {
 			return err
 		}
 		s.refreshCommitted()
@@ -323,52 +359,4 @@ func (s *Service) mutateNode(w http.ResponseWriter, r *http.Request, path string
 		return
 	}
 	w.WriteHeader(204)
-}
-
-func (s *Service) serverLoop() {
-	defer s.wg.Done()
-	if s.serverProvider == nil {
-		return
-	}
-	update := func() {
-		defer func() {
-			if recover() != nil {
-				s.serverSnapshot.Store(&shared.ServerSnapshot{})
-			}
-		}()
-		previous := s.serverSnapshot.Load()
-		v := summarizeServer(s.serverProvider(), previous)
-		s.serverSnapshot.Store(&v)
-		s.recordFRPSTotals(v, previous)
-	}
-	update()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			update()
-		}
-	}
-}
-
-// A delayed sampler cannot keep an old ready registry looking current forever.
-// Sampling remains synchronous and bounded to one worker; callers never wait on
-// the provider and no timeout goroutine is created per tick.
-func (s *Service) currentServerSnapshot(now time.Time) shared.ServerSnapshot {
-	cached := s.serverSnapshot.Load()
-	if cached == nil {
-		return shared.ServerSnapshot{State: "unavailable"}
-	}
-	copy := *cached
-	age := now.Sub(copy.GeneratedAt)
-	if copy.GeneratedAt.IsZero() || age > 5*time.Second || age < -5*time.Second {
-		copy.State = "unavailable"
-		copy.Totals = shared.ServerTotals{}
-		copy.Clients = nil
-		copy.Proxies = nil
-	}
-	return copy
 }

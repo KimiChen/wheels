@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
 import sqlite3
 import stat
@@ -24,16 +23,16 @@ import tomllib
 # The tools sit in the installation directory: leave no __pycache__ there.
 sys.dont_write_bytecode = True
 
-from local import (SERVER_CONFIGS, AGENT_CONFIGS, DATA_FILES, private, read_private, settings, control_database,
-                   _history_directory, toml_value, render_auth, render_monitor, new_directory)
+from local import (CONFIG, DATA_FILES, private, read_private, settings, control_database,
+                   _history_directory, toml_value, render_monitor, new_directory)
 
 DATABASE = 'data/control.sqlite'
-FILES = frozenset((*SERVER_CONFIGS, *AGENT_CONFIGS, *('data/' + name for name in DATA_FILES)))
+FILES = frozenset((CONFIG, *('data/' + name for name in DATA_FILES)))
 MAX_FILE = 1024 * 1024 * 1024
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
-DATABASE_IDENTITY = ((1179798836,), (15,))
-PATH_KEYS = frozenset(('caFile', 'certFile', 'keyFile', 'databaseFile', 'historyDataPath'))
+DATABASE_IDENTITY = ((1179798836,), (16,))
+PATH_KEYS = frozenset(('certFile', 'keyFile', 'databaseFile', 'historyDataPath'))
 
 
 def absolute_path(value):
@@ -47,33 +46,31 @@ def private_directory(value):
     return path
 
 
-def literal(value, name):
-    # Reject all whitespace (including spaces and tabs), not just control characters.
-    if not value.strip() or len(value.encode()) > 128 or any(c.isspace() or ord(c) < 32 for c in value):
-        raise ValueError('invalid ' + name)
-    return toml_value(value)
-
-
-def server_init(args):
+def overview_init(args):
     config = settings()
-    literal(args.server_id, 'server ID')
     address = str(ipaddress.ip_address(args.bind))
-    cert = read_private(args.tls_cert)
-    key = read_private(args.tls_key)
+    if bool(args.tls_cert) != bool(args.tls_key):
+        raise ValueError('--tls-cert and --tls-key belong together')
+    # The file holds the FRP tokens of all regions, so it is read as privately
+    # as the configuration they are copied to.
+    listed = tomllib.loads(read_private(args.regions).decode('utf-8'))
+    if set(listed) != {'regions'} or not isinstance(listed['regions'], list):
+        raise ValueError('the regions file holds [[regions]] entries and nothing else')
+    tls = [read_private(path).decode('utf-8') for path in (args.tls_cert, args.tls_key)] if args.tls_cert else []
     def write(stage, final):
         data = stage / 'data'
         data.mkdir(mode=0o700)
         control_database(data / 'control.sqlite')
-        private(data / 'tls.crt', cert.decode('utf-8'))
-        private(data / 'tls.key', key.decode('utf-8'))
-        # Verify the exact bytes being installed, even if a certificate renewal
-        # replaced the original paths after read_private returned.
-        import ssl
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(data / 'tls.crt', data / 'tls.key')
-        private(stage / 'frps.toml', f'bindAddr = {toml_value(address)}\nbindPort = {config["FRP_SERVER_PORT"]}\n'
-                + render_auth(secrets.token_hex(32)))
-        private(stage / 'frp-plus.toml', render_monitor(config, final / 'data', bind=address, server_id=args.server_id,
-                    cert_file="tls.crt", key_file="tls.key"))
+        names = ('tls.crt', 'tls.key') if tls else ()
+        for name, text in zip(names, tls):
+            private(data / name, text)
+        if tls:
+            # Verify the exact bytes being installed, even if a certificate renewal
+            # replaced the original paths after read_private returned.
+            import ssl
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(data / 'tls.crt', data / 'tls.key')
+        private(stage / CONFIG, render_monitor(config, final / 'data', bind=address, regions=listed['regions'],
+                    **dict(zip(('cert_file', 'key_file'), names))))
     return add_to_directory(absolute_path(args.directory), write)
 
 
@@ -112,37 +109,26 @@ def installation_files(folder, reference_directory=None):
     for name in sorted(FILES - {DATABASE}):
         path = folder / name
         if path.exists():
-            # Root may own a configuration file that the service only reads through its group.
+            # Root may own the configuration that the service only reads through its group.
             files[name] = read_private(path, modes=(0o600,) if name.startswith('data/') else (0o600, 0o640))
-    configs = [name for name in (*SERVER_CONFIGS, *AGENT_CONFIGS) if name in files]
-    if not configs or any(len(set(pair) & set(configs)) == 1 for pair in (SERVER_CONFIGS, AGENT_CONFIGS)):
-        raise ValueError('requires frps.toml with frp-plus.toml, or frpc.toml with frp-plus-agent.toml')
+    if CONFIG not in files:
+        raise ValueError(f'{CONFIG} is missing')
     # Reject references to files outside: a restore must not silently depend on files absent from its backup.
-    def check(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if item and key in ('includes', 'tokenSource') or key == 'store' and isinstance(item, dict) and item.get('path'):
-                    raise ValueError(f'backup does not cover the files that {key} refers to')
-                if key in PATH_KEYS and isinstance(item, str) and item:
-                    path = Path(item)
-                    if key == 'historyDataPath':
-                        history = Path(_history_directory(item, reference_data, check_files=False))
-                        _history_directory(str(data / history.relative_to(reference_data)), data)
-                        continue
-                    if path.parent != reference_data or path.name not in DATA_FILES:
-                        raise ValueError('backup requires all file references inside the data directory')
-                    if 'data/' + path.name not in files and 'data/' + path.name != DATABASE:
-                        raise ValueError('referenced private file is missing')
-                check(item)
-        elif isinstance(value, list):
-            for item in value:
-                check(item)
-    for name in configs:
-        check(tomllib.loads(files[name].decode('utf-8')))
-    if 'frp-plus.toml' in files:
-        private_directory(data)
-        if not (folder / DATABASE).is_file():
-            raise ValueError('control database is required for server installations')
+    for key, item in tomllib.loads(files[CONFIG].decode('utf-8')).items():
+        if key not in PATH_KEYS or not item:
+            continue
+        if key == 'historyDataPath':
+            history = Path(_history_directory(item, reference_data, check_files=False))
+            _history_directory(str(data / history.relative_to(reference_data)), data)
+            continue
+        path = Path(item)
+        if path.parent != reference_data or path.name not in DATA_FILES:
+            raise ValueError('backup requires all file references inside the data directory')
+        if 'data/' + path.name not in files and 'data/' + path.name != DATABASE:
+            raise ValueError('referenced private file is missing')
+    private_directory(data)
+    if not (folder / DATABASE).is_file():
+        raise ValueError('the control database is missing')
     return files
 
 
@@ -184,7 +170,7 @@ def remap_paths(text, old, final):
     path edits when installation_files subsequently validates the restored result.
     """
     names = '|'.join(sorted(PATH_KEYS))
-    assignment = re.compile(r'^(\s*(?:[A-Za-z0-9_-]+\.)*(?:' + names + r')\s*=\s*)("(?:[^"\\]|\\.)*")(\s*(?:#.*)?)$')
+    assignment = re.compile(r'^(\s*(?:' + names + r')\s*=\s*)("(?:[^"\\]|\\.)*")(\s*(?:#.*)?)$')
     replacements = {str(Path(old) / 'data' / name): str(final / 'data' / name) for name in DATA_FILES}
     history = tomllib.loads(text).get('historyDataPath', '')
     if history:
@@ -223,12 +209,9 @@ def backup(directory, output):
     files = installation_files(folder)
     with tempfile.TemporaryDirectory(prefix='.frp-backup-', dir=output.parent) as temporary:
         temporary = Path(temporary)
-        if (folder / DATABASE).exists():
-            database_snapshot(folder / DATABASE, temporary / 'control.sqlite')
-        manifest = {'format': 3, 'original_directory': str(folder), 'created_at': int(time.time()), 'sha256': {}}
-        payload = {**files}
-        if (temporary / 'control.sqlite').exists():
-            payload[DATABASE] = temporary / 'control.sqlite'
+        database_snapshot(folder / DATABASE, temporary / 'control.sqlite')
+        manifest = {'format': 4, 'original_directory': str(folder), 'created_at': int(time.time()), 'sha256': {}}
+        payload = {**files, DATABASE: temporary / 'control.sqlite'}
         staged = temporary / 'backup.tar.gz'
         private(staged, '')
         with tarfile.open(staged, 'w:gz', format=tarfile.USTAR_FORMAT) as archive:
@@ -281,7 +264,7 @@ def restore(archive_path, directory):
             raise ValueError('invalid backup manifest')
         hashes = manifest.get('sha256')
         old = manifest.get('original_directory')
-        if (manifest.get('format') != 3 or not isinstance(old, str) or not Path(old).is_absolute()
+        if (manifest.get('format') != 4 or not isinstance(old, str) or not Path(old).is_absolute()
                 or not isinstance(hashes, dict) or set(hashes) != names - {'BACKUP.json'}):
             raise ValueError('invalid backup manifest')
         for name, expected in hashes.items():
@@ -295,30 +278,26 @@ def restore(archive_path, directory):
                 if (connection.execute('PRAGMA application_id').fetchone(), connection.execute('PRAGMA user_version').fetchone()) != DATABASE_IDENTITY:
                     raise ValueError('unsupported control database schema')
         # Generated TOML uses JSON-compatible quoted strings for file paths.
-        for name in (*SERVER_CONFIGS, *AGENT_CONFIGS):
-            path = stage / name
-            if path.exists():
-                text = path.read_text(encoding='utf-8')
-                text = remap_paths(text, old, final)
-                tomllib.loads(text)
-                path.write_text(text, encoding='utf-8')
+        path = stage / CONFIG
+        if path.exists():
+            path.write_text(remap_paths(path.read_text(encoding='utf-8'), old, final), encoding='utf-8')
         (stage / 'BACKUP.json').unlink()
         installation_files(stage, final)
     return add_to_directory(absolute_path(directory), write)
 
 
 def systemd_unit(directory, binary_directory, user='frp-plus'):
-    """The unit of the server. A node's unit is written by packaging/install-agent.sh."""
+    """The unit of the overview. A node's unit is written by packaging/install-agent.sh."""
     # Restrict characters to avoid systemd specifier/environment/line injection.
     for value in (directory, binary_directory):
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
             raise ValueError('systemd paths require absolute paths without whitespace or specifiers')
     if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', user):
         raise ValueError('invalid systemd user')
-    # TimeoutStopSec stays above the 9 seconds frps gives the monitor to write
-    # what it already accepted (ShutdownTimeout in monitor/service.go plus one).
+    # TimeoutStopSec stays above the 8 seconds the program takes at most to write
+    # what it already accepted (ShutdownTimeout in monitor/service.go).
     return f'''[Unit]
-Description=FRP Plus server
+Description=FRP Plus overview
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=60
@@ -330,8 +309,8 @@ User={user}
 Group={user}
 UMask=0077
 WorkingDirectory={directory}/data
-ExecStartPre={binary_directory}/frp-plus-server verify -c {directory}/frps.toml --plus-config {directory}/frp-plus.toml
-ExecStart={binary_directory}/frp-plus-server -c {directory}/frps.toml --plus-config {directory}/frp-plus.toml
+ExecStartPre={binary_directory}/frp-plus-overview verify -c {directory}/{CONFIG}
+ExecStart={binary_directory}/frp-plus-overview -c {directory}/{CONFIG}
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
@@ -341,7 +320,7 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths={directory}/data
 RestrictSUIDSGID=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LimitNOFILE=65536
 
 [Install]
@@ -352,12 +331,12 @@ WantedBy=multi-user.target
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
-    server = commands.add_parser('server-init')
-    server.add_argument('--directory', required=True)
-    server.add_argument('--tls-cert', required=True)
-    server.add_argument('--tls-key', required=True)
-    server.add_argument('--server-id', default='default')
-    server.add_argument('--bind', default='0.0.0.0')
+    init = commands.add_parser('init')
+    init.add_argument('--directory', required=True)
+    init.add_argument('--regions', required=True, help='private TOML file with the [[regions]] entries')
+    init.add_argument('--bind', default='127.0.0.1')
+    init.add_argument('--tls-cert', help='only without a reverse proxy in front')
+    init.add_argument('--tls-key')
     save = commands.add_parser('backup')
     save.add_argument('--directory', required=True)
     save.add_argument('--output', required=True)
@@ -373,7 +352,7 @@ def main():
         if args.action == 'systemd':
             print(systemd_unit(args.directory, args.binary_directory, args.user), end='')
         else:
-            (server_init(args) if args.action == 'server-init'
+            (overview_init(args) if args.action == 'init'
              else backup(args.directory, args.output) if args.action == 'backup'
              else restore(args.archive, args.directory))
             print(f'Created private {args.action} output.')

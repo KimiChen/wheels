@@ -113,11 +113,9 @@ func TestHistoryReadsOnlyTheRequestedWindow(t *testing.T) {
 	at := minute().Add(-7 * 24 * time.Hour)
 	from := at.Add(40 * time.Second)
 	m := metrics(t)
-	rx, tx := 10.0, 20.0
-	totals := shared.ServerTotals{Proxies: 1, Rated: 1, Counted: 1, RXRate: &rx, TXRate: &tx}
 	for at, cpu := range map[time.Time]float64{at.Add(10 * time.Second): 99, from.Add(10 * time.Minute): 42} {
 		m.CPU = field(cpu)
-		if !s.Accept("1", at, m) || !s.AcceptFRPSTotals("server", "", "", at, time.Second, totals, 1) {
+		if !s.Accept("1", at, m) || !s.AcceptTunnels(TunnelScope{}, TunnelSample{At: at, Elapsed: time.Second, RX: 10, TX: 20}) {
 			t.Fatal("sample rejected")
 		}
 	}
@@ -129,11 +127,11 @@ func TestHistoryReadsOnlyTheRequestedWindow(t *testing.T) {
 	if p := h.Points[0]; !p.At.Equal(at) || p.Samples != 1 || p.Fields["cpu"] == nil || p.Fields["cpu"].Value != 42 {
 		t.Fatalf("first bucket: %+v", p)
 	}
-	trend, err := s.FRPSHistory(context.Background(), "server", "", "", from, from.Add(7*24*time.Hour))
+	trend, err := s.TunnelHistory(context.Background(), TunnelScope{}, from, from.Add(7*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := trend.Points[0]; p.AtMS != at.UnixMilli() || p.Samples != 1 || *p.RXRecordedBytes != "10" {
+	if p := trend.Points[0]; p.AtMS != at.UnixMilli() || p.Samples != 1 || *p.RXBytes != "10" {
 		t.Fatalf("first trend bucket: %+v", p)
 	}
 }
@@ -411,7 +409,7 @@ func TestExtremeFiniteValueDoesNotOverflowMean(t *testing.T) {
 	}
 }
 
-// The native FRP executable uses Cobra rather than flag.Parse. Exercise that
+// The program does not use the standard flag set. Exercise that
 // initialization state in a fresh process, before VM's process-global once runs.
 func TestOpenWithUnparsedStandardFlagsAndCacheBudget(t *testing.T) {
 	if os.Getenv("FRP_MONITOR_TSDB_UNPARSED") != "1" {

@@ -69,7 +69,7 @@ func holdWrite(t *testing.T, s *Store) func() {
 func (f *fixture) create(cfg NodeConfig) *Node {
 	f.t.Helper()
 	f.serial++
-	n, err := f.s.CreateNode(context.Background(), cfg, fmt.Sprintf("%064x", f.serial))
+	n, err := f.s.CreateNode(context.Background(), "hk", cfg, fmt.Sprintf("%064x", f.serial))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -400,14 +400,14 @@ func TestValidationErrorsAreDistinctFromStorageFailures(t *testing.T) {
 	f := setup(t, utc("2026-09-28T12:00:00Z"), time.UTC)
 	cfg := DefaultNodeConfig("node")
 	cfg.TrafficQuotaBytes = ptr("01")
-	if _, err := f.s.CreateNode(context.Background(), cfg, strings.Repeat("a", 64)); !errors.Is(err, ErrInvalid) {
+	if _, err := f.s.CreateNode(context.Background(), "hk", cfg, strings.Repeat("a", 64)); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Get(context.Background(), "999"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	n := f.create(DefaultNodeConfig("node"))
-	if _, err := f.s.CreateNode(context.Background(), n.NodeConfig, n.TokenSHA256); !errors.Is(err, ErrConflict) {
+	if _, err := f.s.CreateNode(context.Background(), "hk", n.NodeConfig, n.TokenSHA256); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	if !f.s.Healthy() {
@@ -421,24 +421,24 @@ func TestNodeLimitIsTransactionalConflict(t *testing.T) {
 	err := f.s.call(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`WITH RECURSIVE ids(n) AS (
  SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1023
-) INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms)
- SELECT 'fixture',printf('%064x',n),0,0 FROM ids`)
+) INSERT INTO nodes(region,name,token_sha256,created_at_ms,updated_at_ms)
+ SELECT 'hk','fixture',printf('%064x',n),0,0 FROM ids`)
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := f.s.CreateNode(context.Background(), DefaultNodeConfig("last"), strings.Repeat("a", 64))
+	n, err := f.s.CreateNode(context.Background(), "hk", DefaultNodeConfig("last"), strings.Repeat("a", 64))
 	if err != nil || n.ID != "1024" {
 		t.Fatal(n, err)
 	}
-	if _, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64)); !errors.Is(err, ErrConflict) {
+	if _, err = f.s.CreateNode(context.Background(), "hk", n.NodeConfig, strings.Repeat("b", 64)); !errors.Is(err, ErrConflict) {
 		t.Fatal("limit must map to HTTP 409", err)
 	}
 	if err = f.s.DeleteNode(context.Background(), n.ID); err != nil {
 		t.Fatal(err)
 	}
-	n, err = f.s.CreateNode(context.Background(), n.NodeConfig, strings.Repeat("b", 64))
+	n, err = f.s.CreateNode(context.Background(), "hk", n.NodeConfig, strings.Repeat("b", 64))
 	if err != nil || n.ID != "1025" {
 		t.Fatal("capacity did not recover without reusing an ID", n, err)
 	}
@@ -456,7 +456,7 @@ func TestEndedContextNeverStartsATransaction(t *testing.T) {
 		{"get", func(ctx context.Context) (bool, error) { v, e := f.s.Get(ctx, n.ID); return v == nil, e }},
 		{"nodes", func(ctx context.Context) (bool, error) { v, e := f.s.Nodes(ctx); return v == nil, e }},
 		{"create", func(ctx context.Context) (bool, error) {
-			v, e := f.s.CreateNode(ctx, DefaultNodeConfig("unwanted"), strings.Repeat("c", 64))
+			v, e := f.s.CreateNode(ctx, "hk", DefaultNodeConfig("unwanted"), strings.Repeat("c", 64))
 			return v == nil, e
 		}},
 		{"update", func(ctx context.Context) (bool, error) {
@@ -464,7 +464,7 @@ func TestEndedContextNeverStartsATransaction(t *testing.T) {
 			return v == nil, e
 		}},
 		{"delete", func(ctx context.Context) (bool, error) { return true, f.s.DeleteNode(ctx, n.ID) }},
-		{"prune", func(ctx context.Context) (bool, error) { return true, f.s.PruneClientEvents(ctx) }},
+		{"prune", func(ctx context.Context) (bool, error) { return true, f.s.PruneEvents(ctx) }},
 		{"flush", func(ctx context.Context) (bool, error) { return true, f.s.Flush(ctx) }},
 	}
 	for _, tc := range tests {
@@ -508,7 +508,7 @@ func TestStartedTransactionReportsItsRealOutcome(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		giveUp = cancel
-		n, err := s.CreateNode(ctx, DefaultNodeConfig(name), strings.Repeat("a", 64))
+		n, err := s.CreateNode(ctx, "hk", DefaultNodeConfig(name), strings.Repeat("a", 64))
 		return n, err, ctx.Err() != nil
 	}
 	n, err, gaveUp := create("node")
@@ -665,7 +665,7 @@ func TestFullBufferDropsSamplesWithoutBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	n, err := s.CreateNode(context.Background(), "hk", DefaultNodeConfig("node"), strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestIngestPanicCostsOneBatchAndKeepsTheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	n, err := s.CreateNode(context.Background(), "hk", DefaultNodeConfig("node"), strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +752,7 @@ func TestCloseWritesAcceptedSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.CreateNode(context.Background(), DefaultNodeConfig("node"), strings.Repeat("a", 64))
+	n, err := s.CreateNode(context.Background(), "hk", DefaultNodeConfig("node"), strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +798,7 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 	if err != nil || n.UsedBytes() != "36893488147419103230" {
 		t.Fatal(n, err)
 	}
-	if _, err = f.s.CreateNode(context.Background(), cfg, n.TokenSHA256); err == nil {
+	if _, err = f.s.CreateNode(context.Background(), "hk", cfg, n.TokenSHA256); err == nil {
 		t.Fatal("duplicate token allowed")
 	}
 	st, err := os.Stat(f.cfg.Path)
@@ -807,24 +807,27 @@ func TestLargeCountersAndCredentialUniqueness(t *testing.T) {
 	}
 }
 
-func TestInstallationKeyIsSingleAndReplaced(t *testing.T) {
+func TestInstallationKeysAreSingleAndReplacedPerRegion(t *testing.T) {
 	at := utc("2026-09-28T12:00:00Z")
 	f := setup(t, at, time.UTC)
 	ctx := context.Background()
-	if e, err := f.s.Enrollment(ctx); err != nil || e != (Enrollment{}) {
-		t.Fatal("a new database already has a key:", e, err)
+	if keys, err := f.s.Enrollments(ctx); err != nil || len(keys) != 0 {
+		t.Fatal("a new database already has a key:", keys, err)
 	}
-	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	if err := f.s.SetEnrollment(ctx, first); err != nil {
-		t.Fatal(err)
+	first, second, other := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for region, hash := range map[string]string{"hk": first, "tyo": other} {
+		if err := f.s.SetEnrollment(ctx, region, hash); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.clock.Store(at.Add(time.Hour).UnixMilli())
-	if err := f.s.SetEnrollment(ctx, second); err != nil {
+	if err := f.s.SetEnrollment(ctx, "hk", second); err != nil {
 		t.Fatal(err)
 	}
-	e, err := f.s.Enrollment(ctx)
-	if err != nil || e != (Enrollment{TokenSHA256: second, CreatedAtMS: at.Add(time.Hour).UnixMilli()}) {
-		t.Fatal("the second key did not replace the first:", e, err)
+	keys, err := f.s.Enrollments(ctx)
+	if err != nil || len(keys) != 2 || keys["hk"] != (Enrollment{TokenSHA256: second, CreatedAtMS: at.Add(time.Hour).UnixMilli()}) ||
+		keys["tyo"] != (Enrollment{TokenSHA256: other, CreatedAtMS: at.UnixMilli()}) {
+		t.Fatal("the second key did not replace the first of its region alone:", keys, err)
 	}
 }
 
@@ -832,9 +835,9 @@ func TestInstallationKeyIsSingleAndReplaced(t *testing.T) {
 // wrote may open; anything else is refused without being changed.
 func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
 	for name, prepare := range map[string]string{
-		"older schema":   schema + "PRAGMA user_version=14;",
-		"newer schema":   schema + "PRAGMA user_version=16;",
-		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=15;",
+		"older schema":   schema + "PRAGMA user_version=15;",
+		"newer schema":   schema + "PRAGMA user_version=17;",
+		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=16;",
 		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
 	} {
 		t.Run(name, func(t *testing.T) {

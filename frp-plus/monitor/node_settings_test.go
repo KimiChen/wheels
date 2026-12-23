@@ -156,7 +156,7 @@ func TestAdminWritesOutliveCanceledRequests(t *testing.T) {
 		status             int
 		revokes            bool
 	}{
-		{http.MethodPost, "enrollment", "", 200, false},
+		{http.MethodPost, "enrollment", `{"region":"hk"}`, 200, false},
 		{http.MethodPost, "nodes/1/reset-traffic", `{"config_revision":1}`, 200, false},
 		{http.MethodPost, "nodes/1/rotate", "", 200, true},
 		{http.MethodDelete, "nodes/1", "", 204, true},
@@ -206,7 +206,7 @@ func TestTodayDTOUsesControlLocation(t *testing.T) {
 	}
 	defer db.Close()
 	token := randomToken()
-	if _, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("tz"), tokenHash(token)); err != nil {
+	if _, err = db.CreateNode(context.Background(), "hk", control.DefaultNodeConfig("tz"), tokenHash(token)); err != nil {
 		t.Fatal(err)
 	}
 	// The control store refreshes day boundaries with its own clock, so compare

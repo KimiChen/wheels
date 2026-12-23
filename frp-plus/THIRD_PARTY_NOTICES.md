@@ -16,7 +16,7 @@
 以根目录 `README.md` 为准。
 
 [补丁清单](patches/README.md) 记录上游改动。扩展源码映射到
-`extension/frpmonitor/{agent,monitor,shared,web,overview}`。
+`extension/frpmonitor/{agent,monitor,shared,web}`。
 
 - `0001` 增加 Telemetry / Monitor 配置和独立版本输出，挂接两端 Service 生命周期。frpc 保留原生配置更新，提供只读状态快照和独立 WSS 上报。
 - `0002` 引入 SQLite 和可选的内嵌 VictoriaMetrics，锁定 Go 依赖和校验值。

@@ -1,7 +1,7 @@
 {{define "admin/dashboard.html"}}
 <section data-admin-panel="dashboard" aria-labelledby="dashboard-title">
   <div class="fa-page-heading"><div><p class="fa-eyebrow">OVERVIEW</p><h1 id="dashboard-title">工作台</h1><p id="overview-updated">正在读取节点状态…</p></div><div class="fa-page-actions"><button class="wsk-button wsk-secondary" type="button" data-refresh><svg class="wsk-icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新</button><button class="wsk-button fa-primary" type="button" data-install-node><svg class="wsk-icon" aria-hidden="true"><use href="#plus"/></svg>接入节点</button></div></div>
-  <section id="frps-dashboard" class="fp-board" aria-label="frps 连接与流量"></section>
+  <section id="tunnel-dashboard" class="fp-board" aria-label="隧道连接与流量"></section>
   <h2 class="fp-host-heading">主机状态</h2>
   <div class="fa-overview-stats" aria-label="节点状态汇总">
     <button class="wsk-panel fa-stat" type="button" data-node-filter="all"><span>全部节点<strong data-overview-count="total">—</strong></span><svg class="wsk-icon" aria-hidden="true"><use href="#server"/></svg></button>

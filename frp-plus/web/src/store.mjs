@@ -1,25 +1,22 @@
 import {decimal} from "./format.mjs";
-import {nodeGroups, sessionCounts} from "./node-data.mjs";
+import {sessionCounts} from "./node-data.mjs";
 
-export const ALL_GROUPS = "all";
-export const groupKey = id => `group:${id}`;
+export const ALL_REGIONS = "all";
+export const regionKey = id => `region:${id}`;
 
-// Overview supplies one region per node. Regional monitors have no filter.
-export function groupOptions(nodes) {
-  const groups = new Map();
-  for (const node of nodes) {
-    const memberships = nodeGroups(node);
-    for (const group of memberships) {
-      if (!groups.has(group.id)) groups.set(group.id, {key: groupKey(group.id), name: group.name, count: 0});
-      groups.get(group.id).count++;
-    }
+// The server sorts the nodes by region, in the order of its configuration. The
+// buttons keep that order and only name regions that have a public node.
+export function regionOptions(nodes) {
+  const regions = new Map();
+  for (const {region} of nodes) {
+    if (!regions.has(region.id)) regions.set(region.id, {key: regionKey(region.id), name: region.name, count: 0});
+    regions.get(region.id).count++;
   }
-  return [{key: ALL_GROUPS, name: "全部", count: nodes.length},
-    ...[...groups].sort(([a], [b]) => BigInt(a) < BigInt(b) ? -1 : 1).map(([, group]) => group)];
+  return [{key: ALL_REGIONS, name: "全部", count: nodes.length}, ...regions.values()];
 }
-export function resolveGroupSelection(selected, options) { return options.some(group => group.key === selected) ? selected : ALL_GROUPS; }
-export function select(nodes, selectedGroup = ALL_GROUPS) {
-  return nodes.filter(node => selectedGroup === ALL_GROUPS || nodeGroups(node).some(group => groupKey(group.id) === selectedGroup));
+export function resolveRegion(selected, options) { return options.some(region => region.key === selected) ? selected : ALL_REGIONS; }
+export function select(nodes, selected = ALL_REGIONS) {
+  return nodes.filter(node => selected === ALL_REGIONS || regionKey(node.region.id) === selected);
 }
 export function overview(nodes) {
   const live = nodes.filter(n => n.session === "online" && n.freshness === "fresh");

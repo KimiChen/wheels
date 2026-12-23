@@ -1,5 +1,6 @@
-// Package monitor owns the independent monitoring listener and latest snapshots.
-// It never imports FRP's client/server roots or participates in data forwarding.
+// Package monitor is the program frp-plus-overview: it registers nodes, receives
+// their reports, keeps their accounts and history and serves the pages. It never
+// talks to an frps and takes no part in forwarding.
 package monitor
 
 import (
@@ -48,6 +49,7 @@ type node struct {
 	lastSeen, metricsAt time.Time
 	facts               *shared.Facts
 	network             shared.NetworkSnapshot
+	tunnels             tunnelState
 	metrics             *shared.Metrics
 	// The digest of a pending reinstall key and when it expires; see
 	// createReinstallKey. A new node token drops it along with the rest.
@@ -56,7 +58,6 @@ type node struct {
 }
 
 type Service struct {
-	clientEventsFailed atomic.Bool
 	// cfg is immutable after Start returns. Reads happen in Start itself or
 	// while holding s.mu; tests adjusting ReportIntervalSeconds also hold s.mu.
 	cfg      shared.MonitorConfig
@@ -69,7 +70,7 @@ type Service struct {
 	location        *time.Location
 	mu              sync.Mutex
 	nodes           map[string]*node
-	enrollment      control.Enrollment
+	enrollment      map[string]control.Enrollment
 	connections     map[*websocket.Conn]credential
 	stopped         bool
 	wg              sync.WaitGroup
@@ -90,28 +91,20 @@ type Service struct {
 	configMu        sync.Mutex
 	credentialError atomic.Bool
 	admin           *adminState
-	serverProvider  shared.ServerProvider
-	serverSnapshot  atomic.Pointer[shared.ServerSnapshot]
+	// failure is why the service stopped by itself, nil after a requested stop.
+	failure atomic.Pointer[error]
 }
 
-// Start takes the read-only snapshot provider of the frps in this process.
-// Without one the FRP pages stay empty.
-func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.ServerProvider) (*Service, error) {
-	var server shared.ServerProvider
-	if len(providers) > 0 {
-		server = providers[0]
-	}
-	if !cfg.Enabled {
-		return nil, nil
-	}
+func Start(ctx context.Context, cfg shared.MonitorConfig) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
-		return nil, errors.New("invalid monitor configuration")
+		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
+	location := cfg.Location()
 	// Pass the accounting timezone explicitly so the control store and the
 	// today-traffic DTO below can never disagree on day boundaries.
-	db, err := control.Open(control.Config{Path: cfg.DatabaseFile, Location: time.Local})
+	db, err := control.Open(control.Config{Path: cfg.DatabaseFile, Location: location})
 	if err != nil {
-		return nil, errors.New("control database unavailable")
+		return nil, fmt.Errorf("control database unavailable: %w", err)
 	}
 	started := false
 	defer func() {
@@ -121,8 +114,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	}()
 
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: time.Local, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
-	s.serverProvider = server
+	s := &Service{cfg: cfg, ctx: child, cancel: cancel, location: location, nodes: map[string]*node{}, control: db, connections: map[*websocket.Conn]credential{}, handshakes: make(chan struct{}, 32), streamsPublic: make(chan struct{}, 128), done: make(chan struct{}), rateTokens: 40, rateAt: time.Now()}
 	s.admin, err = newAdmin(cfg)
 	if err != nil {
 		cancel()
@@ -148,7 +140,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, fmt.Sprint(cfg.BindPort)))
 	if err != nil {
 		cancel()
-		return nil, errors.New("monitor listener unavailable")
+		return nil, fmt.Errorf("listener unavailable: %w", err)
 	}
 	s.listener = ln
 	// Load TLS material before returning success; ServeTLS errors must not look like a running service.
@@ -157,16 +149,19 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 		if err != nil {
 			ln.Close()
 			cancel()
-			return nil, errors.New("monitor TLS configuration unavailable")
+			return nil, fmt.Errorf("TLS certificate unavailable: %w", err)
 		}
 		s.server.TLSConfig = tlsCfg
 	}
 	if cfg.HistoryDataPath != "" {
 		s.store, err = store.Open(store.Config{Path: cfg.HistoryDataPath, RetentionDays: cfg.RetentionDays})
-		s.storeFailed = err != nil
+		if s.storeFailed = err != nil; s.storeFailed {
+			// Everything else works without it; the pages show the state.
+			flog.Warnf("history is unavailable until the next start: %v", err)
+		}
 	}
 	s.publishSnapshot(time.Now())
-	s.wg.Add(6)
+	s.wg.Add(5)
 	// Agent handlers join wg for as long as they run. This reference keeps the
 	// counter above zero until admission is closed under s.mu, so a handler's
 	// Add can never start from zero while the Wait below is already running.
@@ -177,8 +172,7 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
-	go s.clientEventLoop()
-	go s.serverLoop()
+	go s.tunnelLoop()
 	go s.configLoop()
 	go func() {
 		defer s.wg.Done()
@@ -195,10 +189,17 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 	}()
 	go func() {
 		defer s.wg.Done()
+		// Serving ends only when the listener does. Outside a requested stop
+		// that would leave a process that answers nobody, so stop the whole
+		// service and let the program exit for its supervisor to restart it.
+		var err error
 		if s.server.TLSConfig != nil {
-			_ = s.server.ServeTLS(ln, "", "")
+			err = s.server.ServeTLS(ln, "", "")
 		} else {
-			_ = s.server.Serve(ln)
+			err = s.server.Serve(ln)
+		}
+		if !errors.Is(err, http.ErrServerClosed) {
+			s.failure.Store(&err)
 		}
 		cancel()
 	}()
@@ -210,17 +211,25 @@ func Start(ctx context.Context, cfg shared.MonitorConfig, providers ...shared.Se
 
 func (s *Service) Address() string { return s.listener.Addr().String() }
 
-// ShutdownTimeout is the one budget for stopping the monitor. Close returns
-// within it, frps waits that long plus a second before it exits, and the
-// systemd unit written by scripts/ops.py kills the process only after that.
+// Done is closed as soon as the service is stopping, on request or by itself.
+func (s *Service) Done() <-chan struct{} { return s.ctx.Done() }
+
+// Err reports why the service stopped by itself, nil otherwise.
+func (s *Service) Err() error {
+	if err := s.failure.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// ShutdownTimeout is the one budget for stopping the service. Close returns
+// within it, and the systemd unit written by scripts/ops.py kills the process
+// only after that.
 const ShutdownTimeout = 8 * time.Second
 
 // Close writes what was already accepted, the accounting first and the history
 // after it, and says so in the log when the budget or the disk did not allow it.
 func (s *Service) Close() {
-	if s == nil {
-		return
-	}
 	s.closeOnce.Do(func() {
 		s.closeDeadline = time.Now().Add(ShutdownTimeout)
 		s.cancel()
@@ -238,10 +247,10 @@ func (s *Service) Close() {
 			select {
 			case err := <-written:
 				if err != nil {
-					flog.Warnf("frp-plus accounting was not fully written at shutdown: %v", err)
+					flog.Warnf("accounting was not fully written at shutdown: %v", err)
 				}
 			case <-time.After(time.Until(s.closeDeadline)):
-				flog.Warnf("frp-plus accounting is still being written after %s; the last samples may be lost", ShutdownTimeout)
+				flog.Warnf("accounting is still being written after %s; the last samples may be lost", ShutdownTimeout)
 			}
 		}
 		if s.store != nil {
@@ -250,7 +259,7 @@ func (s *Service) Close() {
 			ctx, cancel := context.WithDeadline(context.Background(), s.closeDeadline)
 			defer cancel()
 			if err := s.store.Close(ctx); err != nil {
-				flog.Warnf("frp-plus history was not fully written at shutdown: %v", err)
+				flog.Warnf("history was not fully written at shutdown: %v", err)
 			}
 		}
 	})
@@ -382,6 +391,10 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		n := s.nodes[id]
 		if n != nil && n.conn == c {
 			n.conn = nil
+			// Stopping this program says nothing about the nodes.
+			if !s.stopped && s.ctx.Err() == nil {
+				s.control.AcceptEvent(id, control.EventNode, false, time.Now())
+			}
 		}
 		s.mu.Unlock()
 	}()
@@ -413,6 +426,9 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	// The egress of the previous session may no longer hold; the agent sends
 	// its current one right after the handshake.
 	n.network = shared.NetworkSnapshot{}
+	// The counters of the previous session may belong to an earlier process.
+	n.tunnels = tunnelState{status: n.tunnels.status}
+	s.control.AcceptEvent(id, control.EventNode, true, n.lastSeen)
 	interval := s.cfg.ReportIntervalSeconds
 	s.mu.Unlock()
 	if old != nil {
@@ -461,8 +477,8 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	// An agent sends one report per interval and an address update far less
-	// often, so a small budget is enough to cut off a flood.
+	// An agent sends a report and at most one tunnel status per interval, and an
+	// address update far less often, so a small budget cuts off a flood.
 	const rate, burst = 6.0, 16.0
 	tokens, last := burst, time.Now()
 	for {
@@ -486,7 +502,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens--
 		frame, err = shared.DecodeFrame(data)
-		if err != nil || (frame.Network == nil && frame.Report == nil) {
+		if err != nil || frame.Hello != nil {
 			closeProtocol(c)
 			return
 		}
@@ -497,7 +513,7 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// accept applies a report or an address frame to the node its connection
+// accept applies a frame after the hello to the node its connection
 // authenticated as. It refuses the frame when that node is no longer served by
 // this connection: the node was removed, its token was rotated, or a newer
 // session took over.
@@ -515,6 +531,10 @@ func (s *Service) accept(n *node, c *websocket.Conn, now time.Time, frame *share
 		n.network = *frame.Network
 		return true
 	}
+	if frame.FRP != nil {
+		s.acceptFRP(n, now, frame.FRP)
+		return true
+	}
 	report := frame.Report
 	n.lastSeen = now
 	if report.Metrics != nil {
@@ -524,17 +544,33 @@ func (s *Service) accept(n *node, c *websocket.Conn, now time.Time, frame *share
 		// control.Accept and store.Accept must remain non-blocking (bounded
 		// queue, drop when full) and must never acquire s.mu; otherwise the
 		// report loop deadlocks or stalls behind database backpressure.
-		if s.control != nil {
-			s.control.Accept(id, now, *report.Metrics)
-		}
+		s.control.Accept(id, now, *report.Metrics)
 		if s.store != nil {
 			s.store.Accept(id, now, *report.Metrics)
+		}
+		if elapsed, ok := n.tunnels.sample(now); ok && s.store != nil {
+			s.recordTunnels(n, now, elapsed)
 		}
 	}
 	if report.Facts != nil {
 		n.facts = report.Facts
 	}
 	return true
+}
+
+// acceptFRP takes over what the node says about its frpc and records when its
+// session with the frps went up or down. Caller holds mu.
+func (s *Service) acceptFRP(n *node, now time.Time, status *shared.FRPStatus) {
+	since := status.ConnectedAtMS
+	if n.tunnels.base == nil || n.tunnels.status == nil || since != n.tunnels.status.ConnectedAtMS {
+		// Another session than the last one seen: the time in between was too
+		// short for a report, but frpc was away.
+		if n.tunnels.base != nil && since != 0 && n.tunnels.status.ConnectedAtMS != 0 {
+			s.control.AcceptEvent(n.config.ID, control.EventFRP, false, now)
+		}
+		s.control.AcceptEvent(n.config.ID, control.EventFRP, since != 0, now)
+	}
+	n.tunnels.status = status
 }
 func closeProtocol(c *websocket.Conn) {
 	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid monitor frame"), time.Now().Add(time.Second))
@@ -544,10 +580,13 @@ type PublicHardware = shared.PublicHardware
 type PublicMetrics = shared.PublicMetrics
 type PublicNode = shared.PublicNode
 
-// publicRefresh is the pace of the public event stream. Public pages tolerate
-// two seconds, which caps the bandwidth of repeated full snapshots
-// independently of the one-second publication in memory.
-const publicRefresh = 2 * time.Second
+// publicRefresh is the pace of the public event stream. Every push is the whole
+// snapshot again, so it follows the reports: between two of them there is
+// nothing new. A browser reconnects after ten seconds without a snapshot, and a
+// push must stay clearly below that.
+func publicRefresh(cfg shared.MonitorConfig) time.Duration {
+	return time.Duration(min(max(cfg.ReportIntervalSeconds, 2), 8)) * time.Second
+}
 
 type PublicSnapshot struct {
 	Nodes       []PublicNode `json:"nodes"`
@@ -560,14 +599,48 @@ type PublicSnapshot struct {
 func (s *Service) snapshot(now time.Time) PublicSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC(), RefreshSeconds: int(publicRefresh / time.Second)}
+	out := PublicSnapshot{Nodes: make([]PublicNode, 0, len(s.nodes)), GeneratedAt: now.UTC(), RefreshSeconds: int(publicRefresh(s.cfg) / time.Second)}
 	for _, n := range s.nodes {
 		if n.config.IsPublic {
 			out.Nodes = append(out.Nodes, s.publicNode(n, now))
 		}
 	}
-	sort.Slice(out.Nodes, func(i, j int) bool { return nodeIDLess(out.Nodes[i].ID, out.Nodes[j].ID) })
+	sort.Slice(out.Nodes, func(i, j int) bool {
+		a, b := &out.Nodes[i], &out.Nodes[j]
+		return s.nodeLess(a.Region.ID, a.ID, b.Region.ID, b.ID)
+	})
 	return out
+}
+
+// region names a region of the configuration. A node outlives the entry of its
+// region; it then shows the ID.
+func (s *Service) region(id string) shared.Region {
+	for _, r := range s.cfg.Regions {
+		if r.ID == id {
+			return shared.Region{ID: id, Name: r.Name}
+		}
+	}
+	return shared.Region{ID: id, Name: id}
+}
+
+// nodeLess orders nodes by region, in the order of the configuration with
+// unknown regions last, and by ID within one.
+func (s *Service) nodeLess(regionA, a, regionB, b string) bool {
+	if regionA != regionB {
+		rank := func(id string) int {
+			for i, r := range s.cfg.Regions {
+				if r.ID == id {
+					return i
+				}
+			}
+			return len(s.cfg.Regions)
+		}
+		if x, y := rank(regionA), rank(regionB); x != y {
+			return x < y
+		}
+		return regionA < regionB
+	}
+	return nodeIDLess(a, b)
 }
 
 // publicNode is the one place that decides what visitors see of a node. The
@@ -575,9 +648,9 @@ func (s *Service) snapshot(now time.Time) PublicSnapshot {
 // nothing reaches a visitor that is not written here. Caller holds s.mu.
 func (s *Service) publicNode(n *node, now time.Time) PublicNode {
 	config := n.config
-	p := PublicNode{ID: config.ID, Name: config.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
+	p := PublicNode{ID: config.ID, Region: s.region(config.Region), Name: config.Name, Session: "waiting", Freshness: "waiting", IntervalSeconds: s.cfg.ReportIntervalSeconds}
 	p.AccountingState = "ready"
-	if s.control != nil && !s.control.Healthy() {
+	if !s.control.Healthy() {
 		p.AccountingState = "degraded"
 	}
 	p.PublicNote = config.PublicNote
@@ -605,15 +678,16 @@ func (s *Service) publicNode(n *node, now time.Time) PublicNode {
 		v := n.metricsAt.UTC()
 		p.MetricsAt = &v
 		p.Freshness = "fresh"
-		age := time.Duration(s.cfg.ReportIntervalSeconds*3) * time.Second
-		if age < 10*time.Second {
-			age = 10 * time.Second
-		}
-		if now.Sub(n.metricsAt) > age {
+		if now.Sub(n.metricsAt) > s.staleAfter() {
 			p.Freshness = "stale"
 		}
 	}
 	return p
+}
+
+// staleAfter is how long the last report of a node counts as current.
+func (s *Service) staleAfter() time.Duration {
+	return max(time.Duration(s.cfg.ReportIntervalSeconds*3)*time.Second, 10*time.Second)
 }
 func publicHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -637,7 +711,7 @@ func (s *Service) handleEvents(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	web.ServeEvents(w, r, s.ctx.Done(), s.streamsPublic, publicRefresh, s.publicJSON.Load)
+	web.ServeEvents(w, r, s.ctx.Done(), s.streamsPublic, publicRefresh(s.cfg), s.publicJSON.Load)
 }
 
 // Serialize computing and publishing so a pre-revocation snapshot cannot
@@ -662,6 +736,3 @@ func serverTLS(certFile, keyFile string) (*tls.Config, error) {
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, nil
 }
-
-// Discard legacy agent identities and targets after decoding. Agent health
-// never selects a server client, traffic counter or history series.

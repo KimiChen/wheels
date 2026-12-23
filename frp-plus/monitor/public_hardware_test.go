@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -15,7 +16,12 @@ import (
 func publicHardwareSnapshot(t *testing.T, facts *shared.Facts, metrics *shared.Metrics) (PublicSnapshot, []byte) {
 	t.Helper()
 	n := &node{config: &control.Node{ID: "1", NodeConfig: control.DefaultNodeConfig("Test node")}, facts: facts, metrics: metrics}
-	s := &Service{cfg: shared.MonitorConfig{ReportIntervalSeconds: 1}, location: time.Local, nodes: map[string]*node{"1": n}}
+	db, err := control.Open(control.Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := &Service{cfg: shared.MonitorConfig{ReportIntervalSeconds: 1}, location: time.Local, nodes: map[string]*node{"1": n}, control: db}
 	snapshot := s.snapshot(time.Now())
 	data, err := json.Marshal(snapshot)
 	if err != nil {
@@ -43,7 +49,7 @@ func TestPublicHardwareExplicitAllowlist(t *testing.T) {
 	if err := json.Unmarshal(encoded, &data); err != nil {
 		t.Fatal(err)
 	}
-	wantNodeKeys := []string{"accounting_state", "freshness", "hardware", "id", "interval_seconds", "last_seen", "metrics", "metrics_at", "name", "public_note", "session", "traffic_plan", "traffic_today"}
+	wantNodeKeys := []string{"accounting_state", "freshness", "hardware", "id", "interval_seconds", "last_seen", "metrics", "metrics_at", "name", "public_note", "region", "session", "traffic_plan", "traffic_today"}
 	if got := jsonKeys(data.Nodes[0]); !reflect.DeepEqual(got, wantNodeKeys) {
 		t.Fatalf("public node keys: %v", got)
 	}

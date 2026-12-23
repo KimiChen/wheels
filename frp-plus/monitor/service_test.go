@@ -237,7 +237,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig(name), tokenHash(token))
+	_, err = db.CreateNode(context.Background(), "hk", control.DefaultNodeConfig(name), tokenHash(token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,8 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 	if err = listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return shared.MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: port, ServerID: "example", ReportIntervalSeconds: 1, DatabaseFile: path}
+	return shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, ReportIntervalSeconds: 1, RetentionDays: 7, Timezone: "Asia/Shanghai", DatabaseFile: path,
+		Regions: []shared.RegionConfig{{ID: "hk", Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "frp secret=with/signs"}, {ID: "tyo", Name: "东京", ServerAddr: "192.0.2.2", ServerPort: 9738, Token: "another-token"}}}
 }
 func TestControlDatabaseRequiredAndPrivate(t *testing.T) {
 	token := randomToken()

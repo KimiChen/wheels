@@ -40,7 +40,7 @@ func TestStaticMIMEIgnoresHostMappings(t *testing.T) {
 
 func TestStaticAllowlist(t *testing.T) {
 	h := Handler()
-	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-frp-history.mjs", "/src/admin-frp.mjs", "/src/admin-frp-data.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
+	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-tunnels-history.mjs", "/src/admin-tunnels.mjs", "/src/admin-tunnels-data.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {
@@ -173,7 +173,7 @@ func TestComposedPageDOM(t *testing.T) {
 	}{
 		{"/", []string{"main", "node-list", "node-template", "connection-notice", "fleet-rx", "fleet-tx"}},
 		{"/node/1", []string{"main", "node-empty", "node-detail", "node-history", "connection-notice"}},
-		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "frps-dashboard", "frp-live", "install-command", "settings-form", "secret-token", "admin-node-row"}},
+		{"/admin/", []string{"main", "notice", "login-panel", "github-login", "workspace", "logout", "snapshot-at", "node-list", "tunnel-dashboard", "tunnel-live", "install-command", "settings-form", "secret-token", "admin-node-row"}},
 	}
 	idAttribute := regexp.MustCompile(`\s+id="([^"]+)"`)
 	h := Handler()
@@ -230,7 +230,7 @@ func TestComposedAdminInitialState(t *testing.T) {
 			t.Errorf("%s is exposed before authentication resolves", id)
 		}
 	}
-	for _, panel := range []string{"dashboard", "nodes", "frp"} {
+	for _, panel := range []string{"dashboard", "nodes", "tunnels"} {
 		opening := htmlElement(t, body, "section", "data-admin-panel", panel)
 		if hidden.MatchString(opening) != (panel != "dashboard") {
 			t.Errorf("unexpected initial visibility of admin panel %s", panel)

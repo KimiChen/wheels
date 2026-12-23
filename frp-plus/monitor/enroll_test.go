@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
 )
 
@@ -43,9 +42,9 @@ func enroll(t *testing.T, s *Service, key, form string) (int, map[string]string)
 }
 
 // installationKey generates a key the way the admin page does.
-func installationKey(t *testing.T, s *Service, cookie *http.Cookie, csrf string) string {
+func installationKey(t *testing.T, s *Service, region string, cookie *http.Cookie, csrf string) string {
 	t.Helper()
-	response := adminRequest(t, s, "POST", "/api/admin/v1/enrollment", "", cookie, csrf, nil)
+	response := adminRequest(t, s, "POST", "/api/admin/v1/enrollment", `{"region":"`+region+`"}`, cookie, csrf, nil)
 	expectStatus(t, response, 200)
 	var answer map[string]string
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || len(answer["token"]) != 43 {
@@ -66,16 +65,8 @@ func refused(s *Service, token string) bool {
 	return err != nil && r != nil && r.StatusCode == 401
 }
 
-// withFRPS gives the monitor what it has inside a running frps: the port the
-// provider reports and the login token of that frps.
-func withFRPS(s *Service) {
-	s.cfg.FRPToken = "frp secret=with/signs"
-	s.serverSnapshot.Store(&shared.ServerSnapshot{BindPort: 9737})
-}
-
 func TestInstallationKeyRegistersNodesWithTheirOwnTokens(t *testing.T) {
 	s, _, admin := testAdmin(t)
-	withFRPS(s)
 	cookie, session := login(t, s, admin)
 	form := url.Values{"name": {"host-a.example.invalid"}}.Encode()
 
@@ -87,21 +78,23 @@ func TestInstallationKeyRegistersNodesWithTheirOwnTokens(t *testing.T) {
 	}
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/enrollment", "", cookie, "", nil), 403)
 	expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/enrollment", "", cookie, "", nil), 405)
-	key := installationKey(t, s, cookie, session.CSRF)
+	key := installationKey(t, s, "hk", cookie, session.CSRF)
 
 	status, first := enroll(t, s, key, form)
-	if status != 201 || first["id"] != "2" || first["client_id"] != "node-2" || first["frp_port"] != "9737" || first["frp_token"] != "frp secret=with/signs" || len(first["token"]) != 43 {
+	if status != 201 || first["id"] != "2" || first["client_id"] != "node-2" || first["frp_addr"] != "hk.example.invalid" || first["frp_port"] != "9737" || first["frp_token"] != "frp secret=with/signs" || len(first["token"]) != 43 {
 		t.Fatalf("first registration: %d %v", status, first)
 	}
-	status, second := enroll(t, s, key, url.Values{"name": {"主机 乙"}}.Encode())
-	if status != 201 || second["id"] != "3" || second["token"] == first["token"] {
+	// Every region has a key of its own, which leads to the frps of that region.
+	elsewhere := installationKey(t, s, "tyo", cookie, session.CSRF)
+	status, second := enroll(t, s, elsewhere, url.Values{"name": {"主机 乙"}}.Encode())
+	if status != 201 || second["id"] != "3" || second["frp_addr"] != "192.0.2.2" || second["frp_port"] != "9738" || second["frp_token"] != "another-token" || second["token"] == first["token"] {
 		t.Fatalf("second registration: %d %v", status, second)
 	}
 	// Each token opens a session for its own node, at once.
 	dial(t, s, first["token"])
 	dial(t, s, second["token"])
 	nodes, err := s.control.Nodes(context.Background())
-	if err != nil || len(nodes) != 3 || nodes[1].Name != "host-a.example.invalid" || nodes[2].Name != "主机 乙" || !nodes[1].IsPublic {
+	if err != nil || len(nodes) != 3 || nodes[1].Name != "host-a.example.invalid" || nodes[2].Name != "主机 乙" || nodes[1].Region != "hk" || nodes[2].Region != "tyo" || !nodes[1].IsPublic {
 		t.Fatal("registered nodes are not stored as sent:", nodes, err)
 	}
 	// The installation key is no node token, and a node token registers nothing.
@@ -120,12 +113,14 @@ func TestInstallationKeyRegistersNodesWithTheirOwnTokens(t *testing.T) {
 	dial(t, s, second["token"])
 
 	// A new key ends the old one; the node registered with the old one stays.
-	replacement := installationKey(t, s, cookie, session.CSRF)
+	replacement := installationKey(t, s, "hk", cookie, session.CSRF)
 	if status, _ = enroll(t, s, key, form); status != 401 {
 		t.Fatalf("the replaced key still registers: %d", status)
 	}
-	if status, _ = enroll(t, s, replacement, form); status != 201 {
-		t.Fatalf("the new key does not register: %d", status)
+	for _, valid := range []string{replacement, elsewhere} {
+		if status, _ = enroll(t, s, valid, form); status != 201 {
+			t.Fatalf("a current key does not register: %d", status)
+		}
 	}
 	dial(t, s, second["token"])
 
@@ -134,7 +129,7 @@ func TestInstallationKeyRegistersNodesWithTheirOwnTokens(t *testing.T) {
 	wal, _ := os.ReadFile(s.cfg.DatabaseFile + "-wal")
 	snapshot := adminRequest(t, s, "GET", "/api/admin/v1/nodes", "", cookie, "", nil)
 	body, _ := io.ReadAll(snapshot.Body)
-	for _, secret := range []string{key, replacement, first["token"], second["token"], "frp secret"} {
+	for _, secret := range []string{key, replacement, elsewhere, first["token"], second["token"], "frp secret", "another-token"} {
 		if strings.Contains(string(stored)+string(wal)+string(body), secret) {
 			t.Fatalf("%q is stored or shown to the admin page", secret)
 		}
@@ -165,7 +160,6 @@ func reinstallKey(t *testing.T, s *Service, id string, cookie *http.Cookie, csrf
 
 func TestReinstallKeyRegistersTheSameNodeOnce(t *testing.T) {
 	s, agent, admin := testAdmin(t)
-	withFRPS(s)
 	cookie, session := login(t, s, admin)
 	ctx := context.Background()
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes/1/reinstall", "", cookie, "", nil), 403)
@@ -205,7 +199,7 @@ func TestReinstallKeyRegistersTheSameNodeOnce(t *testing.T) {
 	}
 
 	status, again := enroll(t, s, key, form)
-	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "9737" || again["frp_token"] != s.cfg.FRPToken || len(again["token"]) != 43 {
+	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "9737" || again["frp_token"] != s.cfg.Regions[0].Token || len(again["token"]) != 43 {
 		t.Fatalf("reinstall: %d %v", status, again)
 	}
 	// The previous installation is out, the new one is in.
@@ -249,7 +243,6 @@ func TestReinstallKeyRegistersTheSameNodeOnce(t *testing.T) {
 // the node. The others get nothing, not even a node of their own.
 func TestReinstallKeyIsSpentByOneOfManyMachines(t *testing.T) {
 	s, _, admin := testAdmin(t)
-	withFRPS(s)
 	cookie, session := login(t, s, admin)
 	key := reinstallKey(t, s, "1", cookie, session.CSRF)
 	statuses := make(chan int, 8)
@@ -280,7 +273,7 @@ func TestReinstallKeyIsSpentByOneOfManyMachines(t *testing.T) {
 func TestEnrollmentRefusesWhatItCannotComplete(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
-	key := installationKey(t, s, cookie, session.CSRF)
+	key := installationKey(t, s, "hk", cookie, session.CSRF)
 	form := url.Values{"name": {"host"}}.Encode()
 	count := func() int {
 		nodes, err := s.control.Nodes(context.Background())
@@ -290,12 +283,19 @@ func TestEnrollmentRefusesWhatItCannotComplete(t *testing.T) {
 		return len(nodes)
 	}
 
-	// Without the port and token of frps the answer would be useless to the
-	// node, so no node is created for it.
-	if status, _ := enroll(t, s, key, form); status != 503 {
-		t.Fatalf("registered without FRP access: %d", status)
+	for _, body := range []string{"", `{}`, `{"region":"mars"}`} {
+		if r := adminRequest(t, s, "POST", "/api/admin/v1/enrollment", body, cookie, session.CSRF, nil); r.StatusCode != 400 {
+			t.Fatalf("a key without a region: %d", r.StatusCode)
+		}
 	}
-	withFRPS(s)
+	// Without the address and token of its frps the answer would be useless to
+	// the node, so no node is created for it.
+	regions := s.cfg.Regions
+	s.cfg.Regions = regions[1:]
+	if status, _ := enroll(t, s, key, form); status != 503 {
+		t.Fatalf("registered in a region that is not configured: %d", status)
+	}
+	s.cfg.Regions = regions
 	for name, body := range map[string]string{
 		"no name":       "",
 		"empty name":    "name=",

@@ -63,7 +63,6 @@ class Backend(http.server.BaseHTTPRequestHandler):
             body, kind = SNAPSHOT, 'application/json; charset=utf-8'
         self.send_response(200)
         self.send_header('Content-Type', kind)
-        self.send_header('X-Has-Credentials', str(bool(self.headers.get('Cookie') or self.headers.get('Authorization'))))
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Observed-Host', self.headers.get('Host', ''))
         self.end_headers()
@@ -93,24 +92,19 @@ class NginxTests(unittest.TestCase):
         fragment = fragment.replace('listen 443 ssl;', f'listen 127.0.0.1:{self.port} ssl;')
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/fullchain.pem', str(certificate))
         fragment = fragment.replace('/etc/nginx/tls/monitor.example.invalid/privkey.pem', str(key))
-        fragment = fragment.replace('127.0.0.1:17401', f'127.0.0.1:{self.backend.server_port}')
+        fragment = fragment.replace('127.0.0.1:7402', f'127.0.0.1:{self.backend.server_port}')
         install = self.root / 'package/install'
         install.mkdir(parents=True)
         (install / 'agent.sh').write_text('install script fixture\n', encoding='utf-8')
-        (self.root / 'package/frps.toml').write_text('outside the served directory\n', encoding='utf-8')
+        (self.root / 'package/frp-plus-overview.toml').write_text('outside the served directory\n', encoding='utf-8')
         fragment = fragment.replace('alias /opt/frp-plus/install/;', f'alias "{install}/";')
-        # Exercise all sample virtual hosts in one isolated listener.
-        for suffix, domain, port in [('overview', 'status', 7402), ('vhost', 'hk', 18081)]:
-            extra = (ROOT / f'packaging/nginx-{suffix}.conf.example').read_text(encoding='utf-8')
-            extra = extra.replace('listen 443 ssl;', f'listen 127.0.0.1:{self.port} ssl;')
-            extra = extra.replace(f'/etc/nginx/tls/{domain}.example.invalid/fullchain.pem', str(certificate))
-            extra = extra.replace(f'/etc/nginx/tls/{domain}.example.invalid/privkey.pem', str(key))
-            extra = extra.replace(f'127.0.0.1:{port}', f'127.0.0.1:{self.backend.server_port}')
-            if self._testMethodName == 'test_overview_allowed_gateway':
-                extra = extra.replace('allow 192.0.2.0/24;', 'allow 127.0.0.1;')
-            fragment += '\n' + extra
-        if self._testMethodName == 'test_only_overview_reads_public_feeds':
-            fragment = fragment.replace('# allow 192.0.2.10;', 'allow 192.0.2.10;').replace('# deny all;', 'deny all;')
+        # The template for HTTP tunnels runs on the server of a region. Here both
+        # share one isolated listener.
+        extra = (ROOT / 'packaging/nginx-vhost.conf.example').read_text(encoding='utf-8')
+        extra = extra.replace('listen 443 ssl;', f'listen 127.0.0.1:{self.port} ssl;')
+        extra = extra.replace('/etc/nginx/tls/hk.example.invalid/fullchain.pem', str(certificate))
+        extra = extra.replace('/etc/nginx/tls/hk.example.invalid/privkey.pem', str(key))
+        fragment += '\n' + extra.replace('127.0.0.1:18081', f'127.0.0.1:{self.backend.server_port}')
         (self.root / 'monitor.conf').write_text(fragment, encoding='utf-8')
         self.config = self.root / 'nginx.conf'
         # "gzip on" in the http block is what the nginx.conf of Debian and
@@ -210,23 +204,6 @@ http {{
             frames += inflate.decompress(chunk)
         self.assertTrue(frames.startswith(b': ready\n\n'), frames)
 
-    def test_overview_rejects_untrusted_sources(self):
-        for path in ('/', '/admin/', '/api/public/v1/nodes', '/events/public'):
-            self.assertEqual(self.request(path, {'Host': 'status.example.invalid', 'X-Forwarded-For': '192.0.2.3'})[0], 403)
-
-    def test_overview_allowed_gateway(self):
-        status, headers, _ = self.request('/api/overview/v1/regions', {
-            'Host': 'status.example.invalid', 'Authorization': 'Basic fixture', 'Cookie': 'test=fixture',
-        })
-        self.assertEqual(status, 200)
-        self.assertEqual(headers['X-Has-Credentials'], 'False')
-        self.assert_feeds_compressed('status.example.invalid')
-
-    def test_only_overview_reads_public_feeds(self):
-        for path in ('/api/public/v1/nodes', '/events/public'):
-            self.assertEqual(self.request(path, {'X-Forwarded-For': '192.0.2.10'})[0], 403)
-        self.assertEqual(self.request('/admin/')[0], 200)
-
     def test_workload_hostname_and_upgrade_survive(self):
         host = 'demo.hk.example.invalid'
         self.assertEqual(self.request('/demo', {'Host': host})[1]['X-Observed-Host'], host)
@@ -278,7 +255,7 @@ http {{
         self.assertEqual((status, body), (200, b'install script fixture\n'))
         # Only the install directory is exposed, not the package around it.
         self.assertEqual(self.request('/install/missing')[0], 404)
-        self.assertNotIn(b'outside', self.request('/install/../frps.toml')[2])
+        self.assertNotIn(b'outside', self.request('/install/../frp-plus-overview.toml')[2])
         statuses = [self.request('/agent/v1/enroll')[0] for _ in range(8)]
         self.assertEqual(statuses[:6], [200] * 6)
         self.assertEqual(statuses[6:], [429, 429])

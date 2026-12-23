@@ -15,9 +15,10 @@ export function overview(snapshot, now = Date.now()) {
   attention.sort((a, b) => priority(a) - priority(b) || (a.node.settings?.expires_at_ms ?? Infinity) - (b.node.settings?.expires_at_ms ?? Infinity) || a.node.name.localeCompare(b.node.name, "zh-CN"));
   return {counts, attention};
 }
-export function filterAdminNodes(snapshot, {query = "", state = "all"} = {}, now = Date.now()) {
+export function filterAdminNodes(snapshot, {query = "", state = "all", region = ""} = {}, now = Date.now()) {
   const needle = query.trim().toLocaleLowerCase();
   return (snapshot?.nodes ?? []).filter(node => {
+    if (region && node.region.id !== region) return false;
     if (["online", "offline", "waiting"].includes(state) && node.session !== state) return false;
     if (["due", "expired"].includes(state) && expiryState(node.settings?.expires_at_ms, now) !== state) return false;
     return `${node.name} ${node.id} ${node.network?.ipv4 ?? ""} ${node.network?.ipv6 ?? ""}`.toLocaleLowerCase().includes(needle);

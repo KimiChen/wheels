@@ -5,7 +5,7 @@ import {overview} from "../src/store.mjs";
 
 const now = Date.UTC(2026, 8, 30, 12), day = 86400000;
 const node = (id, session, expires, name = `Node ${id}`) => ({id, name, session,
-  freshness: session === "online" ? "fresh" : "stale", groups: [{id: "2", name: "公开组"}],
+  freshness: session === "online" ? "fresh" : "stale", region: {id: "hk", name: "香港"},
   ...(expires === undefined ? {} : {billing: {expires_at_ms: expires}})});
 
 test("seven-day expiry uses public integer timestamps and excludes already expired nodes", () => {
@@ -17,15 +17,15 @@ test("seven-day expiry uses public integer timestamps and excludes already expir
   assert.equal(expiresSoon(privateOnly, now), false);
 });
 
-test("state and expiry intersect the group without disturbing ordering or global summaries", () => {
+test("state and expiry intersect the region without disturbing ordering or global summaries", () => {
   const nodes = [node("1", "online", now + day, "East alpha"), node("2", "offline", now + 2 * day, "East beta"),
     node("3", "waiting", now + 3 * day, "East gamma"), node("4", "online", now + 20 * day, "East delta"),
-    {...node("5", "online", now + day, "East epsilon"), groups: [{id: "3", name: "其他组"}]},
+    {...node("5", "online", now + day, "East epsilon"), region: {id: "tyo", name: "东京"}},
     node("6", "online", now + day, "West zeta")];
-  assert.deepEqual(filterHomeNodes(nodes, {group: "group:2", status: "online", expiring: true}, now).map(n => n.id), ["1", "6"]);
+  assert.deepEqual(filterHomeNodes(nodes, {region: "region:hk", status: "online", expiring: true}, now).map(n => n.id), ["1", "6"]);
   assert.deepEqual(filterHomeNodes(nodes, {status: "offline"}, now).map(n => n.id), ["2"]);
   assert.deepEqual(filterHomeNodes(nodes, {status: "waiting"}, now).map(n => n.id), ["3"]);
-  assert.deepEqual(filterHomeNodes(nodes, {group: "group:99", expiring: true}, now), []);
+  assert.deepEqual(filterHomeNodes(nodes, {region: "region:gone", expiring: true}, now), []);
   assert.equal(overview(nodes).total, 6);
   assert.equal(nodes.filter(n => expiresSoon(n, now)).length, 5);
   assert.deepEqual(filterHomeNodes(nodes, {}, now), nodes);
@@ -35,7 +35,7 @@ test("stored filter values are limited to supported states and actual booleans",
   for (const value of [null, undefined, "offline", {}, {status: "hidden", expiring: "true"}]) {
     assert.deepEqual(normalizeHomeFilters(value), {status: "all", expiring: false});
   }
-  assert.deepEqual(normalizeHomeFilters({status: "waiting", expiring: true, group: "private"}), {status: "waiting", expiring: true});
+  assert.deepEqual(normalizeHomeFilters({status: "waiting", expiring: true, region: "private"}), {status: "waiting", expiring: true});
 });
 
 test("card urgency covers expired and seven-day public dates only", () => {

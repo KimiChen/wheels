@@ -3,8 +3,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/fatedier/frp/extension/frpmonitor/agent/address"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/collect"
+	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/pkg/util/log"
 	"github.com/gorilla/websocket"
@@ -44,8 +47,10 @@ type sampler interface {
 	Metrics() shared.Metrics
 }
 type observation struct {
-	facts      shared.Facts
-	metrics    shared.Metrics
+	facts   shared.Facts
+	metrics shared.Metrics
+	// frp is the encoded shared.FRPStatus, nil when there is no frpc to ask.
+	frp        json.RawMessage
 	generation uint64
 	// at is when the collector delivered the sample.
 	at time.Time
@@ -54,12 +59,22 @@ type addressWorker interface {
 	Snapshot() shared.NetworkSnapshot
 	Run(context.Context, func())
 }
+
+// FRPC reads the frpc of this process: its current session with the frps, nil
+// while it is not signed in, and its tunnels. A new session is a new value. It
+// is called once per sample and must not wait for the network.
+type FRPC func() (session any, proxies []tunnels.Proxy)
+
 type Service struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	cfg             shared.AgentConfig
-	dialer          websocket.Dialer
-	collector       sampler
+	ctx       context.Context
+	cancel    context.CancelFunc
+	cfg       shared.AgentConfig
+	dialer    websocket.Dialer
+	collector sampler
+	frpc      FRPC
+	// Only the sampling goroutine uses these two.
+	frpSession      any
+	frpSince        time.Time
 	mu              sync.Mutex
 	latest          observation
 	addresses       addressWorker
@@ -76,7 +91,7 @@ type Service struct {
 	connectWarn     warnEvery
 }
 
-func Start(ctx context.Context, cfg shared.AgentConfig) (*Service, error) {
+func Start(ctx context.Context, cfg shared.AgentConfig, frpc FRPC) (*Service, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -84,10 +99,10 @@ func Start(ctx context.Context, cfg shared.AgentConfig) (*Service, error) {
 	if err != nil {
 		return nil, errors.New("telemetry collector unavailable")
 	}
-	return start(ctx, cfg, c)
+	return start(ctx, cfg, c, frpc)
 }
 
-func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...addressWorker) (*Service, error) {
+func start(ctx context.Context, cfg shared.AgentConfig, c sampler, frpc FRPC, workers ...addressWorker) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -96,7 +111,7 @@ func start(ctx context.Context, cfg shared.AgentConfig, c sampler, workers ...ad
 		return nil, errors.New("telemetry CA unavailable")
 	}
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{ctx: child, cancel: cancel, cfg: cfg, collector: c, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
+	s := &Service{ctx: child, cancel: cancel, cfg: cfg, collector: c, frpc: frpc, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
 	s.addresses = address.New(cfg.PublicIP)
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
@@ -150,12 +165,46 @@ func (s *Service) sample() {
 		}
 		return
 	}
+	value.frp = s.sampleFRP(value.at)
 	s.mu.Lock()
 	value.generation = s.latest.generation + 1
 	s.latest = value
 	s.mu.Unlock()
 	s.readyOnce.Do(func() { close(s.ready) })
 	s.wake()
+}
+
+// maxFRPStatus leaves room for the envelope of the frame.
+const maxFRPStatus = shared.MaxFrameBytes - 1024
+
+// sampleFRP encodes what frpc says about its session and its tunnels. The
+// writer compares these bytes with the ones it sent last.
+func (s *Service) sampleFRP(now time.Time) json.RawMessage {
+	if s.frpc == nil {
+		return nil
+	}
+	session, proxies := s.frpc()
+	if session != s.frpSession {
+		s.frpSession, s.frpSince = session, now
+	}
+	status := shared.FRPStatus{}
+	if session != nil {
+		status.ConnectedAtMS = s.frpSince.UnixMilli()
+	}
+	status.Tunnels, status.Omitted = tunnels.Report(proxies)
+	for {
+		data, err := json.Marshal(status)
+		if err != nil {
+			return nil
+		}
+		if len(data) <= maxFRPStatus {
+			return data
+		}
+		// Many long names and errors together can exceed one frame.
+		keep := len(status.Tunnels) / 2
+		status.Omitted += len(status.Tunnels) - keep
+		status.Tunnels = status.Tunnels[:keep]
+	}
 }
 
 // wake tells the writer that a sample or an address is new. One pending signal
@@ -304,6 +353,7 @@ func (s *Service) connect() (bool, bool) {
 	defer func() { c.Close(); <-readDone }()
 	var lastGeneration uint64
 	var sentNetwork shared.NetworkSnapshot
+	var sentFRP json.RawMessage
 	// A new connection starts with the latest sample, so a restarted monitor
 	// shows metrics at once. The monitor dates a report by its arrival, though:
 	// a sample the collector has not replaced for two intervals stays unsent,
@@ -314,6 +364,15 @@ func (s *Service) connect() (bool, bool) {
 	}
 	send := func() bool {
 		if latest := s.current(); latest.generation != lastGeneration {
+			// Tunnels that stand still are not sent again. The monitor counts
+			// from one report to the next, so the status they belong to goes
+			// out ahead of the report.
+			if !bytes.Equal(latest.frp, sentFRP) {
+				if writeFrame(c, "frp.status", "", latest.frp) != nil {
+					return false
+				}
+				sentFRP = latest.frp
+			}
 			if writeFrame(c, "report", "", shared.Report{Facts: &latest.facts, Metrics: &latest.metrics}) != nil {
 				return false
 			}

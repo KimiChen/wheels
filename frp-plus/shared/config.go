@@ -3,8 +3,11 @@ package shared
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
+	"regexp"
 	"strings"
+	"time"
 )
 
 const Version = "0.4.0-p4"
@@ -60,45 +63,78 @@ func (c AgentConfig) Validate() error {
 	return nil
 }
 
-// MonitorConfig is the content of frp-plus.toml. The native frps.toml has no
-// field for it, so that file stays valid for the original frps.
+// MonitorConfig is the content of frp-plus-overview.toml.
 type MonitorConfig struct {
-	// Enabled is set by whoever loads the file: having the file is the switch.
-	Enabled               bool    `json:"-"`
-	BindAddr              string  `json:"bindAddr,omitempty"`
-	BindPort              int     `json:"bindPort,omitempty"`
-	ServerID              string  `json:"serverID,omitempty"`
-	CertFile              string  `json:"certFile,omitempty"`
-	KeyFile               string  `json:"keyFile,omitempty"`
-	ReportIntervalSeconds int     `json:"reportIntervalSeconds,omitempty"`
-	DatabaseFile          string  `json:"databaseFile,omitempty"`
-	RetentionDays         int     `json:"retentionDays,omitempty"`
-	HistoryDataPath       string  `json:"historyDataPath,omitempty"`
-	GitHubClientID        string  `json:"githubClientID,omitempty"`
-	GitHubClientSecret    string  `json:"githubClientSecret,omitempty"`
-	GitHubCallbackURL     string  `json:"githubCallbackURL,omitempty"`
-	GitHubAdminIDs        []int64 `json:"githubAdminIDs,omitempty"`
-	// FRPToken is the login token of the frps in this process, handed over by
-	// that frps and never written in this file. A machine that registers itself
-	// as a node receives it. Without it no machine can register.
-	FRPToken string `json:"-"`
+	BindAddr              string `json:"bindAddr,omitempty"`
+	BindPort              int    `json:"bindPort,omitempty"`
+	CertFile              string `json:"certFile,omitempty"`
+	KeyFile               string `json:"keyFile,omitempty"`
+	ReportIntervalSeconds int    `json:"reportIntervalSeconds,omitempty"`
+	// Timezone is the calendar of the daily traffic and of the monthly plan
+	// reset for every node, wherever the node or this machine stands.
+	Timezone           string         `json:"timezone,omitempty"`
+	DatabaseFile       string         `json:"databaseFile,omitempty"`
+	RetentionDays      int            `json:"retentionDays,omitempty"`
+	HistoryDataPath    string         `json:"historyDataPath,omitempty"`
+	GitHubClientID     string         `json:"githubClientID,omitempty"`
+	GitHubClientSecret string         `json:"githubClientSecret,omitempty"`
+	GitHubCallbackURL  string         `json:"githubCallbackURL,omitempty"`
+	GitHubAdminIDs     []int64        `json:"githubAdminIDs,omitempty"`
+	Regions            []RegionConfig `json:"regions,omitempty"`
 }
 
-func (c *MonitorConfig) Complete() error {
-	if !c.Enabled {
-		return nil
+// RegionConfig describes the frps of one region. This program never connects
+// to it: the values go to the machines that register as nodes of the region.
+type RegionConfig struct {
+	// ID is stored with every node of the region and must stay the same.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	// ServerAddr, ServerPort and Token are what a frpc.toml needs to sign in.
+	ServerAddr string `json:"serverAddr,omitempty"`
+	ServerPort int    `json:"serverPort,omitempty"`
+	Token      string `json:"token,omitempty"`
+}
+
+const maxRegions = 64
+
+var regionID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+func ValidRegionID(id string) bool { return regionID.MatchString(id) }
+
+func (r RegionConfig) validate() error {
+	if !ValidRegionID(r.ID) {
+		return errors.New("a region id has 1..32 lower-case letters, digits or hyphens")
 	}
+	if !printable(r.Name, 128, false) || strings.TrimSpace(r.Name) != r.Name {
+		return fmt.Errorf("invalid name of region %s", r.ID)
+	}
+	if !hostName.MatchString(r.ServerAddr) && net.ParseIP(r.ServerAddr) == nil {
+		return fmt.Errorf("serverAddr of region %s must be a host name or an IP address without a port", r.ID)
+	}
+	if r.ServerPort < 1 || r.ServerPort > 65535 {
+		return fmt.Errorf("invalid serverPort of region %s", r.ID)
+	}
+	// The answer to a registration has one value per line.
+	if !printable(r.Token, 1024, false) {
+		return fmt.Errorf("token of region %s must be one line of text", r.ID)
+	}
+	return nil
+}
+
+var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+
+func (c *MonitorConfig) Complete() error {
 	if c.BindAddr == "" {
 		c.BindAddr = "127.0.0.1"
 	}
 	if c.BindPort == 0 {
-		c.BindPort = 7401
-	}
-	if c.ServerID == "" {
-		c.ServerID = "default"
+		c.BindPort = 7402
 	}
 	if c.ReportIntervalSeconds == 0 {
-		c.ReportIntervalSeconds = 1
+		c.ReportIntervalSeconds = 5
+	}
+	if c.Timezone == "" {
+		c.Timezone = "Asia/Shanghai"
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = 7
@@ -106,16 +142,26 @@ func (c *MonitorConfig) Complete() error {
 	return c.Validate()
 }
 
-func (c MonitorConfig) Validate() error {
-	if !c.Enabled {
-		return nil
+// Location is the calendar Timezone names. Validate has checked it.
+func (c MonitorConfig) Location() *time.Location {
+	location, err := time.LoadLocation(c.Timezone)
+	if err != nil {
+		return time.UTC
 	}
+	return location
+}
+
+func (c MonitorConfig) Validate() error {
 	ip := net.ParseIP(c.BindAddr)
 	if ip == nil || c.BindPort < 1 || c.BindPort > 65535 {
 		return errors.New("invalid monitor bind address or port")
 	}
-	if !bounded(c.ServerID, 128, false) || c.ReportIntervalSeconds < 1 || c.ReportIntervalSeconds > 3600 {
-		return errors.New("invalid monitor serverID or reportIntervalSeconds")
+	if c.ReportIntervalSeconds < 1 || c.ReportIntervalSeconds > 60 {
+		return errors.New("reportIntervalSeconds must be 1..60")
+	}
+	// "Local" would follow the machine, which this setting is there to avoid.
+	if _, err := time.LoadLocation(c.Timezone); err != nil || c.Timezone == "" || c.Timezone == "Local" {
+		return errors.New("timezone must be a name such as Asia/Shanghai")
 	}
 	if !configPath(c.DatabaseFile, true) || !configPath(c.CertFile, false) || !configPath(c.KeyFile, false) {
 		return errors.New("invalid monitor database or TLS file path")
@@ -125,6 +171,19 @@ func (c MonitorConfig) Validate() error {
 	}
 	if c.HistoryDataPath != "" && (c.RetentionDays < 1 || c.RetentionDays > 365) {
 		return errors.New("monitor retentionDays must be 1..365")
+	}
+	if len(c.Regions) == 0 || len(c.Regions) > maxRegions {
+		return fmt.Errorf("1..%d regions are required", maxRegions)
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, r := range c.Regions {
+		if err := r.validate(); err != nil {
+			return err
+		}
+		if ids[r.ID] || names[r.Name] {
+			return fmt.Errorf("region %s repeats an id or a name", r.ID)
+		}
+		ids[r.ID], names[r.Name] = true, true
 	}
 	configured := c.GitHubClientID != "" || c.GitHubClientSecret != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {

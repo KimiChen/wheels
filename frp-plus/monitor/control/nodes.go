@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const columns = `id,name,public_note,private_note,is_public,
+const columns = `id,region,name,public_note,private_note,is_public,
 price,expires_at_ms,renewal_note,traffic_quota_bytes,traffic_mode,
 traffic_reset_day,traffic_period_start_at_ms,
 traffic_period_end_at_ms,traffic_period_rx_bytes,traffic_period_tx_bytes,traffic_adjustment_bytes,
@@ -23,7 +23,7 @@ type scanner interface{ Scan(...any) error }
 
 func scanNode(row scanner) (*Node, error) {
 	n := new(Node)
-	err := row.Scan(&n.ID, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic,
+	err := row.Scan(&n.ID, &n.Region, &n.Name, &n.PublicNote, &n.PrivateNote, &n.IsPublic,
 		&n.Price, &n.ExpiresAtMS, &n.RenewalNote, &n.TrafficQuotaBytes, &n.TrafficMode,
 		&n.TrafficResetDay, &n.TrafficPeriodStartAtMS,
 		&n.TrafficPeriodEndAtMS, &n.TrafficPeriodRXBytes, &n.TrafficPeriodTXBytes, &n.TrafficAdjustmentBytes,
@@ -44,7 +44,7 @@ func readNode(tx *sql.Tx, id string) (*Node, error) {
 }
 
 func nodeArgs(n *Node) []any {
-	return []any{n.ID, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic,
+	return []any{n.ID, n.Region, n.Name, n.PublicNote, n.PrivateNote, n.IsPublic,
 		n.Price, n.ExpiresAtMS, n.RenewalNote, n.TrafficQuotaBytes, n.TrafficMode,
 		n.TrafficResetDay, n.TrafficPeriodStartAtMS,
 		n.TrafficPeriodEndAtMS, n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes, n.TrafficAdjustmentBytes,
@@ -103,7 +103,7 @@ func validateConfig(c NodeConfig) error {
 	return nil
 }
 
-func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string) (*Node, error) {
+func (s *Store) CreateNode(ctx context.Context, region string, cfg NodeConfig, hash string) (*Node, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (s *Store) CreateNode(ctx context.Context, cfg NodeConfig, hash string) (*N
 			return fmt.Errorf("%w: node limit exceeded", ErrConflict)
 		}
 		now := s.cfg.Now()
-		n := &Node{NodeConfig: cfg, TokenSHA256: hash, TrafficPeriodRXBytes: "0", TrafficPeriodTXBytes: "0", TrafficAdjustmentBytes: "0", TrafficTodayRXBytes: "0", TrafficTodayTXBytes: "0", ConfigRevision: 1, CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli()}
+		n := &Node{Region: region, NodeConfig: cfg, TokenSHA256: hash, TrafficPeriodRXBytes: "0", TrafficPeriodTXBytes: "0", TrafficAdjustmentBytes: "0", TrafficTodayRXBytes: "0", TrafficTodayTXBytes: "0", ConfigRevision: 1, CreatedAtMS: now.UnixMilli(), UpdatedAtMS: now.UnixMilli()}
 		s.refresh(n, now)
 		args := nodeArgs(n)[1:]
 		res, err := tx.Exec("INSERT INTO nodes ("+strings.Join(strings.Split(columns, ",")[1:], ",")+") VALUES ("+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+")", args...)
@@ -259,30 +259,41 @@ func (s *Store) RotateToken(ctx context.Context, id, hash string) error {
 	})
 }
 
-// Enrollment is the digest of the installation key and the time it was
-// generated. The zero value means that no key exists and nothing can register.
+// Enrollment is the digest of one region's installation key and the time it was
+// generated.
 type Enrollment struct {
 	TokenSHA256 string
 	CreatedAtMS int64
 }
 
-func (s *Store) Enrollment(ctx context.Context) (Enrollment, error) {
-	var result Enrollment
+// Enrollments returns the installation keys by region. Nothing can register in
+// a region without one.
+func (s *Store) Enrollments(ctx context.Context) (map[string]Enrollment, error) {
+	result := map[string]Enrollment{}
 	err := s.call(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRow("SELECT token_sha256,created_at_ms FROM enrollment").Scan(&result.TokenSHA256, &result.CreatedAtMS)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+		rows, err := tx.Query("SELECT region,token_sha256,created_at_ms FROM enrollment")
+		if err != nil {
+			return err
 		}
-		return err
+		defer rows.Close()
+		for rows.Next() {
+			var region string
+			var e Enrollment
+			if err = rows.Scan(&region, &e.TokenSHA256, &e.CreatedAtMS); err != nil {
+				return err
+			}
+			result[region] = e
+		}
+		return rows.Err()
 	})
 	return result, err
 }
 
-// SetEnrollment replaces the installation key. The previous key registers
-// nothing from then on; nodes it registered keep their own tokens.
-func (s *Store) SetEnrollment(ctx context.Context, hash string) error {
+// SetEnrollment replaces the installation key of a region. The previous key
+// registers nothing from then on; nodes it registered keep their own tokens.
+func (s *Store) SetEnrollment(ctx context.Context, region, hash string) error {
 	return s.call(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec("INSERT OR REPLACE INTO enrollment(id,token_sha256,created_at_ms) VALUES(1,?,?)", hash, s.cfg.Now().UnixMilli())
+		_, err := tx.Exec("INSERT OR REPLACE INTO enrollment(region,token_sha256,created_at_ms) VALUES(?,?,?)", region, hash, s.cfg.Now().UnixMilli())
 		return err
 	})
 }

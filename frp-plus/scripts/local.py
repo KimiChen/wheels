@@ -24,11 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 KEYS = {"FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS", "FRP_AGENT_NAME", "FRP_AGENT_IFACE", "FRP_MONITOR_HISTORY_DATA_PATH", "FRP_GITHUB_CLIENT_ID", "FRP_GITHUB_CLIENT_SECRET_FILE", "FRP_GITHUB_CALLBACK_URL", "FRP_GITHUB_ADMIN_IDS"}
 
 
-# An installation directory holds the native FRP configuration of each program
-# and, next to it, the one frp-plus adds. The control database, certificates and
-# history are in its data/ directory, which only the service can open.
-SERVER_CONFIGS = ("frps.toml", "frp-plus.toml")
-AGENT_CONFIGS = ("frpc.toml", "frp-plus-agent.toml")
+# The installation directory of frp-plus-overview holds its configuration. The
+# control database, certificates and history are in its data/ directory, which
+# only the service can open.
+CONFIG = "frp-plus-overview.toml"
+REGION_KEYS = {"id": str, "name": str, "serverAddr": str, "serverPort": int, "token": str}
 DATA_FILES = ("control.sqlite", "local.crt", "local.key", "tls.crt", "tls.key")
 
 
@@ -44,7 +44,7 @@ def github_admin_ids(raw):
 
 def settings(root=ROOT, environment=None):
     env = os.environ if environment is None else environment
-    values = {"FRP_MONITOR_PORT": "17401", "FRP_SERVER_PORT": "9737", "FRP_MONITOR_INTERVAL_SECONDS": "1",
+    values = {"FRP_MONITOR_PORT": "7402", "FRP_SERVER_PORT": "9737", "FRP_MONITOR_INTERVAL_SECONDS": "5",
               "FRP_MONITOR_RETENTION_DAYS": "7", "FRP_AGENT_NAME": "本地演示节点", "FRP_AGENT_IFACE": "", "FRP_MONITOR_HISTORY_DATA_PATH": "",
               "FRP_GITHUB_CLIENT_ID": "", "FRP_GITHUB_CLIENT_SECRET_FILE": "", "FRP_GITHUB_CALLBACK_URL": "", "FRP_GITHUB_ADMIN_IDS": ""}
     path = root / ".env"
@@ -74,11 +74,11 @@ def settings(root=ROOT, environment=None):
         raise ValueError("configuration must use literal values without control characters")
     for key in ("FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "FRP_MONITOR_RETENTION_DAYS"):
         values[key] = int(values[key])
-        maximum = 365 if key.endswith("DAYS") else 3600 if key.endswith("SECONDS") else 65535
+        maximum = 365 if key.endswith("DAYS") else 60 if key.endswith("SECONDS") else 65535
         if not 1 <= values[key] <= maximum:
             raise ValueError("port or reporting interval out of range")
     if values["FRP_MONITOR_PORT"] == values["FRP_SERVER_PORT"]:
-        raise ValueError("FRP and monitoring require different ports")
+        raise ValueError("frps and the overview require different ports")
     if not values["FRP_AGENT_NAME"].strip() or len(values["FRP_AGENT_NAME"].encode()) > 128:
         raise ValueError("node label must contain 1..128 UTF-8 bytes")
     if len(values["FRP_AGENT_IFACE"].encode()) > 1024:
@@ -148,17 +148,17 @@ def _history_directory(value, destination, *, check_files=True):
     return str(path)
 
 
-def control_database(path: Path, *, node_name=None, token=None):
+def control_database(path: Path, *, region=None, node_name=None, token=None):
     """Create the current schema, with an optional first node."""
     private(path, "")
     with closing(sqlite3.connect(path)) as database:
         database.executescript((ROOT / "monitor/control/schema.sql").read_text(encoding="utf-8"))
         with database:
             if node_name is not None:
-                if not token:
-                    raise ValueError("node token is required")
+                if not token or not region:
+                    raise ValueError("node region and token are required")
                 now = time.time_ns() // 1_000_000
-                database.execute("INSERT INTO nodes(name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?)", (node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
+                database.execute("INSERT INTO nodes(region,name,token_sha256,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?)", (region, node_name, hashlib.sha256(token.encode()).hexdigest(), now, now))
         if database.execute("PRAGMA integrity_check").fetchone() != ("ok",):
             raise ValueError("control database initialization failed")
 
@@ -190,15 +190,23 @@ def render_auth(token):
     return f'auth.method = "token"\nauth.token = {toml_value(token)}\n'
 
 
-def render_monitor(config, data, *, bind, server_id, cert_file="", key_file=""):
-    """The content of frp-plus.toml."""
+def render_region(region):
+    """One [[regions]] entry. The program checks the values; here only the shape counts."""
+    if not isinstance(region, dict) or set(region) != set(REGION_KEYS) or any(type(region[key]) is not kind for key, kind in REGION_KEYS.items()):
+        raise ValueError("a region needs exactly " + ", ".join(REGION_KEYS))
+    return "\n[[regions]]\n" + "".join(f"{key} = {toml_value(region[key])}\n" for key in REGION_KEYS)
+
+
+def render_monitor(config, data, *, bind, regions, cert_file="", key_file=""):
+    """The content of frp-plus-overview.toml."""
     q = lambda name: toml_value(str(data / name))
-    return (f'bindAddr = {toml_value(bind)}\nbindPort = {config["FRP_MONITOR_PORT"]}\nserverID = {toml_value(server_id)}\n'
+    return (f'bindAddr = {toml_value(bind)}\nbindPort = {config["FRP_MONITOR_PORT"]}\n'
             + (f'certFile = {q(cert_file)}\nkeyFile = {q(key_file)}\n' if cert_file else '')
             + f'databaseFile = {q("control.sqlite")}\n'
             f'reportIntervalSeconds = {config["FRP_MONITOR_INTERVAL_SECONDS"]}\n'
             f'historyDataPath = {toml_value(_history_directory(config["FRP_MONITOR_HISTORY_DATA_PATH"], data))}\n'
-            f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + github_config(config))
+            f'retentionDays = {config["FRP_MONITOR_RETENTION_DAYS"]}\n' + github_config(config)
+            + "".join(render_region(region) for region in regions))
 
 
 def render_agent(config, data, *, endpoint, token, ca_file="", allow_insecure_loopback=False):
@@ -238,7 +246,7 @@ def initialize(destination: Path, *, plain_http=False, config=None):
         token = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
         files, data = staging / "data", destination / "data"
         files.mkdir(mode=0o700)
-        control_database(files / "control.sqlite", node_name=c["FRP_AGENT_NAME"], token=token)
+        control_database(files / "control.sqlite", region="local", node_name=c["FRP_AGENT_NAME"], token=token)
         if not plain_http:
             try:
                 result = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
@@ -250,9 +258,11 @@ def initialize(destination: Path, *, plain_http=False, config=None):
                 raise ValueError("local TLS certificate generation failed (OpenSSL with -addext required)")
             (files / "local.key").chmod(0o600)
             (files / "local.crt").chmod(0o600)
-        auth = render_auth(secrets.token_hex(32))
+        frp_token = secrets.token_hex(32)
+        auth = render_auth(frp_token)
         private(staging / "frps.toml", f'bindAddr = "127.0.0.1"\nbindPort = {c["FRP_SERVER_PORT"]}\nproxyBindAddr = "127.0.0.1"\n' + auth)
-        private(staging / "frp-plus.toml", render_monitor(c, data, bind="127.0.0.1", server_id="local",
+        private(staging / CONFIG, render_monitor(c, data, bind="127.0.0.1",
+            regions=[{"id": "local", "name": "本机", "serverAddr": "127.0.0.1", "serverPort": c["FRP_SERVER_PORT"], "token": frp_token}],
             cert_file="" if plain_http else "local.crt", key_file="" if plain_http else "local.key"))
         scheme = "ws" if plain_http else "wss"
         private(staging / "frpc.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n' + auth)

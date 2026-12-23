@@ -1,17 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {select, overview, groupKey} from "../src/store.mjs";
+import {overview} from "../src/store.mjs";
 
 const ok = value => ({value, quality: "ok"});
-const ids = nodes => nodes.map(node => node.id);
-
-test("the group filter keeps server order without changing the snapshot", () => {
-  const group = {id: "1", name: "示例地域"};
-  const nodes = [{id: "1", name: "Node 10", groups: [group]}, {id: "2", name: "Node 2", groups: [group]},
-    {id: "3", name: "Node 1", groups: []}, {id: "4", name: "Other", groups: [group]}];
-  assert.deepEqual(ids(select(nodes, groupKey("1"))), ["1", "2", "4"]);
-  assert.deepEqual(ids(nodes), ["1", "2", "3", "4"]);
-});
 
 test("network totals include last reported offline counters, while rates use only fresh online nodes", () => {
   const max = "18446744073709551615";

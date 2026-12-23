@@ -1,7 +1,9 @@
--- Host inventory and frps observations have independent identities.
 CREATE TABLE nodes (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  name TEXT NOT NULL,
+ -- The ID of a region in the configuration file. It names the frps this node
+ -- was installed for; the regions themselves are not stored here.
+ region TEXT NOT NULL,
  public_note TEXT NOT NULL DEFAULT '',
  private_note TEXT NOT NULL DEFAULT '',
  is_public INTEGER NOT NULL DEFAULT 1 CHECK (is_public IN (0,1)),
@@ -29,33 +31,27 @@ CREATE TABLE nodes (
  updated_at_ms INTEGER NOT NULL,
  token_sha256 TEXT NOT NULL UNIQUE CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*')
 );
--- The installation key: a new machine presents it once to register itself as
--- a node and receives a token of its own. At most one key exists; generating
--- another replaces it. Only the digest is stored.
+-- The installation keys, at most one per region: a new machine presents it once
+-- to register itself as a node of that region and receives a token of its own.
+-- Generating another replaces it. Only the digest is stored.
 CREATE TABLE enrollment (
- id INTEGER PRIMARY KEY CHECK (id=1),
- token_sha256 TEXT NOT NULL CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
+ region TEXT PRIMARY KEY NOT NULL,
+ token_sha256 TEXT NOT NULL UNIQUE CHECK (length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
  created_at_ms INTEGER NOT NULL
 );
--- Client events.
-CREATE TABLE frps_client_events (
+-- When a node went up or down: "node" is its session with this monitor, "frp"
+-- the session of its frpc with the frps of its region.
+CREATE TABLE node_events (
  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
- server_id TEXT NOT NULL,
- client_key TEXT NOT NULL,
- user_name TEXT NOT NULL,
- client_id TEXT NOT NULL,
- temporary INTEGER NOT NULL,
- online INTEGER NOT NULL,
- occurred_at_ms INTEGER NOT NULL,
- missing INTEGER NOT NULL DEFAULT 0,
- collector_epoch TEXT NOT NULL,
- native_sequence INTEGER NOT NULL,
- UNIQUE(collector_epoch,native_sequence)
+ node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK (kind IN ('node','frp')),
+ online INTEGER NOT NULL CHECK (online IN (0,1)),
+ occurred_at_ms INTEGER NOT NULL
 );
-CREATE INDEX frps_client_events_client ON frps_client_events(server_id,client_key,event_id DESC);
+CREATE INDEX node_events_node ON node_events(node_id,kind,event_id DESC);
 -- Database identity; must match the restore check in scripts/ops.py
 -- and the startup check in monitor/control/store.go. Every change to the
 -- tables above takes a new user_version: the version is the only thing that
 -- tells a database of this build from one whose columns mean something else.
 PRAGMA application_id=1179798836;
-PRAGMA user_version=15;
+PRAGMA user_version=16;

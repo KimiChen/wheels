@@ -2,20 +2,22 @@ import { chart, chartFrame, drawSeries, windows } from "./history-data.mjs";
 import {
   volume as recorded,
   rate,
-  clientTitle,
+  tunnelHash,
   storageLabels,
   qualityLabels,
   trendPoint,
-} from "./admin-frp-data.mjs";
+} from "./admin-tunnels-data.mjs";
 import { dateTimeText, el } from "./format.mjs";
 
 const when = (value) => dateTimeText(value, "未知");
-// A partly covered bucket still carries a usable mean; an unknown one does not.
-const counted = (quality) => ["ok", "partial"].includes(quality);
+const eventLabels = {
+  node: { true: "节点上线", false: "节点离线" },
+  frp: { true: "连上主控", false: "断开主控" },
+};
 
-// The stored side of the FRP page: the trend of the level on screen (the frps,
-// one frpc or one proxy) and, above the proxy level, frpc sign-ins and sign-outs.
-export function createHistoryPanel(root, { request }) {
+// The stored side of the tunnel page: the trend of the level on screen and,
+// above a single tunnel, when its nodes went up and down.
+export function createHistoryPanel(root, { request, nodeName }) {
   const button = (label, action) => {
     const node = el("button", label, "wsk-button wsk-secondary fa-small-button");
     node.type = "button";
@@ -51,17 +53,15 @@ export function createHistoryPanel(root, { request }) {
     return figure;
   }
   function renderHistory(box, h, window) {
-    if (h.metric_storage.state === "disabled") {
-      box.append(el("p", "本地域未启用时序存储。实时数据和上下线记录仍可查看。", "fa-muted"));
+    if (h.storage.state === "disabled") {
+      box.append(el("p", "没有启用历史存储。实时数据和上下线记录仍可查看。", "fa-muted"));
       return;
     }
-    const scope = route.proxy
-      ? "按代理名称记录，重新登记后接续同一条曲线。"
-      : "按当时登记的代理汇总，速率只统计有连续计数的实例。";
+    const scope = route.tunnel ? "按隧道名称记录，隧道停用再启用后接续同一条曲线。" : "按当时在线的节点汇总。";
     box.append(
       el(
         "p",
-        `指标存储${storageLabels[h.metric_storage.state]} · 保留 ${h.metric_storage.retention_days} 天 · ${h.step_seconds} 秒一格。历史为近似值。${scope}`,
+        `历史存储${storageLabels[h.storage.state]} · 保留 ${h.storage.retention_days} 天 · ${h.step_seconds} 秒一格。历史为近似值。${scope}`,
         "fa-muted",
       ),
     );
@@ -71,13 +71,13 @@ export function createHistoryPanel(root, { request }) {
         "转发速率估算",
         [
           {
-            name: "服务端 → frpc",
-            read: (p) => (counted(p.quality) ? p.rx_estimated_bytes_per_second : null),
+            name: "接收",
+            read: (p) => p.rx_bytes_per_second,
             format: rate,
           },
           {
-            name: "frpc → 服务端",
-            read: (p) => (counted(p.quality) ? p.tx_estimated_bytes_per_second : null),
+            name: "发送",
+            read: (p) => p.tx_bytes_per_second,
             format: rate,
           },
         ],
@@ -89,7 +89,7 @@ export function createHistoryPanel(root, { request }) {
         [
           {
             name: "连接数",
-            read: (p) => (counted(p.connections_quality) ? p.connections : null),
+            read: (p) => p.connections,
             format: (n) => Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
           },
         ],
@@ -113,7 +113,7 @@ export function createHistoryPanel(root, { request }) {
     const table = el("table", undefined, "fa-tunnel-samples"),
       head = el("thead"),
       row = el("tr");
-    for (const label of ["时间", "字节质量 / 连接质量", "样本 / 覆盖秒", "接收量 / 发送量"])
+    for (const label of ["时间", "质量 / 平均连接", "样本 / 覆盖秒", "接收量 / 发送量"])
       row.append(el("th", label));
     head.append(row);
     table.append(head);
@@ -122,9 +122,9 @@ export function createHistoryPanel(root, { request }) {
       const tr = el("tr");
       for (const value of [
         when(p.at_ms),
-        `${qualityLabels[p.quality]} / ${qualityLabels[p.connections_quality]}`,
-        `${p.samples} / ${p.coverage_seconds}`,
-        `${recorded(p.rx_recorded_bytes)} / ${recorded(p.tx_recorded_bytes)}`,
+        `${qualityLabels[p.quality]} / ${p.connections == null ? "—" : Math.round(p.connections * 100) / 100}`,
+        `${p.samples} / ${Math.round(p.coverage_seconds)}`,
+        `${recorded(p.rx_bytes)} / ${recorded(p.tx_bytes)}`,
       ])
         tr.append(el("td", value));
       body.append(tr);
@@ -139,49 +139,47 @@ export function createHistoryPanel(root, { request }) {
     sessionEvents = null,
     timer;
   const sessions = el("section", null, "wsk-panel fp-section");
-  sessions.id = "frp-client-events";
+  sessions.id = "tunnel-events";
+  const scopeQuery = (values) => {
+    const q = new URLSearchParams(values);
+    if (route.node) q.set("node_id", route.node);
+    else if (route.region) q.set("region", route.region);
+    return q;
+  };
 
   async function loadSessions(cursor = "", background = false) {
-    if (!route || route.proxy) return;
+    if (!route || route.tunnel) return;
     const current = ++epoch;
-    const { key } = route;
-    const q = new URLSearchParams({ limit: "10" });
-    if (key) q.set("client_key", key);
+    const q = scopeQuery({ limit: "10" });
     if (cursor) q.set("cursor", cursor);
     const old = sessions.querySelector("button");
     if (old) old.disabled = true;
-    else if (!background) sessions.replaceChildren(el("p", "正在读取客户端事件…", "fa-muted"));
+    else if (!background) sessions.replaceChildren(el("p", "正在读取上下线记录…", "fa-muted"));
     try {
-      const page = await request(`/api/admin/v1/frp/events?${q}`);
+      const page = await request(`/api/admin/v1/events?${q}`);
       if (epoch !== current) return;
       const items = cursor ? [...sessionEvents.items, ...page.items] : page.items;
       sessionEvents = { ...page, items };
       const list = el("ol", null, "fp-events");
       for (const event of items) {
         const li = el("li");
-        const state = el("strong", event.online ? "上线" : "下线");
+        const state = el("strong", eventLabels[event.kind][event.online]);
         state.dataset.online = event.online;
-        const client = el("a", clientTitle(event), "fp-link");
-        client.href = `#frp/${event.client_key}`;
-        li.append(state, client, el("time", when(event.occurred_at_ms), "fp-caption"));
-        if (event.missing)
-          li.append(
-            el("small", `采集窗口此前缺少 ${event.missing} 个事件，涉及的客户端未知。`, "fp-coverage"),
-          );
+        const node = el("a", nodeName(event.node_id), "fp-link");
+        node.href = tunnelHash({ node: event.node_id });
+        li.append(state, node, el("time", when(event.occurred_at_ms), "fp-caption"));
         list.append(li);
       }
-      sessions.replaceChildren(el("h2", "frpc 上下线"), list);
-      if (page.event_storage.state === "degraded")
-        sessions.append(el("p", "事件存储降级，记录可能不完整。", "fp-coverage"));
-      if (!items.length) sessions.append(el("p", "暂时没有保留的上下线记录。", "fa-muted"));
+      sessions.replaceChildren(el("h2", "上下线记录"), list);
+      if (!items.length) sessions.append(el("p", "暂时没有保留的记录。", "fa-muted"));
       if (page.next_cursor && items.length < 1000)
-        sessions.append(button("更早的上线与下线", () => loadSessions(page.next_cursor)));
+        sessions.append(button("更早的记录", () => loadSessions(page.next_cursor)));
       else if (page.next_cursor) sessions.append(el("p", "已展示最近 1000 条记录。", "fa-muted"));
     } catch {
       if (epoch !== current) return;
       if (old) old.disabled = false;
-      if (!cursor) sessions.replaceChildren(el("h2", "frpc 上下线"));
-      sessions.append(el("p", "客户端事件暂不可用，可刷新重试。", "fp-coverage"));
+      if (!cursor) sessions.replaceChildren(el("h2", "上下线记录"));
+      sessions.append(el("p", "上下线记录暂不可用，可刷新重试。", "fp-coverage"));
     }
   }
   function select(id, label, options, value, action) {
@@ -198,7 +196,7 @@ export function createHistoryPanel(root, { request }) {
     return field;
   }
   const aggregate = el("section", null, "wsk-panel fp-section");
-  aggregate.id = "frp-aggregate";
+  aggregate.id = "tunnel-trend";
   const metrics = el("div");
   let range = "1h",
     serial = 0;
@@ -206,13 +204,11 @@ export function createHistoryPanel(root, { request }) {
     if (!route) return;
     const current = ++serial;
     range = window;
-    const { key, proxy } = route;
-    const query = new URLSearchParams({ window });
-    if (key) query.set("client_key", key);
-    if (proxy) query.set("proxy", proxy);
+    const query = scopeQuery({ window });
+    if (route.tunnel) query.set("tunnel", route.tunnel);
     if (!background) metrics.replaceChildren(el("p", "正在读取趋势…", "fa-muted"));
     try {
-      const history = await request(`/api/admin/v1/frp/history?${query}`);
+      const history = await request(`/api/admin/v1/tunnels/history?${query}`);
       if (current !== serial) return;
       metrics.replaceChildren();
       renderHistory(metrics, history, window);
@@ -237,13 +233,13 @@ export function createHistoryPanel(root, { request }) {
     timer = setInterval(() => refresh(true), 30000);
     const head = el("div", null, "fa-panel-heading");
     head.append(
-      el("h2", route.proxy ? "代理趋势" : route.key ? "frpc 汇总趋势" : "frps 汇总趋势"),
-      select("frp-aggregate-window", "趋势时段", Object.entries(windows), "1h", loadTrend),
+      el("h2", route.tunnel ? "隧道趋势" : route.node ? "节点趋势" : route.region ? "地域趋势" : "全部地域趋势"),
+      select("tunnel-trend-window", "趋势时段", Object.entries(windows), "1h", loadTrend),
     );
     aggregate.append(head, metrics);
     root.append(aggregate);
     void loadTrend("1h");
-    if (!route.proxy) {
+    if (!route.tunnel) {
       root.append(sessions);
       void loadSessions();
     }

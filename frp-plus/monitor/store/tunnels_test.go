@@ -1,0 +1,136 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestTunnelTrendsAggregateIntervalsAndKeepScopesSeparate(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	sample := TunnelSample{At: at.Add(time.Second), Elapsed: time.Second, RX: 120, TX: 90, Connections: 3}
+	accept := func(scope TunnelScope, v TunnelSample) {
+		t.Helper()
+		if !s.AcceptTunnels(scope, v) {
+			t.Fatal("sample rejected")
+		}
+	}
+	accept(TunnelScope{}, sample)
+	sample.Elapsed, sample.RX = 2*time.Second, 240
+	accept(TunnelScope{Region: "hk"}, sample)
+	sample.Elapsed, sample.RX = 3*time.Second, 360
+	accept(TunnelScope{Node: "1"}, sample)
+	// A tunnel has its own trend under its node, apart from a namesake elsewhere.
+	sample.Elapsed, sample.RX = 4*time.Second, 480
+	accept(TunnelScope{Node: "1", Tunnel: "web"}, sample)
+	flush(t, s)
+	for _, tt := range []struct {
+		scope    TunnelScope
+		bytes    string
+		coverage float64
+	}{
+		{TunnelScope{}, "120", 1}, {TunnelScope{Region: "hk"}, "240", 2}, {TunnelScope{Node: "1"}, "360", 3}, {TunnelScope{Node: "1", Tunnel: "web"}, "480", 4},
+		{TunnelScope{Region: "tyo"}, "", 0}, {TunnelScope{Node: "2"}, "", 0}, {TunnelScope{Node: "2", Tunnel: "web"}, "", 0},
+		{TunnelScope{Node: "1", Tunnel: "other"}, "", 0}, {TunnelScope{Region: "1"}, "", 0},
+	} {
+		h, err := s.TunnelHistory(context.Background(), tt.scope, at, at.Add(time.Minute))
+		if err != nil || len(h.Points) != 1 {
+			t.Fatal(h, err)
+		}
+		p := h.Points[0]
+		if tt.bytes == "" {
+			if p.RXBytes != nil || p.Connections != nil || p.Quality != "unknown" {
+				t.Fatal("scope leaked", tt, p)
+			}
+		} else if p.CoverageSeconds != tt.coverage || p.RXBytes == nil || *p.RXBytes != tt.bytes || *p.RXRate != 120 || p.Connections == nil || *p.Connections != 3 || p.Quality != "partial" {
+			t.Fatal("incorrect aggregate", tt, p)
+		}
+	}
+}
+
+func TestTunnelTrendTellsMeasuredZeroFromMissingReadings(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	scope := TunnelScope{Node: "1"}
+	// The first reading of a session has a connection count, but no interval.
+	s.AcceptTunnels(scope, TunnelSample{At: at.Add(time.Second)})
+	s.AcceptTunnels(scope, TunnelSample{At: at.Add(6 * time.Second), Elapsed: 5 * time.Second})
+	flush(t, s)
+	h, err := s.TunnelHistory(context.Background(), scope, at, at.Add(time.Minute))
+	if err != nil || len(h.Points) != 1 {
+		t.Fatal(err, h)
+	}
+	p := h.Points[0]
+	if p.Samples != 1 || p.CoverageSeconds != 5 || p.RXBytes == nil || *p.RXBytes != "0" || p.TXRate == nil || *p.TXRate != 0 || p.Connections == nil || *p.Connections != 0 {
+		t.Fatal("idle node lost its zero or counted the first reading as an interval", p)
+	}
+}
+
+// Readings five seconds apart cover a minute only roughly. Such a bucket is
+// complete; one with a gap or with a node missing from the sum is not.
+func TestTunnelTrendCompleteness(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	for node, tt := range map[string]struct {
+		readings int
+		partial  bool
+		want     string
+	}{"full": {11, false, "ok"}, "gap": {8, false, "partial"}, "missing": {12, true, "partial"}} {
+		for i := range tt.readings {
+			s.AcceptTunnels(TunnelScope{Node: node}, TunnelSample{At: at.Add(time.Duration(i)*5*time.Second + time.Second), Elapsed: 5 * time.Second, RX: 1, Partial: tt.partial && i == 3})
+		}
+		flush(t, s)
+		h, err := s.TunnelHistory(context.Background(), TunnelScope{Node: node}, at, at.Add(time.Minute))
+		if err != nil || h.Points[0].Quality != tt.want {
+			t.Fatal(node, err, h.Points)
+		}
+	}
+}
+
+// The longest window must still read when every series has a sample a second.
+func TestTunnelWeekOfPerSecondSamplesInEverySeries(t *testing.T) {
+	s := openTest(t)
+	end := minute()
+	start := end.Add(-7 * 24 * time.Hour)
+	for i := range 7 * 24 * 3600 {
+		// Stay below the queue capacity: a refused sample would count as a failure.
+		if i%1000 == 0 {
+			flush(t, s)
+		}
+		if !s.AcceptTunnels(TunnelScope{}, TunnelSample{At: start.Add(time.Duration(i) * time.Second), Elapsed: time.Second, RX: 10, TX: 20, Connections: 3, Partial: true}) {
+			t.Fatal("sample rejected")
+		}
+	}
+	flush(t, s)
+	h, err := s.TunnelHistory(context.Background(), TunnelScope{}, start, end)
+	if err != nil || s.Status().Degraded {
+		t.Fatal(err, s.Status())
+	}
+	samples := 0
+	for _, p := range h.Points {
+		samples += p.Samples
+	}
+	if samples != 7*24*3600 || h.Points[0].Quality != "partial" {
+		t.Fatal(samples, h.Points[0])
+	}
+}
+
+func TestOversizedQueryIsRefusedWithoutDegradingStorage(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	for i := range 3 {
+		s.AcceptTunnels(TunnelScope{}, TunnelSample{At: at.Add(time.Duration(i) * time.Second), Elapsed: time.Second, RX: 10, TX: 20})
+	}
+	flush(t, s)
+	limit := maxScanSamples
+	maxScanSamples = 4
+	t.Cleanup(func() { maxScanSamples = limit })
+	if _, err := s.TunnelHistory(context.Background(), TunnelScope{}, at, at.Add(time.Minute)); !errors.Is(err, errQueryTooLarge) {
+		t.Fatal(err)
+	}
+	if s.Status().Degraded {
+		t.Fatal("an oversized query was reported as a storage failure", s.Status())
+	}
+}

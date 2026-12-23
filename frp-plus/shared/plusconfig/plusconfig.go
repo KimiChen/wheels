@@ -1,6 +1,6 @@
-// Package plusconfig loads frp-plus.toml and frp-plus-agent.toml. They hold
-// everything frp-plus adds to FRP, so frps.toml and frpc.toml next to them stay
-// files that the original programs accept as well.
+// Package plusconfig loads frp-plus-overview.toml and frp-plus-agent.toml. The
+// second one holds everything frp-plus adds to frpc, so the frpc.toml next to it
+// stays a file that the original program accepts as well.
 package plusconfig
 
 import (
@@ -19,9 +19,9 @@ func Flag(cmd *cobra.Command, path *string) {
 	cmd.Flags().StringVar(path, "plus-config", "", "config file of frp-plus; without it only the original FRP functions run")
 }
 
-// LoadMonitor reads the configuration of the monitor in frps.
+// LoadMonitor reads the configuration of frp-plus-overview.
 func LoadMonitor(path string) (shared.MonitorConfig, error) {
-	c := shared.MonitorConfig{Enabled: true}
+	var c shared.MonitorConfig
 	err := load(path, &c)
 	return c, err
 }

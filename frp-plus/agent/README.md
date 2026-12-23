@@ -1,6 +1,6 @@
 # Agent
 
-由 `collect/` 采样、`address/` 查询出口地址、`service/` 独立上报，上游补丁提供只读 FRP 适配器。
+由 `collect/` 采样、`address/` 查询出口地址、`tunnels/` 统计隧道、`service/` 独立上报。上游补丁在 frpc 的转发处调用计数，并提供隧道列表。
 监控的配置单独放在 `frp-plus-agent.toml`，用 `--plus-config` 指定；原生的 `frpc.toml` 仍用 `-c` 指定，写法与官方 frpc 相同。不带 `--plus-config` 时不采集也不上报。
 
 ```sh
@@ -11,7 +11,7 @@ frp-plus-agent -c /private/frpc.toml --plus-config /private/frp-plus-agent.toml
 `frp-plus-agent.toml` 的内容：
 
 ```toml
-endpoint = "wss://monitor.example.invalid/agent/v1/ws"
+endpoint = "wss://status.example.invalid/agent/v1/ws" # 汇总机，与 frpc.toml 里的主控无关
 token = "<节点令牌>"
 # caFile = "/path/to/private/monitor-ca.pem"
 iface = ""
@@ -24,16 +24,27 @@ enabled = true
 
 占位地址与路径须替换；本机可直接用根 README 的 `scripts/local.py` 生成有效配置。线上节点的两份配置和服务单元由[安装脚本](../packaging/README.md#节点接入)生成，和节点程序一起位于 `/opt/frp-plus-agent/`。
 远程连接必须 WSS 并校验服务器证书；默认使用系统 CA，配置 `caFile` 后仅信任该 CA，
-系统根池不再参与校验，避免任一公共 CA 冒充主控。
+系统根池不再参与校验，避免任一公共 CA 冒充汇总机。
 只有显式 `allowInsecureLoopback = true` 才允许指向 IP 字面量回环地址的 `ws://`。
 `token` 是至少 32 随机字节的无填充 base64url 编码，与 FRP token 分离；配置里有它，
 文件权限必须是 0600 或 0640。服务端保存编码文本的 SHA256 摘要，格式见 monitor README。
 
 ## 原生配置与监控
 
-Proxy 和 Visitor 通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护。Plus 不读取也不上报它们的状态。frps 上的连接和代理由主控独立观测，不和节点对应。原生 reload 只重新读取 `frpc.toml`，修改 `frp-plus-agent.toml` 后应重启。一台机器是一个节点，因此 `--plus-config` 不能和同时运行多个 frpc 的 `--config_dir` 一起使用。
+隧道通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护，frp-plus 只读取它们的状态。原生 reload 只重新读取 `frpc.toml`，修改 `frp-plus-agent.toml` 后应重启。一台机器是一个节点，因此 `--plus-config` 不能和同时运行多个 frpc 的 `--config_dir` 一起使用。
 
 原生 Store 在它的文件旁边新建临时文件再改名，所在目录要对运行用户可写。`/opt/frp-plus-agent/` 归 root，启用 Store 时在里面单独建一个归 `frp-plus-agent` 的子目录，把 `store.path` 指到那里。
+
+## 隧道统计
+
+补丁把 frpc 接受的每条工作连接交给 `tunnels/` 计数，位置在解密解压之后，所以数字就是业务净荷：
+
+- 流式隧道（TCP、HTTP、HTTPS、TCPMux、STCP、XTCP）包一层读写计数，连接在关闭或处理结束时减一，两者只算一次。插件隧道由插件持有连接，也在关闭时结束计数。
+- UDP 和 SUDP 按数据报净荷计数，没有连接数。
+- 计数器按“名称 + 类型”保存在进程内，frpc 重连、reload 都不清零。隧道删掉且没有连接后，计数器随下一次采样释放。
+- 没有启用监控时连接原样通过，不加任何包装。启用时每次读写只多一次原子加法。采样、编码和发送都在独立协程，出错只影响上报。
+
+每次采样同时读取 frpc 是否登录着主控、每条隧道的状态、失败原因和 frps 分配的入口。内容与上次发送的相同就不发。名称超过 256 字节或含控制字符的隧道不上报，每个节点最多 256 条，省略的条数一并上报。
 
 ## 出口地址
 
@@ -43,7 +54,7 @@ FRP 隧道的访问入口沿用原生配置和运行状态，节点身份只使�
 
 缺省未配置 `[publicIP]` 或 `enabled = false` 时不查询外部服务。启用后启动立即查询，
 IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，禁用环境代理和重定向，
-不使用 telemetry Token 或主控专用 CA。默认依次查询 Cloudflare trace 和 ipify；设置 `endpoints`
+不使用 telemetry Token 或汇总机专用 CA。默认依次查询 Cloudflare trace 和 ipify；设置 `endpoints`
 后改用所列候选源，支持纯 IP 文本及含唯一 `ip=` 行的 trace 文本。最多 8 个 HTTPS 源，
 每次响应最多 4 KiB；拒绝地址族不符、私网、CGNAT、回环、链路本地、文档及保留地址。
 
@@ -57,11 +68,11 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 查询失败保留上一次的地址，不上报失败原因、查询时间或查询源。地址消息与主机指标共用
 同一个 WebSocket writer，查询时间与主机指标采样时间独立。
 
-主机指标的采样周期由主控在握手时下发（主控的 `reportIntervalSeconds`），Agent 一侧没有对应配置；
+主机指标的采样周期由汇总机在握手时下发（汇总机的 `reportIntervalSeconds`），Agent 一侧没有对应配置；
 握手前按 1 秒采样，让速率字段在首次上报前有基线。
 只保留最新样本，不积累离线队列；心跳与采样独立。重连按 1–30 秒指数退避，
-重连后先发最新样本，让刚重启的主控立刻有数据；但超过两个采样周期没有更新的样本不再重发，
-等采集器给出新样本再上报。主控按收到的时间判断新鲜度，重发旧样本会让卡住的采集器看起来仍在更新。
+重连后先发最新样本，让刚重启的汇总机立刻有数据；但超过两个采样周期没有更新的样本不再重发，
+等采集器给出新样本再上报。汇总机按收到的时间判断新鲜度，重发旧样本会让卡住的采集器看起来仍在更新。
 握手后存活不足 10 秒的会话视为失败连接，继续退避而不重置。监控在首次 FRP 登录前异步启动，
 若需在 FRP 登录失败后持续监控，原生配置须使用 `loginFailExit = false`。
 改动 `frp-plus-agent.toml` 后重启 agent；原生 Proxy reload/ProxyStore 变化会自动反映。
@@ -70,7 +81,7 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 本目录由 Overlay 构建映射到固定 FRP `v0.72.1` 源码的
 `extension/frpmonitor/agent`，共享上游 Go module，不建立独立 `go.mod`。
 具体生命周期、传输及验收规格以根目录 [README.md](../README.md) 为准。
-通过窄接口读取 FRP 状态，不得反向 import 上游 `client` 根包而造成循环依赖。
+`service.Start` 接收一个读取 frpc 状态的函数，不得反向 import 上游 `client` 根包而造成循环依赖。
 
 ## Linux 采集器
 
@@ -118,5 +129,5 @@ statfs，避免远程存储阻塞；本地内核 I/O 不保证硬超时。服务
 缺失数据、范围/时钟/重启变化、地址优先级、饱和、并发及非 Linux 合法输出。
 
 生命周期在首次 FRP 登录前启动，每进程仅一个实例。
-默认每秒采样，经独立 WSS 主动上报；无 Proxy 或 FRP 登录失败也能采集。
+按汇总机下发的间隔采样，经独立 WSS 主动上报；没有隧道或 FRP 登录失败也能采集。
 协议见 [shared](../shared/README.md)。

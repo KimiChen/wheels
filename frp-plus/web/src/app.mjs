@@ -1,21 +1,21 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, onlineUptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
-import {overview, groupOptions, resolveGroupSelection, ALL_GROUPS} from "./store.mjs";
+import {overview, regionOptions, resolveRegion, ALL_REGIONS} from "./store.mjs";
 import {normalizeHomeFilters, expiresSoon, expiryUrgent, filterHomeNodes} from "./home-data.mjs";
 import {connect} from "./transport.mjs";
 import {createConnectionStatus} from "./connection-status.mjs";
 import {planText, expiryText, dateTime} from "./node-settings.mjs";
-import {nodeURL, cardHardwareText, cpuCores, groupText} from "./node-data.mjs";
+import {nodeURL, cardHardwareText, cpuCores} from "./node-data.mjs";
 
 const byID = id => document.getElementById(id);
 const put = (id, text) => write(byID(id), text);
 const list = byID("node-list"), cards = new Map();
 const statusButtons = [...document.querySelectorAll("[data-status-filter]")];
 const expiryFilter = byID("expiry-filter"), filterStorageKey = "frp-monitor-public-filters";
-const groupBar = byID("node-group-filter"), groupButtons = new Map(), groupStorageKey = "frp-monitor-overview-region";
+const regionBar = byID("node-region-filter"), regionButtons = new Map(), regionStorageKey = "frp-monitor-overview-region";
 const connectionStatus = createConnectionStatus({notice: byID("connection-notice")});
-let current = null, selectedGroup = ALL_GROUPS;
+let current = null, selectedRegion = ALL_REGIONS;
 let filters = normalizeHomeFilters(null);
-try { selectedGroup = sessionStorage.getItem(groupStorageKey) ?? ALL_GROUPS; } catch { /* Storage is optional. */ }
+try { selectedRegion = sessionStorage.getItem(regionStorageKey) ?? ALL_REGIONS; } catch { /* Storage is optional. */ }
 try { filters = normalizeHomeFilters(JSON.parse(sessionStorage.getItem(filterStorageKey))); } catch { /* Storage is optional. */ }
 function rememberFilters() {
   try { sessionStorage.setItem(filterStorageKey, JSON.stringify(filters)); } catch { /* Storage is optional. */ }
@@ -23,34 +23,35 @@ function rememberFilters() {
 function syncFilters() {
   for (const button of statusButtons) button.setAttribute("aria-pressed", String(button.dataset.statusFilter === filters.status));
   expiryFilter.setAttribute("aria-pressed", String(filters.expiring));
-  byID("clear-filters").hidden = selectedGroup === ALL_GROUPS && filters.status === "all" && !filters.expiring;
+  byID("clear-filters").hidden = selectedRegion === ALL_REGIONS && filters.status === "all" && !filters.expiring;
 }
-function rememberGroup() {
+function rememberRegion() {
   try {
-    if (selectedGroup === ALL_GROUPS) sessionStorage.removeItem(groupStorageKey);
-    else sessionStorage.setItem(groupStorageKey, selectedGroup);
+    if (selectedRegion === ALL_REGIONS) sessionStorage.removeItem(regionStorageKey);
+    else sessionStorage.setItem(regionStorageKey, selectedRegion);
   } catch { /* Storage is optional. */ }
 }
-function syncGroups(nodes) {
-  const options = groupOptions(nodes), valid = new Set(options.map(group => group.key));
-  groupBar.hidden = options.length < 2;
-  const next = resolveGroupSelection(selectedGroup, options);
-  if (next !== selectedGroup) { selectedGroup = next; rememberGroup(); }
-  for (const [key, button] of groupButtons) if (!valid.has(key)) { button.remove(); groupButtons.delete(key); }
-  options.forEach((group, index) => {
-    let button = groupButtons.get(group.key);
+function syncRegions(nodes) {
+  const options = regionOptions(nodes), valid = new Set(options.map(region => region.key));
+  // One region leaves nothing to choose.
+  regionBar.hidden = options.length < 3;
+  const next = resolveRegion(selectedRegion, options);
+  if (next !== selectedRegion) { selectedRegion = next; rememberRegion(); }
+  for (const [key, button] of regionButtons) if (!valid.has(key)) { button.remove(); regionButtons.delete(key); }
+  options.forEach((region, index) => {
+    let button = regionButtons.get(region.key);
     if (!button) {
-      button = document.createElement("button"); button.type = "button"; button.className = "wsk-button wsk-quiet fm-group-button";
+      button = document.createElement("button"); button.type = "button"; button.className = "wsk-button wsk-quiet fm-region-button";
       button.append(document.createElement("span"));
-      button.addEventListener("click", () => { selectedGroup = group.key; rememberGroup(); render(); });
-      groupButtons.set(group.key, button);
+      button.addEventListener("click", () => { selectedRegion = region.key; rememberRegion(); render(); });
+      regionButtons.set(region.key, button);
     }
-    write(button.firstElementChild, group.key === ALL_GROUPS ? "全部" : group.name);
-    button.title = `${group.name} · ${group.count} 个节点`;
-    const selected = group.key === selectedGroup;
+    write(button.firstElementChild, region.key === ALL_REGIONS ? "全部" : region.name);
+    button.title = `${region.name} · ${region.count} 个节点`;
+    const selected = region.key === selectedRegion;
     button.setAttribute("aria-pressed", String(selected)); button.classList.toggle("wsk-is-active", selected);
-    button.setAttribute("aria-label", `${group.key === ALL_GROUPS ? "全部节点" : `地域 ${group.name}`}，${group.count} 个公开节点`);
-    if (groupBar.children[index] !== button) groupBar.insertBefore(button, groupBar.children[index] ?? null);
+    button.setAttribute("aria-label", `${region.key === ALL_REGIONS ? "全部节点" : `地域 ${region.name}`}，${region.count} 个公开节点`);
+    if (regionBar.children[index] !== button) regionBar.insertBefore(button, regionBar.children[index] ?? null);
   });
 }
 function createCard(node) {
@@ -75,8 +76,7 @@ function patchCard(card, node, now) {
     else if (!el.hasAttribute("value") || el.value !== n) el.value = n;
   };
   text("name", node.name);
-  const groups = groupText(node);
-  text("groups", groups); label("groups").hidden = !groups;
+  text("region", node.region.name);
   for (const link of card.links) link.setAttribute("aria-label", `${node.name} · 节点详情`);
   const hardware = cardHardwareText(node.hardware);
   text("hardware-short", hardware); title("hardware-short", hardware);
@@ -109,7 +109,7 @@ function render() {
   if (!current) return;
   const nodes = current.nodes, summary = overview(nodes), now = Date.now();
   put("snapshot-refresh-seconds", current.refresh_seconds);
-  syncGroups(nodes);
+  syncRegions(nodes);
   syncFilters();
   put("stat-online", summary.online); put("stat-total", summary.total);
   put("stat-offline", summary.offline); put("stat-waiting", summary.waiting);
@@ -128,7 +128,7 @@ function render() {
     if (!cards.has(node.id)) cards.set(node.id, createCard(node));
     patchCard(cards.get(node.id), node, now);
   }
-  const shown = filterHomeNodes(nodes, {group: selectedGroup, ...filters}, now), visible = new Set(shown.map(n => n.id));
+  const shown = filterHomeNodes(nodes, {region: selectedRegion, ...filters}, now), visible = new Set(shown.map(n => n.id));
   for (const [id, card] of cards) card.element.hidden = !visible.has(id);
   // Cards follow snapshot order and keep focus when nodes move.
   nodes.forEach((node, index) => {
@@ -153,8 +153,8 @@ expiryFilter.addEventListener("click", () => {
 });
 byID("clear-filters").addEventListener("click", () => {
   // The button hides itself, so focus moves to the filter that is now active.
-  selectedGroup = ALL_GROUPS; filters = normalizeHomeFilters(null);
-  rememberGroup(); rememberFilters(); syncFilters(); render(); statusButtons[0].focus();
+  selectedRegion = ALL_REGIONS; filters = normalizeHomeFilters(null);
+  rememberRegion(); rememberFilters(); syncFilters(); render(); statusButtons[0].focus();
 });
 syncFilters();
 const connection = connect({onSnapshot(data) { current = data; render(); }, onState});

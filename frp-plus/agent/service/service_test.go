@@ -128,7 +128,7 @@ func TestClientTLSHandshakeReconnectLatestAndFacts(t *testing.T) {
 	if err := os.WriteFile(cfg.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := start(context.Background(), cfg, samples)
+	s, err := start(context.Background(), cfg, samples, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestClientRejectsUntrustedTLS(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("untrusted TLS reached HTTP handler") }))
 	defer server.Close()
 	cfg.Endpoint = "wss" + strings.TrimPrefix(server.URL, "https") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.CreateNode(context.Background(), control.DefaultNodeConfig("Synthetic node"), hex.EncodeToString(digest[:]))
+	_, err = db.CreateNode(context.Background(), "hk", control.DefaultNodeConfig("Synthetic node"), hex.EncodeToString(digest[:]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,14 +212,14 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600)
-	mon, err := monitor.Start(context.Background(), shared.MonitorConfig{Enabled: true, BindAddr: "127.0.0.1", BindPort: port, ServerID: "example", DatabaseFile: database, CertFile: certFile, KeyFile: keyFile, ReportIntervalSeconds: 1})
+	mon, err := monitor.Start(context.Background(), shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, Timezone: "Asia/Shanghai", Regions: []shared.RegionConfig{{ID: "hk", Name: "Region", ServerAddr: "192.0.2.1", ServerPort: 7000, Token: "synthetic"}}, DatabaseFile: database, CertFile: certFile, KeyFile: keyFile, ReportIntervalSeconds: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mon.Close()
 	cfg.Endpoint = "wss://" + mon.Address() + "/agent/v1/ws"
 	cfg.CAFile = certFile
-	agent, err := start(context.Background(), cfg, fixtures(t))
+	agent, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestSlowSamplingStillHeartbeats(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestSlowSamplingStillHeartbeats(t *testing.T) {
 func TestCloseDuringOutage(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,13 +309,13 @@ func TestCloseDuringOutage(t *testing.T) {
 func TestStartUsesPlatformCollector(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := Start(context.Background(), cfg)
+	s, err := Start(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
 	cfg.Enabled = false
-	if s, err := Start(context.Background(), cfg); s != nil || err != nil {
+	if s, err := Start(context.Background(), cfg, nil); s != nil || err != nil {
 		t.Fatalf("disabled telemetry started: %v", err)
 	}
 }
@@ -398,7 +398,7 @@ func TestReconnectDoesNotResendTheSampleOfAStalledCollector(t *testing.T) {
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
 	unblock := make(chan struct{})
-	s, err := start(context.Background(), cfg, stalledSampler{fixtures(t), new(atomic.Int32), unblock})
+	s, err := start(context.Background(), cfg, stalledSampler{fixtures(t), new(atomic.Int32), unblock}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestSlowCollectorDoesNotBlockStartOrShutdown(t *testing.T) {
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
 	unblock := make(chan struct{})
 	begin := time.Now()
-	s, err := start(context.Background(), cfg, slowSampler{unblock, fixtures(t)})
+	s, err := start(context.Background(), cfg, slowSampler{unblock, fixtures(t)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func TestSlowCollectorDoesNotBlockStartOrShutdown(t *testing.T) {
 func TestCollectorPanicIsLocal(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
-	s, err := start(context.Background(), cfg, panicSampler{fixtures(t)})
+	s, err := start(context.Background(), cfg, panicSampler{fixtures(t)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func TestPinnedCARejectsOtherIssuers(t *testing.T) {
 	if err := os.WriteFile(cfg.CAFile, pinnedPEM, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestShortSessionsKeepBackingOff(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +600,7 @@ func TestStableSessionsResetBackoff(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +657,7 @@ func TestNegotiatedIntervalReplacesPendingLongTimer(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
-	s, err := start(context.Background(), cfg, fixtures(t))
+	s, err := start(context.Background(), cfg, fixtures(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

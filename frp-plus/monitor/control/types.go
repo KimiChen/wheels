@@ -46,7 +46,8 @@ func DefaultNodeConfig(name string) NodeConfig {
 }
 
 type Node struct {
-	ID string `json:"id"`
+	ID     string `json:"id"`
+	Region string `json:"region"`
 	NodeConfig
 	TokenSHA256            string  `json:"-"`
 	TrafficPeriodStartAtMS *int64  `json:"traffic_period_start_at_ms"`

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
 )
 
@@ -148,8 +147,7 @@ func TestAdminRotationRevocationAndPendingHello(t *testing.T) {
 	}
 	// The next machine to register gets a new number, not the revoked one.
 	expectStatus(t, adminRequest(t, s, "POST", "/api/admin/v1/nodes", `{"name":"Replacement"}`, cookie, session.CSRF, nil), 405)
-	withFRPS(s)
-	status, created := enroll(t, s, installationKey(t, s, cookie, session.CSRF), "name=Replacement")
+	status, created := enroll(t, s, installationKey(t, s, "hk", cookie, session.CSRF), "name=Replacement")
 	if status != 201 || created["id"] != "2" || len(created["token"]) != 43 {
 		t.Fatal("invalid new credential")
 	}
@@ -231,63 +229,6 @@ func TestStrictPrivateJSON(t *testing.T) {
 	expectStatus(t, adminRequest(t, s, "PATCH", "/api/admin/v1/nodes/1/settings", valid, cookie, session.CSRF, nil), 200)
 }
 
-func TestServerObservationsNeverJoinHostClaims(t *testing.T) {
-	s, _, _ := testAdmin(t)
-	raw, serverID := "example-client", "example-server"
-	online := true
-	count := "123"
-	s.serverSnapshot.Store(&shared.ServerSnapshot{State: "ready", ServerID: serverID, GeneratedAt: time.Now(), Clients: []shared.ServerClient{{RawClientID: &raw, ClientID: raw, Hostname: "secret-host", IP: "192.0.2.44", Online: online}}, Proxies: []shared.ServerProxy{{Name: "secret-tunnel", ClientID: raw, Counters: shared.ProxyCounters{RXBytes: &count}}}})
-	s.mu.Lock()
-	n := s.nodes["1"]
-	n.conn = &websocket.Conn{}
-	n.metrics = fixture(t, "report-first").Report.Metrics
-	n.metricsAt = time.Now()
-	s.mu.Unlock()
-	out := s.snapshot(time.Now())
-	if len(s.adminSnapshot().FRP.Proxies) != 1 {
-		t.Fatal("the administrator snapshot lost the server observation")
-	}
-	data, _ := json.Marshal(out)
-	for _, private := range []string{raw, "secret-host", "192.0.2.44", "secret-tunnel"} {
-		if strings.Contains(string(data), private) {
-			t.Fatalf("server snapshot leaked %s", private)
-		}
-	}
-	s.mu.Lock()
-	n.conn = nil
-	s.mu.Unlock()
-}
-
-func TestServerCacheExpiryAndFutureTimestampsFailClosed(t *testing.T) {
-	s, _, _ := testAdmin(t)
-	now := time.Now()
-	server := shared.ServerSnapshot{State: "ready", Clients: []shared.ServerClient{{ClientID: "example"}}}
-	for _, age := range []time.Duration{6 * time.Second, -6 * time.Second} {
-		server.GeneratedAt = now.Add(-age)
-		s.serverSnapshot.Store(&server)
-		view := s.currentServerSnapshot(now)
-		if view.State != "unavailable" || len(view.Clients) != 0 || len(view.Proxies) != 0 {
-			t.Fatalf("stale server reused at age %v", age)
-		}
-		if len(server.Clients) == 0 || server.State != "ready" {
-			t.Fatal("cached snapshot mutated")
-		}
-		if snapshot := s.adminSnapshot(); snapshot.FRP.State != "unavailable" || len(snapshot.FRP.Clients) != 0 {
-			t.Fatal("private API retained stale registry")
-		}
-	}
-	server.GeneratedAt = time.Time{}
-	s.serverSnapshot.Store(&server)
-	if s.currentServerSnapshot(now).State != "unavailable" {
-		t.Fatal("missing timestamp accepted")
-	}
-	server.GeneratedAt = now
-	s.serverSnapshot.Store(&server)
-	if s.currentServerSnapshot(now).State != "ready" {
-		t.Fatal("fresh snapshot rejected")
-	}
-}
-
 func TestAdminJSONContentTypeCaseInsensitive(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, session := login(t, s, admin)
@@ -340,6 +281,12 @@ func (w *configUnlockedRecorder) Write(data []byte) (int, error) {
 	return w.ResponseRecorder.Write(data)
 }
 
+func enrollmentRequest() *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/api/admin/v1/enrollment", strings.NewReader(`{"region":"hk"}`))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
 func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
 	for _, action := range []string{"installation key", "register", "rotate", "delete", "missing", "storage error"} {
 		t.Run(action, func(t *testing.T) {
@@ -348,11 +295,10 @@ func TestAdminMutationsWriteResponsesOutsideConfigLock(t *testing.T) {
 			method, path, want := http.MethodPost, "1/rotate", 200
 			switch action {
 			case "installation key":
-				s.rotateEnrollment(w, httptest.NewRequest(http.MethodPost, "/api/admin/v1/enrollment", nil))
+				s.rotateEnrollment(w, enrollmentRequest())
 			case "register":
-				withFRPS(s)
 				key := randomToken()
-				if err := s.control.SetEnrollment(context.Background(), tokenHash(key)); err != nil {
+				if err := s.control.SetEnrollment(context.Background(), "hk", tokenHash(key)); err != nil {
 					t.Fatal(err)
 				}
 				s.refreshConfiguration()

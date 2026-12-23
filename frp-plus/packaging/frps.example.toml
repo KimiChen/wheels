@@ -1,0 +1,8 @@
+# 一个地域主控的 /opt/frps/frps.toml，交给官方 frps 使用。
+bindAddr = "0.0.0.0"
+bindPort = 9737
+
+# 每个地域各用一份，例如 openssl rand -hex 32 的输出。
+# 同一个值写进汇总机上该地域的 token。
+auth.method = "token"
+auth.token = "<随机字符串>"

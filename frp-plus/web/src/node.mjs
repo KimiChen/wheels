@@ -1,5 +1,5 @@
 import {UNKNOWN, bytes, decimal, percent, percentage, ratio, capacity, loadText, uptime, timeText, sessionLabels, freshnessLabels, write} from "./format.mjs";
-import {nodeID, hardwareValue, cpuModel, cpuCores, cardHardwareText, groupText} from "./node-data.mjs";
+import {nodeID, hardwareValue, cpuModel, cpuCores, cardHardwareText} from "./node-data.mjs";
 import {billingText, todayText, planText, trafficModes, dateOnly} from "./node-settings.mjs";
 import {connect} from "./transport.mjs";
 import {createConnectionStatus} from "./connection-status.mjs";
@@ -31,8 +31,7 @@ function patchNode(node) {
   put("name", node.name); put("session", sessionLabels[node.session] ?? UNKNOWN);
   labels.get("session").dataset.state = node.session; labels.get("session").title = sessionLabels[node.session];
   put("hardware-summary", cardHardwareText(hardware));
-  const groups = groupText(node);
-  put("groups", groups); labels.get("groups").hidden = !groups;
+  put("region", node.region.name);
   put("freshness", freshnessLabels[node.freshness] ?? UNKNOWN); labels.get("freshness").dataset.state = node.freshness;
   labels.get("freshness").title = node.metrics_at ? `资源采样于 ${timeText(node.metrics_at)}` : "尚未收到资源报告";
   const usage = {cpu: percent(metrics.cpu), memory: ratio(metrics.mem_used, metrics.mem_total), disk: ratio(metrics.disk_used, metrics.disk_total)};

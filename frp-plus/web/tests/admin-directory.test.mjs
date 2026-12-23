@@ -4,16 +4,16 @@ import {directoryRow} from "../src/admin-directory.mjs";
 
 const ok = value => ({quality: "ok", value});
 // Generic resolver addresses stand in for a node's egress; they are unrelated to any deployment.
-const node = {id: "3", name: "节点", session: "online", settings: {is_public: false}, facts: {os: ok("Debian GNU/Linux 12 (bookworm)")}, network: {ipv4: "8.8.8.8", ipv6: "2606:4700:4700::1111"}};
+const node = {id: "3", name: "节点", region: {id: "hk", name: "香港"}, session: "online", settings: {is_public: false}, facts: {os: ok("Debian GNU/Linux 12 (bookworm)")}, network: {ipv4: "8.8.8.8", ipv6: "2606:4700:4700::1111"}};
 
 test("directory shows the reported egress, also for offline nodes, and a dash for an unknown family", () => {
   const row = directoryRow({...node, session: "offline"});
-  assert.equal(row.summary, "#3 · Debian 12 · 隐藏");
+  assert.equal(row.summary, "#3 · 香港 · Debian 12 · 隐藏");
   assert.equal(row.session, "离线"); assert.equal(row.ipv4, "8.8.8.8"); assert.equal(row.ipv6, "2606:4700:4700::1111");
   for (const network of [undefined, null, {}]) {
     const missing = directoryRow({...node, network, facts: undefined, settings: undefined});
     assert.equal(missing.ipv4, "—"); assert.equal(missing.ipv6, "—");
-    assert.equal(missing.summary, "#3 · 系统信息待上报");
+    assert.equal(missing.summary, "#3 · 香港 · 系统信息待上报");
   }
   const single = directoryRow({...node, network: {ipv6: "2606:4700:4700::1111"}});
   assert.equal(single.ipv4, "—"); assert.equal(single.ipv6, "2606:4700:4700::1111");

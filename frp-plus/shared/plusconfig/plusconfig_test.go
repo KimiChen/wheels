@@ -11,6 +11,22 @@ import (
 
 const agentToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
+const regionTOML = `[[regions]]
+id = "hk"
+name = "香港"
+serverAddr = "hk.example.invalid"
+serverPort = 9737
+token = "secret"
+`
+
+const regionYAML = `regions:
+- id: hk
+  name: 香港
+  serverAddr: hk.example.invalid
+  serverPort: 9737
+  token: secret
+`
+
 func write(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -22,29 +38,29 @@ func write(t *testing.T, name, content string) string {
 
 func TestMonitorConfigurationFormats(t *testing.T) {
 	for name, content := range map[string]string{
-		"frp-plus.toml": `databaseFile = "control.sqlite"
+		"frp-plus-overview.toml": `databaseFile = "control.sqlite"
 historyDataPath = "history"
 githubClientID = "fixture-client"
 githubClientSecret = "fixture-secret"
 githubCallbackURL = "https://monitor.example.invalid/api/admin/v1/auth/github/callback"
 githubAdminIDs = [42]
-`,
-		"frp-plus.yaml": `databaseFile: control.sqlite
+` + regionTOML,
+		"frp-plus-overview.yaml": `databaseFile: control.sqlite
 historyDataPath: history
 githubClientID: fixture-client
 githubClientSecret: fixture-secret
 githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
 githubAdminIDs: [42]
-`,
-		"frp-plus.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42]}`,
+` + regionYAML,
+		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"regions":[{"id":"hk","name":"香港","serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := LoadMonitor(write(t, name, content))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !c.Enabled || c.DatabaseFile != "control.sqlite" || c.HistoryDataPath != "history" || c.GitHubClientSecret != "fixture-secret" ||
-				len(c.GitHubAdminIDs) != 1 || c.GitHubAdminIDs[0] != 42 || c.RetentionDays != 7 || c.BindAddr != "127.0.0.1" || c.FRPToken != "" {
+			if c.DatabaseFile != "control.sqlite" || c.HistoryDataPath != "history" || c.GitHubClientSecret != "fixture-secret" ||
+				len(c.GitHubAdminIDs) != 1 || c.GitHubAdminIDs[0] != 42 || c.RetentionDays != 7 || c.BindAddr != "127.0.0.1" || len(c.Regions) != 1 || c.Regions[0].Token != "secret" || c.Regions[0].Name != "香港" {
 				t.Fatal("loader lost monitoring fields or defaults")
 			}
 		})
@@ -64,9 +80,9 @@ enabled = false
 }
 
 func TestEnvironmentTemplate(t *testing.T) {
-	path := write(t, "frp-plus.yaml", `databaseFile: control.sqlite
+	path := write(t, "frp-plus-overview.yaml", `databaseFile: control.sqlite
 historyDataPath: {{ printf "%q" (or .Envs.FRP_MONITOR_HISTORY_DATA_PATH "") }}
-`)
+`+regionYAML)
 	// The native loader reads the environment once per process, so this checks
 	// the unset value; what matters is that the template is rendered at all.
 	c, err := LoadMonitor(path)
@@ -82,11 +98,11 @@ func TestMisplacedSettingsAreRefused(t *testing.T) {
 	for _, content := range []string{
 		"databaseFile = \"control.sqlite\"\nbindPort = 7401\nauth.token = \"x\"\n",
 		"databaseFile = \"control.sqlite\"\nenabled = true\n",
-		"databaseFile = \"control.sqlite\"\nfrpToken = \"x\"\n",
+		"databaseFile = \"control.sqlite\"\nserverID = \"x\"\n",
 		"databaseFile = \"control.sqlite\"\nhistoryEnabled = true\n",
 		"[monitor]\ndatabaseFile = \"control.sqlite\"\n",
 	} {
-		if _, err := LoadMonitor(write(t, "frp-plus.toml", content)); err == nil {
+		if _, err := LoadMonitor(write(t, "frp-plus-overview.toml", content+regionTOML)); err == nil {
 			t.Errorf("accepted %q", content)
 		}
 	}
@@ -105,9 +121,9 @@ func TestMisplacedSettingsAreRefused(t *testing.T) {
 }
 
 func TestFileProtectionAndErrors(t *testing.T) {
-	content := "databaseFile = \"control.sqlite\"\n"
+	content := "databaseFile = \"control.sqlite\"\n" + regionTOML
 	for mode, valid := range map[os.FileMode]bool{0o600: true, 0o640: true, 0o440: true, 0o644: false, 0o660: false, 0o604: false, 0o700: false} {
-		path := write(t, "frp-plus.toml", content)
+		path := write(t, "frp-plus-overview.toml", content)
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +131,7 @@ func TestFileProtectionAndErrors(t *testing.T) {
 			t.Errorf("mode %o: %v", mode, err)
 		}
 	}
-	if _, err := LoadMonitor(filepath.Join(t.TempDir(), "frp-plus.toml")); err == nil {
+	if _, err := LoadMonitor(filepath.Join(t.TempDir(), "frp-plus-overview.toml")); err == nil {
 		t.Error("accepted a missing file")
 	}
 	// Errors reach the system log, so they name the file and never a credential.
@@ -123,7 +139,7 @@ func TestFileProtectionAndErrors(t *testing.T) {
 	for _, bad := range []string{
 		"githubClientSecret = \"" + secret + "\"\n", "githubClientSecret = [\"" + secret + "\"]\n", "githubClientSecret = \"" + secret + "\n",
 	} {
-		path := write(t, "frp-plus.toml", content+bad)
+		path := write(t, "frp-plus-overview.toml", content+bad)
 		_, err := LoadMonitor(path)
 		if err == nil || !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), secret) {
 			t.Errorf("unhelpful or revealing error: %v", err)

@@ -9,7 +9,7 @@
 .fm-node-back { flex-shrink: 0; }
 .fm-node-subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); margin-top: var(--space-4); color: var(--muted-soft); font-size: var(--type-xs); line-height: 1.6; }
 .fm-node-subtitle > span { min-width: 0; overflow-wrap: anywhere; }
-.fm-node-subtitle [data-value="groups"] { color: var(--accent); }
+.fm-node-subtitle [data-value="region"] { color: var(--accent); }
 .fm-node-sample[data-state="stale"] { color: var(--warning); }
 .fm-node-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: var(--space-12); margin-bottom: var(--space-20); }
 .fm-node-metric { --metric-color: var(--link); min-width: 0; padding: var(--space-16); }

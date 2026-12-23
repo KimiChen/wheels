@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs frp-plus-agent on a Linux machine with systemd and registers the
 # machine as a node of the monitor the script was downloaded from. The admin
-# page shows the full command, which carries the installation key:
+# page shows the full command. Its installation key also decides the region,
+# and with it the frps the node connects its tunnels to:
 #
 #   curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- https://monitor.example.invalid <installation key>
 #
@@ -34,7 +35,7 @@ main() {
     home=$root/opt/frp-plus-agent
     unit=$root/etc/systemd/system/frp-plus-agent.service
     # The node keeps a user and a directory of its own, so it can share a
-    # machine with a frp-plus-server.
+    # machine with an frps.
     user=frp-plus-agent
 
     [ "$(uname -s)" = Linux ] || fail "only Linux is supported"
@@ -114,7 +115,7 @@ token = "$(field token)"
 EOF
     # The native frpc configuration. Tunnels are added here, as FRP documents them.
     cat >"$home/frpc.toml" <<EOF
-serverAddr = "${host%%:*}"
+serverAddr = "$(field frp_addr)"
 serverPort = $(field frp_port)
 clientID = "$(field client_id)"
 loginFailExit = false

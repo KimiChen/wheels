@@ -20,13 +20,12 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFICIAL_REPOSITORY = "https://github.com/fatedier/frp.git"
-OVERLAYS = ("agent", "monitor", "shared", "web", "overview")
-# Product name, Go package and build tag. The overview is a separate program in
-# the same module: it reuses the embedded web application but links no FRP code.
+OVERLAYS = ("agent", "monitor", "shared", "web")
+# Product name, Go package and build tag. The servers run the original frps, so
+# none is built here; the overview is a program of its own in the same module.
 BINARIES = (
     ("frp-plus-agent", "./cmd/frpc", "frpc"),
-    ("frp-plus-server", "./cmd/frps", "frps"),
-    ("frp-plus-overview", "./extension/frpmonitor/overview/cmd/frp-plus-overview", ""),
+    ("frp-plus-overview", "./extension/frpmonitor/monitor/cmd/frp-plus-overview", ""),
 )
 BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
@@ -34,29 +33,27 @@ CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_U
 # runs or is served there. Everything else goes to share/ under its path in this
 # repository, which is how ops.py finds its files in both places.
 COMMON_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "upstream.lock", "packaging/README.md")
-SERVER_FILES = (
+OVERVIEW_FILES = (
     "scripts/ops.py", "scripts/local.py", "monitor/control/schema.sql", ".env.example",
-    "packaging/nginx.conf.example", "packaging/nginx-vhost.conf.example",
+    "packaging/regions.example.toml", "packaging/nginx.conf.example", "packaging/nginx-vhost.conf.example",
+    "packaging/frps.example.toml", "packaging/frps.service.example",
 )
-OVERVIEW_FILES = ("packaging/overview.example.json", "packaging/nginx-overview.conf.example")
-README_HEAD = "frp-plus P4: {baseline}.\nInstallation and operations: share/packaging/README.md.\n"
+README_HEAD = "frp-plus P5: {baseline}.\nInstallation and operations: share/packaging/README.md.\n"
 README_TAIL = "Build provenance and exact Go version: share/BUILD.json. To check the files: sha256sum -c share/SHA256SUMS\n"
-SERVER_README = (
-    "frp-plus-server retains the native frps CLI and configuration.\n"
-    "Monitoring is opt-in via --plus-config; use private credentials and verified TLS.\n"
+OVERVIEW_README = (
+    "frp-plus-overview manages and watches the nodes of all regions. The servers of the regions run the original frps.\n"
     "SQLite control storage is required; embedded history is optional. Administration uses GitHub OAuth only.\n"
-    "Nodes install frp-plus-agent with install/agent.sh, served by the monitor's reverse proxy.\n"
+    "Nodes install frp-plus-agent with install/agent.sh, served by the reverse proxy in front of the overview.\n"
     "The tools in share/scripts require Python 3.11+.\n"
 )
-OVERVIEW_README = "frp-plus-overview is a read-only page merging the public data of several monitors.\n"
 # Packaged as install/agent.sh, next to the agent programs it downloads.
 INSTALL_SCRIPT = "packaging/install-agent.sh"
-BASELINE = "P4 native forwarding, private frps metrics, standalone host monitoring and regional overview"
+BASELINE = "P5 original frps, node telemetry with tunnels, one overview for all regions"
 LOCK_KEYS = {"schema_version", "repository", "tag", "tag_object", "commit", "license"}
 NATIVE_TESTS = (
     "./pkg/config/...", "./pkg/msg/...", "./pkg/util/...", "./pkg/metrics/...",
     "./pkg/auth/...", "./pkg/proto/...", "./pkg/transport/...", "./pkg/plugin/...",
-    "./client/...", "./server/...", "./cmd/frpc/sub/...", "./extension/frpmonitor/...",
+    "./client/...", "./cmd/frpc/sub/...", "./extension/frpmonitor/...",
 )
 
 
@@ -159,6 +156,9 @@ def extract_archive(data: bytes, destination: Path) -> None:
 
 
 class Pipeline:
+    # The dashboards that the programs built here embed.
+    dashboards = ("frpc",)
+
     def __init__(self, root: Path = ROOT, environ: dict | None = None):
         self.root = root.resolve()
         self.lock = load_lock(self.root)
@@ -264,7 +264,7 @@ class Pipeline:
         return {"source_dir": prepared["source_dir"], "implementation": BASELINE, "tested": [*NATIVE_TESTS]}
 
     def web_assets(self) -> dict:
-        """Build and verify both native dashboards; never silently select the noweb build tag."""
+        """Build and verify the native frpc dashboard; never silently select the noweb build tag."""
         node = run(["node", "--version"])
         npm = run(["npm", "--version"])
         inputs = {}
@@ -280,7 +280,7 @@ class Pipeline:
 
         def inventory(directory: Path) -> dict:
             hashes = {}
-            for workspace in ("frpc", "frps"):
+            for workspace in self.dashboards:
                 web = directory / workspace
                 if not (web / "index.html").is_file():
                     raise PipelineError("Native dashboard cache is incomplete")
@@ -299,18 +299,18 @@ class Pipeline:
             if not valid:
                 shutil.rmtree(cached)
         if not valid:
-            print("Building original frpc and frps dashboard resources...", file=sys.stderr, flush=True)
+            print("Building the original frpc dashboard...", file=sys.stderr, flush=True)
             npm_env = dict(os.environ)
             npm_env.pop("NODE_OPTIONS", None)
             npm_env["NODE_ENV"] = "development"
             npm_env["npm_config_cache"] = str(self.cache / "npm")
             npm_env["npm_config_update_notifier"] = "false"
             run(["npm", "ci", "--no-audit", "--no-fund"], cwd=self.source / "web", env=npm_env, capture=False)
-            for workspace in ("frpc", "frps"):
+            for workspace in self.dashboards:
                 run(["npm", "run", "build", "--workspace", workspace], cwd=self.source / "web", env=npm_env, capture=False)
             temporary = Path(tempfile.mkdtemp(prefix=".assets-", dir=parent))
             try:
-                for workspace in ("frpc", "frps"):
+                for workspace in self.dashboards:
                     shutil.copytree(self.source / "web" / workspace / "dist", temporary / workspace)
                 manifest = {"input_sha256": key, "node_version": node, "npm_version": npm, "files": inventory(temporary)}
                 (temporary / "ASSETS.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -318,7 +318,7 @@ class Pipeline:
             finally:
                 if temporary.exists():
                     shutil.rmtree(temporary)
-        for workspace in ("frpc", "frps"):
+        for workspace in self.dashboards:
             destination = self.source / "web" / workspace / "dist"
             if destination.exists():
                 shutil.rmtree(destination)
@@ -348,7 +348,7 @@ class Pipeline:
             try:
                 target_env = {**env, "GOOS": goos, "GOARCH": goarch, "SOURCE_DATE_EPOCH": str(prepared["source_date_epoch"])}
                 for name, package, tag in BINARIES:
-                    print(f"Building {name} ({target}, P4 monitoring)...", file=sys.stderr, flush=True)
+                    print(f"Building {name} ({target}, P5 monitoring)...", file=sys.stderr, flush=True)
                     run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
                          *(("-tags", tag) if tag else ()), "-o", str(staging / name), package], cwd=self.source, env=target_env, capture=False)
                 manifest = {key: value for key, value in prepared.items() if key != "source_dir"}
@@ -387,10 +387,9 @@ class Pipeline:
         built = self.build()
         sources = [Path(directory) for directory in built["output_dirs"]]
         manifests = [json.loads((source / "BUILD.json").read_bytes()) for source in sources]
-        # The agent runs on the nodes, not next to the server, and a region's
-        # nodes can be of either architecture. So every server package carries the
-        # agents of all targets in install/, the directory the monitor's reverse
-        # proxy serves to the install script, and no agent at its top level.
+        # The agent runs on the nodes, which can be of either architecture. So
+        # every package carries the agents of all targets in install/, the
+        # directory the reverse proxy serves to the install script.
         install = {f"frp-plus-agent-{manifest['target'].replace('/', '-')}": (source / "frp-plus-agent").read_bytes()
                    for source, manifest in zip(sources, manifests)}
         install["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(install.items())).encode("utf-8")
@@ -405,18 +404,15 @@ class Pipeline:
             if license_path.name in license_names:
                 licenses["licenses/" + license_path.relative_to(license_dir).as_posix()] = license_path.read_bytes()
         packages = []
-        # The overview runs on a machine of its own, so it has a package of its own.
-        for prefix, program, files, extra, readme in (
-                ("frp-plus", "frp-plus-server", SERVER_FILES, install, SERVER_README),
-                ("frp-plus-overview", "frp-plus-overview", OVERVIEW_FILES, {}, OVERVIEW_README)):
-            for source, manifest in zip(sources, manifests):
-                share = {**licenses, "BUILD.json": (source / "BUILD.json").read_bytes(),
-                         "README.txt": (README_HEAD.format(baseline=BASELINE) + readme + README_TAIL).encode("utf-8")}
-                share.update({name: (self.root / name).read_bytes() for name in (*COMMON_FILES, *files)})
-                payload = {program: (source / program).read_bytes(), **extra, **{"share/" + name: data for name, data in share.items()}}
-                payload["share/SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(payload.items())).encode("utf-8")
-                basename = f"{prefix}-{self.lock['tag']}-{manifest['target'].replace('/', '-')}"
-                packages.append(str(self.archive(basename, payload, manifest["source_date_epoch"])))
+        program = "frp-plus-overview"
+        for source, manifest in zip(sources, manifests):
+            share = {**licenses, "BUILD.json": (source / "BUILD.json").read_bytes(),
+                     "README.txt": (README_HEAD.format(baseline=BASELINE) + OVERVIEW_README + README_TAIL).encode("utf-8")}
+            share.update({name: (self.root / name).read_bytes() for name in (*COMMON_FILES, *OVERVIEW_FILES)})
+            payload = {program: (source / program).read_bytes(), **install, **{"share/" + name: data for name, data in share.items()}}
+            payload["share/SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(payload.items())).encode("utf-8")
+            basename = f"{program}-{self.lock['tag']}-{manifest['target'].replace('/', '-')}"
+            packages.append(str(self.archive(basename, payload, manifest["source_date_epoch"])))
         checksum = self.output / "SHA256SUMS"
         checksum.write_text("".join(f"{digest(Path(path).read_bytes())}  {Path(path).name}\n" for path in packages), encoding="utf-8")
         return {"implementation": BASELINE, "packages": packages, "checksums": str(checksum)}

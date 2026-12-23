@@ -1,0 +1,104 @@
+diff --git a/client/proxy/proxy.go b/client/proxy/proxy.go
+--- a/client/proxy/proxy.go
++++ b/client/proxy/proxy.go
+@@ -28,6 +28,7 @@ import (
+ 	libnet "github.com/fatedier/golib/net"
+ 	"golang.org/x/time/rate"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
+ 	"github.com/fatedier/frp/pkg/config/types"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ 	"github.com/fatedier/frp/pkg/msg"
+@@ -202,6 +203,9 @@ func (pxy *BaseProxy) HandleTCPWorkConnection(workConn net.Conn, m *msg.StartWor
+ 		xl.Errorf("wrap work connection: %v", err)
+ 		return
+ 	}
++	// Count the payload after decoding. A plugin below may keep the connection
++	// after it returns, so there only closing it ends the count.
++	remote, uncount := tunnels.Of(baseCfg.Name, baseCfg.Type).Stream(remote)
+ 
+ 	// check if we need to send proxy protocol info
+ 	var connInfo plugin.ConnectionInfo
+@@ -227,6 +231,8 @@ func (pxy *BaseProxy) HandleTCPWorkConnection(workConn net.Conn, m *msg.StartWor
+ 		return
+ 	}
+ 
++	defer uncount()
++
+ 	if recycleFn != nil {
+ 		defer recycleFn()
+ 	}
+diff --git a/client/proxy/sudp.go b/client/proxy/sudp.go
+--- a/client/proxy/sudp.go
++++ b/client/proxy/sudp.go
+@@ -25,6 +25,7 @@ import (
+ 
+ 	"github.com/fatedier/golib/errors"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ 	"github.com/fatedier/frp/pkg/msg"
+ 	"github.com/fatedier/frp/pkg/proto/udp"
+@@ -115,6 +116,7 @@ func (pxy *SUDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 		close(sendCh)
+ 	}
+ 
++	counter := tunnels.Of(pxy.baseCfg.Name, pxy.baseCfg.Type)
+ 	// udp service <- frpc <- frps <- frpc visitor <- user
+ 	workConnReaderFn := func(payloadConn *msg.Conn, readCh chan *msg.UDPPacket) {
+ 		defer closeFn()
+@@ -133,6 +135,7 @@ func (pxy *SUDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 				xl.Warnf("read from workConn for sudp error: %v", errRet)
+ 				return
+ 			}
++			counter.Received(len(udpMsg.Content))
+ 
+ 			if errRet := errors.PanicToError(func() {
+ 				readCh <- &udpMsg
+@@ -164,6 +167,9 @@ func (pxy *SUDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 				xl.Errorf("sudp work write error: %v", errRet)
+ 				return
+ 			}
++			if m, ok := rawMsg.(*msg.UDPPacket); ok {
++				counter.Sent(len(m.Content))
++			}
+ 		}
+ 	}
+ 
+diff --git a/client/proxy/udp.go b/client/proxy/udp.go
+--- a/client/proxy/udp.go
++++ b/client/proxy/udp.go
+@@ -24,6 +24,7 @@ import (
+ 
+ 	"github.com/fatedier/golib/errors"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ 	"github.com/fatedier/frp/pkg/msg"
+ 	"github.com/fatedier/frp/pkg/proto/udp"
+@@ -115,6 +116,7 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 	pxy.closed = false
+ 	pxy.mu.Unlock()
+ 
++	counter := tunnels.Of(pxy.baseCfg.Name, pxy.baseCfg.Type)
+ 	workConnReaderFn := func(rw msg.ReadWriter, readCh chan *msg.UDPPacket) {
+ 		for {
+ 			var udpMsg msg.UDPPacket
+@@ -122,6 +124,7 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 				xl.Warnf("read from workConn for udp error: %v", errRet)
+ 				return
+ 			}
++			counter.Received(len(udpMsg.Content))
+ 			if errRet := errors.PanicToError(func() {
+ 				xl.Tracef("get udp package from workConn, len: %d", len(udpMsg.Content))
+ 				readCh <- &udpMsg
+@@ -147,6 +150,9 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 				xl.Errorf("udp work write error: %v", errRet)
+ 				return
+ 			}
++			if m, ok := rawMsg.(*msg.UDPPacket); ok {
++				counter.Sent(len(m.Content))
++			}
+ 		}
+ 	}
+ 	heartbeatFn := func(sendCh chan msg.Message) {

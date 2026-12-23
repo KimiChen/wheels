@@ -3,7 +3,7 @@ import {planText, expiryText, expiryState, dateTime} from "./node-settings.mjs";
 
 // One display model for directory rows; keep byte arithmetic in planText's BigInt path.
 export function directoryRow(node, now = Date.now()) {
-  const summary = [`#${node.id}`, cardHardwareText({os: node.facts?.os})];
+  const summary = [`#${node.id}`, node.region.name, cardHardwareText({os: node.facts?.os})];
   if (node.settings?.is_public === false) summary.push("隐藏");
   const plan = planText(node.traffic_plan), unlimited = node.traffic_plan?.quota_bytes === null;
   const expires = node.settings?.expires_at_ms, expiry = expiryText(expires, now);

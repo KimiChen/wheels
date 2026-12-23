@@ -10,16 +10,16 @@
 
 ## 启动配置与存储身份
 
-`MonitorConfig` 对应 `frp-plus.toml`，必须设置 SQLite `databaseFile`；`AgentConfig` 对应 `frp-plus-agent.toml`。
-两个文件由 `plusconfig/` 加载，与原生 FRP 配置分开，规则见[配置加载](../monitor/README.md#配置加载)。
+`MonitorConfig` 对应 `frp-plus-overview.toml`，必须设置 SQLite `databaseFile` 和至少一个 `[[regions]]`；`AgentConfig` 对应 `frp-plus-agent.toml`。
+两个文件由 `plusconfig/` 加载，规则见[配置加载](../monitor/README.md#配置加载)。
 节点主键是 SQLite 自增整数，API 中使用十进制字符串；它与 JSON-RPC 的请求 id
 是不同概念。认证只认数据库中当前节点令牌摘要。
 节点费用、套餐、今日统计及计数器基线保存到同一节点行。
 实时 Facts/Metrics 与在线状态不进入业务表。
 
 `historyDataPath` 默认空，即关闭；填入目录即启用。保留期 `retentionDays`
-默认 7 天，范围 1–365。历史后端内嵌主控进程，使用 VictoriaMetrics 保存曲线，
-不参与 SQLite 精确流量记账。今日日期和套餐的每月重置都按主控系统时区划分。
+默认 7 天，范围 1–365。历史后端内嵌在汇总机程序里，使用 VictoriaMetrics 保存曲线，
+不参与 SQLite 精确流量记账。今日日期和套餐的每月重置都按 `timezone` 划分。
 时间戳均使用 UTC 毫秒或 API 规定的 RFC3339 格式。
 
 管理员只通过 github.com OAuth 登录。`githubClientID`、`githubClientSecret`、
@@ -33,7 +33,7 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 
 独立 WSS 路径 `/agent/v1/ws`，节点凭据通过 Authorization 握手交付，禁止写入正文。
 一条连接就是一个会话，节点身份来自令牌，所以帧里没有会话标识、序号和节点编号。
-同一节点建立新连接后，主控关闭旧连接，只接受当前连接上的帧。
+同一节点建立新连接后，汇总机关闭旧连接，只接受当前连接上的帧。
 
 `DecodeFrame` 解码下表中的 JSON-RPC 2.0 方法帧，并调用对应的 `Validate`。
 
@@ -42,20 +42,21 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 | `hello` | agent → monitor | `Hello` | 每条连接的第一帧：`schema` 和 Facts |
 | `report` | agent → monitor | `Report` | Facts 和 Metrics，两者都可省略 |
 | `network.addresses` | agent → monitor | `NetworkSnapshot` | 节点出口地址，见下文 |
+| `frp.status` | agent → monitor | `FRPStatus` | frpc 会话与隧道，见下文 |
 
-`hello` 带字符串请求 `id`，主控在成功响应里原样返回，并给出采样周期：
+`hello` 带字符串请求 `id`，汇总机在成功响应里原样返回，并给出采样周期：
 
 ```json
-{"jsonrpc":"2.0","id":"hello","result":{"report_interval":1}}
+{"jsonrpc":"2.0","id":"hello","result":{"report_interval":5}}
 ```
 
-`report_interval` 来自主控的 `reportIntervalSeconds`（1–3600 秒）。Agent 握手前按 1 秒采样，
+`report_interval` 来自汇总机的 `reportIntervalSeconds`（1–60 秒）。Agent 握手前按 1 秒采样，
 握手后改用这个周期，所以 Agent 一侧没有采样周期配置。`schema` 不是 1、首帧不是 `hello`
-或帧无法通过校验时，主控以策略违规关闭连接，Agent 按退避重连。
+或帧无法通过校验时，汇总机以策略违规关闭连接，Agent 按退避重连。
 
-Agent 和主控由同一次构建产出，协议不做能力协商。握手之后只有 Agent 发送数据帧，
-主控只发心跳。帧里没有采集时间：在线、新鲜度和累计
-日期都以主控的接收时间为准，差分 CPU 和网速使用采集器本地的单调时间。
+Agent 和汇总机程序由同一次构建产出，协议不做能力协商。握手之后只有 Agent 发送数据帧，
+汇总机只发心跳。帧里没有采集时间：在线、新鲜度和累计
+日期都以汇总机的接收时间为准，差分 CPU 和网速使用采集器本地的单调时间。
 
 ## 字段、单位和质量
 
@@ -102,18 +103,31 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 本目录只验证表示与范围，不实现 CPU、内存、磁盘、网卡算法。算法与覆盖范围以
 根 README 及 `tests/fixtures/collect/` 为准。
 
-## frpc 状态
+## 隧道状态
 
-hello 和 report 不带 frpc 的任何状态：代理的名称、类型、数量和控制连接是否连上都留在
-Agent 本机。实际连接、代理和流量由主控在本机 frps 上独立采集，不和节点对应。
+```json
+{"connected_at_ms":1790000000000,"omitted":0,"tunnels":[
+  {"name":"ssh","type":"tcp","state":"running","remote_addr":":29022","connections":1,"rx_bytes":2048,"tx_bytes":4096}]}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `connected_at_ms` | frpc 本次登录 frps 的时间，没有登录时为 0。登录换了一次，值就变一次 |
+| `omitted` | 没有放进这一帧的隧道条数 |
+| `state` | `running` 已被 frps 接受，`starting` 等待应答，`failed` 被拒绝或配置出错，`unhealthy` 本地健康检查失败而撤下，`stopped` frpc 没有登录 |
+| `error` | 失败原因，frps 或 frpc 的原文，去掉控制字符，最长 512 字节 |
+| `remote_addr` | frps 的写法：`":29022"` 是 frps 自己的端口，HTTP 类隧道是域名列表，STCP 等没有入口 |
+| `connections` | 当前连接数，UDP 和 SUDP 为 null |
+| `rx_bytes`、`tx_bytes` | 从 frps 收到、发回 frps 的净荷，从 Agent 进程启动时累计，只增不减 |
+
+最多 256 条，名称不重复、最长 256 字节。Agent 在内容变化时发送，并且先于同一批的 `report`；没有收到新的就表示没有变化。
+不含 token、本地服务地址、访问者地址和 visitor。
 
 ## JSON、大小限制与浏览器边界
 
-### 主控本地观测和公开数据
+### 公开数据
 
-`ServerSnapshot` 使用服务端实际登记的客户端与代理，`ClientKey` 对地域主控标识、用户、客户端标识及临时标志编码。临时运行标识和同名稳定标识互不合并。每条代理带一份 `ProxyCounters`，是本次登记的连接数和收发累计。这些类型不用于向 Agent 发送转发配置。
-
-`shared/public.go` 定义地域主控和 Overview 共用的公开节点、账单、套餐和历史。主控在编码前应用可见性设置。总览重新解码允许的字段并改写地域及节点编号。未知字段、私有 FRP 观察、令牌和地址均不会被转发。
+`shared/public.go` 定义访客能看到的节点、地域、账单、套餐和历史，编码前应用可见性设置。隧道、令牌和地址不在其中。
 
 ### 出口地址
 
@@ -135,7 +149,7 @@ IPv4 映射地址都不合法，收到后连接关闭。地址消息不更新资
 | hello 请求 id | 最多 64 字节 |
 
 解码使用标准库 `encoding/json`，由 `StrictJSON` 附加三条规则：拒绝未知字段、拒绝尾随的
-第二个 JSON 值、拒绝非法 UTF-8。主控的管理请求体和 Overview 的配置文件用同一个函数。
+第二个 JSON 值、拒绝非法 UTF-8。管理请求体用同一个函数。
 省略的字段取零值，再由 `Validate` 判断是否可接受：缺 `quality`、缺 `schema`
 都会被拒绝。负整数、uint 溢出、非有限浮点和类型不符在解码时即失败。
 

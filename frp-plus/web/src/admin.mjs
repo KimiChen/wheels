@@ -4,7 +4,8 @@ import {sessionLabels, freshnessLabels, bytes, decimal, percent, percentage, cap
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
-import {createFRPView} from "./admin-frp.mjs";
+import {createTunnelView} from "./admin-tunnels.mjs";
+import {frpState} from "./admin-tunnels-data.mjs";
 
 const $ = id => document.getElementById(id);
 const client = adminClient({onExpired: () => locked("管理会话已失效，请重新登录。")});
@@ -17,7 +18,7 @@ let settingsNeedsReload = false;
 // dialog adds a new node. expiresAt is set once its command has been generated.
 let reinstall = null;
 const acknowledgedSettings = new Map();
-const frp = createFRPView({request: client.request});
+const tunnels = createTunnelView({request: client.request});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -36,32 +37,47 @@ function showSecret(data) {
 // as the dialog closes, and so does the node name.
 function clearInstall() { $("install-command").value = ""; reinstall = null; renderInstall(); }
 function openInstall(node = null) {
-  clearInstall(); reinstall = node && {id: node.id, name: node.name, expiresAt: null};
-  renderInstall(); openDialog("install-dialog"); $("install-generate").focus();
+  clearInstall(); reinstall = node && {id: node.id, name: node.name, region: node.region.name, expiresAt: null};
+  // Adding a node starts in the region the list is filtered by.
+  if ($("node-region").value) $("install-region").value = $("node-region").value;
+  renderInstall(); openDialog("install-dialog"); $(node ? "install-generate" : "install-region").focus();
+}
+// The options follow the configuration of the server and keep what is chosen.
+function syncRegions() {
+  const regions = snapshot?.regions ?? [];
+  for (const [id, first] of [["node-region", [["", "全部地域"]]], ["install-region", []]]) {
+    const field = $(id), options = [...first, ...regions.map(region => [region.id, region.name])];
+    if (field.options.length === options.length && options.every(([value, text], index) => field.options[index].value === value && field.options[index].text === text)) continue;
+    const selected = field.value;
+    field.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+    field.value = options.some(([value]) => value === selected) ? selected : options[0]?.[0] ?? "";
+  }
 }
 function renderInstall() {
   $("install-title").textContent = reinstall ? `重新安装节点 #${reinstall.id}` : "接入节点";
   $("install-intro").textContent = reinstall
-    ? `在要安装的 Linux 机器上执行，需要 root 或 sudo 权限。装好后仍是「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
+    ? `在要安装的 Linux 机器上执行，需要 root 或 sudo 权限。装好后仍是${reinstall.region}的「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
     : "在要接入的 Linux 机器上执行安装命令，需要 root 或 sudo 权限。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
+  $("install-region-field").hidden = !!reinstall;
   if (reinstall) {
     const until = reinstall.expiresAt;
     $("install-state").textContent = until ? `命令只能用一次，有效到 ${dateTimeText(until)}。` : "命令只能用一次，一小时内有效。执行之前，节点现有的连接不受影响。";
     $("install-generate").textContent = until ? "重新生成，旧命令失效" : "生成重装命令";
     return;
   }
-  const at = snapshot?.enrollment_at;
-  $("install-state").textContent = at ? `安装密钥生成于 ${dateTimeText(at)}。重新生成后旧命令立即失效，已装好的节点不受影响。` : "还没有安装密钥。";
+  const region = snapshot?.regions.find(item => item.id === $("install-region").value), at = region?.enrollment_at;
+  $("install-state").textContent = at ? `${region.name}的安装密钥生成于 ${dateTimeText(at)}。重新生成后旧命令立即失效，已装好的节点不受影响。` : region ? `${region.name}还没有安装密钥。` : "";
   $("install-generate").textContent = at ? "重新生成，旧命令失效" : "生成安装命令";
 }
 function locked(message = "请使用 GitHub 登录。", disabled = false) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll);
   snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null; renderedAt = 0;
-  frp.clear();
+  tunnels.clear();
   $("admin-login").textContent = "GitHub";
   clearSecret(); clearInstall(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren();
   $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("node-search").value = "";
+  $("node-region").value = "";
   settingsNeedsReload = false; acknowledgedSettings.clear(); $("node-filter").value = "all";
   syncDirectoryFilters();
   for (const id of ["attention-list", "calendar-days", "calendar-events"]) $(id).replaceChildren();
@@ -80,11 +96,12 @@ async function unlocked() {
   await refreshNodes();
   if (loggedIn) showView();
 }
-// The dashboard and the FRP page show live frps figures, so the snapshot is
-// read every second while one of them is on screen, otherwise every ten.
+// The dashboard and the tunnel page show live rates, so while one of them is on
+// screen the snapshot is read as often as the nodes report, otherwise every ten
+// seconds.
 function schedule() {
   clearTimeout(poll);
-  if (loggedIn) poll = setTimeout(() => refreshNodes(false, true), liveView && !document.hidden ? 1000 : 10000);
+  if (loggedIn) poll = setTimeout(() => refreshNodes(false, true), liveView && !document.hidden ? Math.min(10, snapshot?.interval_seconds ?? 5) * 1000 : 10000);
 }
 async function refreshNodes(force = false, timed = false) {
   if (!loggedIn || (refreshing && !force)) return;
@@ -93,14 +110,14 @@ async function refreshNodes(force = false, timed = false) {
   try {
     const raw = await client.request("/api/admin/v1/nodes");
     if (!loggedIn || generation !== snapshotEpoch) return;
-    frp.update(raw.frp);
-    // A timed read between two redraws only moves the frps figures. Node cards,
+    tunnels.update(raw);
+    // A timed read between two redraws only moves the tunnel figures. Node cards,
     // reminders and the calendar keep their ten-second pace.
     if (timed && Date.now() - renderedAt < 10000) return;
     const next = retainAcknowledgedSettings(raw, acknowledgedSettings);
     renderedAt = Date.now();
     snapshot = next;
-    renderNodes(); renderInstall();
+    syncRegions(); renderNodes(); renderInstall();
     if (next.credentials_state === "degraded") notice("节点配置暂不可用，请检查服务端后再操作。", "error");
     else if (!document.querySelector("dialog[open]")) notice("");
     return next;
@@ -152,12 +169,12 @@ function renderNodes() {
   filterNodes(); renderOverview();
 }
 function filterNodes() {
-  const visible = new Set(filterAdminNodes(snapshot, {query: $("node-search").value, state: $("node-filter").value}).map(node => node.id)), count = visible.size;
+  const visible = new Set(filterAdminNodes(snapshot, {query: $("node-search").value, state: $("node-filter").value, region: $("node-region").value}).map(node => node.id)), count = visible.size;
   for (const [id, row] of cards) row.hidden = !visible.has(id);
   $("node-filter-count").textContent = `${count} / ${snapshot?.nodes.length ?? 0} 台节点`;
   syncDirectoryFilters();
   $("nodes-empty").hidden = count > 0;
-  $("nodes-empty").textContent = snapshot?.nodes.length ? "没有匹配的节点，请调整状态或搜索条件。" : "尚无节点，创建凭据后即可接入。";
+  $("nodes-empty").textContent = snapshot?.nodes.length ? "没有匹配的节点，请调整地域、状态或搜索条件。" : "尚无节点，创建凭据后即可接入。";
 }
 function syncDirectoryFilters() {
   const current = $("node-filter").value;
@@ -168,7 +185,7 @@ function syncDirectoryFilters() {
   }
 }
 function openNodeFilter(state) {
-  $("node-filter").value = state; $("node-search").value = "";
+  $("node-filter").value = state; $("node-search").value = ""; $("node-region").value = "";
   filterNodes(); location.hash = "nodes"; showView();
 }
 function replaceList(box, children) {
@@ -260,7 +277,7 @@ function showEditorPane(pane) {
 }
 function showView() {
   const view = location.hash.slice(1).split("/")[0];
-  const key = ["dashboard", "nodes", "frp"].includes(view) ? view : "dashboard";
+  const key = ["dashboard", "nodes", "tunnels"].includes(view) ? view : "dashboard";
   for (const panel of document.querySelectorAll("[data-admin-panel]")) panel.hidden = panel.dataset.adminPanel !== key;
   for (const link of document.querySelectorAll("[data-admin-view]")) {
     const selected = link.dataset.adminView === key;
@@ -268,7 +285,7 @@ function showView() {
     link.classList.toggle("wsk-active", selected);
   }
   liveView = key !== "nodes";
-  if (loggedIn) { frp.show(key); if (!busy) schedule(); }
+  if (loggedIn) { tunnels.show(key); if (!busy) schedule(); }
 }
 function renderDetail() {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node) return;
@@ -281,6 +298,7 @@ function renderDetail() {
   box.append(rowList([["今日接收 / 发送", `${today.rx} / ${today.tx}`], ["今日统计范围", today.note], ["套餐已用 / 额度", `${plan.used} / ${plan.quota}`], ["套餐计费", plan.note]]));
   // While the control database refuses writes, reports are not being counted.
   if (node.accounting_state === "degraded") box.append(el("p", "流量记账暂时无法写入，今日和套餐用量可能偏小。", "fa-muted"));
+  box.append(rowList([["地域", node.region.name], ["隧道", frpState(node)]]));
   box.append(rowList([["资源新鲜度", freshnessLabels[node.freshness]], ["最近资源报告", timeText(node.metrics_at)], ["监控最近活动", timeText(node.last_seen)]]));
   box.append(el("h3", "主机资源"));
   if (node.metrics) box.append(rowList([["CPU 使用率", percentage(percent(node.metrics.cpu))], ["内存用量", capacity(node.metrics.mem_used, node.metrics.mem_total)], ["硬盘用量", capacity(node.metrics.disk_used, node.metrics.disk_total)], ["主机接收速率", bytes(decimal(node.metrics.net_rx), true)], ["主机发送速率", bytes(decimal(node.metrics.net_tx), true)]]));
@@ -406,7 +424,7 @@ $("logout").addEventListener("click", async () => {
 });
 $("install-generate").addEventListener("click", () => mutation(async () => {
   const target = reinstall;
-  const result = await client.request(target ? `/api/admin/v1/nodes/${encodeURIComponent(target.id)}/reinstall` : "/api/admin/v1/enrollment", {method: "POST"});
+  const result = await client.request(target ? `/api/admin/v1/nodes/${encodeURIComponent(target.id)}/reinstall` : "/api/admin/v1/enrollment", target ? {method: "POST"} : {method: "POST", body: {region: $("install-region").value}});
   if (target) target.expiresAt = result.expires_at;
   $("install-command").value = `curl -fsSL ${location.origin}/install/agent.sh | sh -s -- ${location.origin} ${result.token}`;
   await refreshNodes(true);
@@ -441,7 +459,7 @@ $("secret-copy").addEventListener("click", async () => {
   catch { $("secret-token").focus(); $("secret-token").select(); notice("浏览器不允许自动复制，请复制已选中的令牌。", "error"); }
 });
 $("refresh").addEventListener("click", () => refreshNodes());
-for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { frp.refresh(); void refreshNodes(); });
+for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { tunnels.refresh(); void refreshNodes(); });
 for (const button of document.querySelectorAll("#install-node, [data-install-node]")) button.addEventListener("click", () => openInstall());
 for (const button of document.querySelectorAll("[data-node-filter]")) button.addEventListener("click", () => openNodeFilter(button.dataset.nodeFilter));
 for (const button of document.querySelectorAll("[data-directory-filter]")) button.addEventListener("click", () => { $("node-filter").value = button.dataset.directoryFilter; filterNodes(); });
@@ -457,6 +475,9 @@ for (const button of document.querySelectorAll("[data-editor-pane]")) button.add
 window.addEventListener("hashchange", showView); showView();
 $("node-search").addEventListener("input", filterNodes);
 $("node-filter").addEventListener("change", filterNodes);
+$("node-region").addEventListener("change", filterNodes);
+// A command that is on screen belongs to the region chosen before.
+$("install-region").addEventListener("change", () => { $("install-command").value = ""; renderInstall(); });
 window.addEventListener("pagehide", () => locked());
 window.addEventListener("pageshow", event => { if (event.persisted) boot(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && loggedIn) refreshNodes(); });

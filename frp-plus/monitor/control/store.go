@@ -25,7 +25,7 @@ var schema string
 // PRAGMA lines that end schema.sql.
 const (
 	applicationID = 1179798836
-	schemaVersion = 15
+	schemaVersion = 16
 )
 
 type Store struct {
@@ -223,9 +223,10 @@ func (s *Store) classify(err error) error {
 // pair.
 func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
 	v := observation(id, at, m)
-	if v == nil {
-		return false
-	}
+	return v != nil && s.buffer(sample{counters: v})
+}
+
+func (s *Store) buffer(v sample) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -235,7 +236,7 @@ func (s *Store) Accept(id string, at time.Time, m shared.Metrics) bool {
 		s.unhealthy.Store(true)
 		return false
 	}
-	s.samples = append(s.samples, *v)
+	s.samples = append(s.samples, v)
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -275,8 +276,7 @@ func (s *Store) drain() {
 var errIngestPanic = errors.New("control ingest panicked")
 
 // writeBatch commits one batch. It mostly runs in the background writer, where
-// a panic would end the whole process, native forwarding included. A panic
-// therefore costs this batch and is reported like any other failed write.
+// a panic would end the whole process. A panic therefore costs this batch and is reported like any other failed write.
 func (s *Store) writeBatch(batch []sample) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -290,7 +290,14 @@ func (s *Store) writeBatch(batch []sample) (err error) {
 // accounting depends on the interval and delta between a node's consecutive
 // reports.
 func (s *Store) applyBatch(tx *sql.Tx, batch []sample) error {
-	for _, v := range batch {
+	for _, item := range batch {
+		if item.event != nil {
+			if err := saveEvent(tx, *item.event); err != nil {
+				return err
+			}
+			continue
+		}
+		v := *item.counters
 		n, err := readNode(tx, v.id)
 		if errors.Is(err, ErrNotFound) {
 			continue

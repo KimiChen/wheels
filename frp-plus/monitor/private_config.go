@@ -9,12 +9,15 @@ func (s *Service) configLoop() {
 	defer s.wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	for {
+	for tick := 1; ; tick++ {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
 			s.refreshConfiguration()
+			if tick%30 == 0 {
+				_ = s.control.PruneEvents(s.ctx)
+			}
 		}
 	}
 }

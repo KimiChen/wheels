@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -51,19 +52,27 @@ func TestEgressReportIsPrivateAndLeavesFreshnessAlone(t *testing.T) {
 	}
 }
 
-// Both frame kinds belong to the connection that currently serves the node.
+// Every kind of frame belongs to the connection that currently serves the node.
 func TestFramesBelongToTheCurrentConnection(t *testing.T) {
 	metrics := fixture(t, "report-first").Report.Metrics
 	frames := map[string]*shared.Frame{
 		"address": {Network: &testEgress},
 		"report":  {Report: &shared.Report{Metrics: metrics}},
+		"tunnels": {FRP: &shared.FRPStatus{}},
 	}
+	db, err := control.Open(control.Config{Path: filepath.Join(t.TempDir(), "private", "control.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	for name, frame := range frames {
 		c, other := &websocket.Conn{}, &websocket.Conn{}
 		config := &control.Node{ID: "1"}
 		n := &node{config: config, conn: c}
-		s := &Service{nodes: map[string]*node{"1": n}}
-		untouched := func() bool { return n.network == (shared.NetworkSnapshot{}) && n.metrics == nil && n.lastSeen.IsZero() }
+		s := &Service{nodes: map[string]*node{"1": n}, control: db}
+		untouched := func() bool {
+			return n.network == (shared.NetworkSnapshot{}) && n.tunnels.status == nil && n.metrics == nil && n.lastSeen.IsZero()
+		}
 		// A newer session took over.
 		if s.accept(n, other, time.Now(), frame) || !untouched() {
 			t.Fatalf("%s: a replaced connection was accepted", name)

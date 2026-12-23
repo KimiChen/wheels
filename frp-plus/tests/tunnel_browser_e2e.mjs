@@ -30,91 +30,129 @@ try {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
   const navigate = (view) => page.locator(`[data-admin-view="${view}"]`).click();
   const nav = page.locator("[data-admin-view]");
+  report.stage = "public_regions";
+  await page.goto(fixture.url + "/");
+  const regions = page.locator("#node-region-filter");
+  await regions.getByRole("button", { name: /地域 东京/ }).waitFor();
+  assert.deepEqual(await regions.locator("button").allTextContents(), ["全部", "香港", "东京"]);
+  const names = page.locator("#node-list a[data-value=name]:visible");
+  assert.deepEqual(await names.allTextContents(), ["Tunnel browser fixture", "Gone node"]);
+  await regions.getByRole("button", { name: /地域 东京/ }).click();
+  assert.deepEqual(await names.allTextContents(), ["Gone node"]);
+  await page.reload();
+  await page.locator("#node-list a[data-value=name]:visible", { hasText: "Gone node" }).waitFor();
+  assert.equal(await names.count(), 1);
+  assert(!(await page.content()).includes("left-behind"));
+  await names.click();
+  await page.locator("#node-detail [data-value=region]", { hasText: "东京" }).waitFor();
+  streams = 0;
   report.stage = "dashboard";
   await page.goto(fixture.url + "/admin/#dashboard");
-  await visible("#frps-dashboard svg");
+  await visible("#tunnel-dashboard svg");
   assert.deepEqual(await nav.evaluateAll((a) => a.map((n) => n.dataset.adminView)), [
     "dashboard",
-    "frp",
+    "tunnels",
     "nodes",
   ]);
-  assert.match(await page.locator("#frps-dashboard").innerText(), /在线 frpc/);
+  assert.match(await page.locator("#tunnel-dashboard").innerText(), /已连主控的节点\s+1 \/ 2/);
   await visible("#calendar-days button");
   await layout();
   report.stage = "live_refresh";
-  // One sample a second reaches the 60-second trace: three joined points need
-  // three reads in a row.
+  // The page reads as often as the nodes report, once a second here: three
+  // joined points need three reads in a row.
   await page.waitForFunction(
-    () => (document.querySelector("#frps-dashboard .fp-rx path")?.getAttribute("d").match(/L/g) || []).length >= 2,
+    () => (document.querySelector("#tunnel-dashboard .fp-rx path")?.getAttribute("d").match(/L/g) || []).length >= 2,
   );
   assert(reads >= 3);
-  report.stage = "registry";
-  await page.locator("#frps-dashboard a").click();
-  await visible("#frp-client-events li");
-  assert.equal(await page.locator("#frp-client-events li").count(), 3);
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
-  await page.locator("#frp-aggregate-window").selectOption("6h");
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
-  const search = page.locator("#frp-live input");
-  await search.fill("fixture-client");
-  assert.equal(await page.locator("#frp-live .fp-line").count(), 1);
-  await page.locator("#frp-live .fp-line a").click();
-  report.stage = "client";
+  const lines = page.locator("#tunnel-live .fp-line"),
+    events = page.locator("#tunnel-events li"),
+    trends = () => page.waitForFunction(() => document.querySelectorAll("#tunnel-trend svg").length === 2),
+    heading = () => page.locator("#tunnel-trend h2").innerText();
+  report.stage = "regions";
+  await page.locator("#tunnel-dashboard a").click();
+  await visible("#tunnel-events li");
+  assert.deepEqual(await page.locator("#tunnel-live .fp-line a").allTextContents(), ["香港", "东京"]);
+  // Both nodes came up with their frpc, one of them left again.
+  assert.equal(await events.count(), 5);
+  await trends();
+  assert.match(await heading(), /全部地域/);
+  await page.locator("#tunnel-trend-window").selectOption("6h");
+  await trends();
+  await page.locator("#tunnel-live .fp-line a", { hasText: "香港" }).click();
+  report.stage = "region";
+  await page.locator("#tunnel-live .fp-line a", { hasText: "Tunnel browser fixture" }).waitFor();
+  assert.equal(await lines.count(), 1);
+  assert.match(page.url(), /#tunnels\/region\/hk$/);
+  await visible("#tunnel-events li");
+  assert.equal(await events.count(), 2);
+  await trends();
+  assert.match(await heading(), /地域趋势/);
+  assert.match(await lines.first().innerText(), /已连主控/);
+  await lines.first().locator("a").click();
+  report.stage = "node";
   await page.getByRole("link", { name: "browser-tcp", exact: true }).waitFor();
-  await visible("#frp-client-events li");
-  assert.equal(await page.locator("#frp-client-events li").count(), 1);
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
-  assert.match(await page.locator("#frp-aggregate h2").innerText(), /frpc/);
-  assert.match(await page.locator("#frp-live").innerText(), /browser-tcp/);
-  await page.locator("#frp-live .fp-line a").click();
-  report.stage = "proxy";
-  await visible("#frp-live .fp-entries code");
-  assert.match(await page.locator("#frp-live .fp-entries").innerText(), /tcp:\/\/127\.0\.0\.1:18080/);
-  assert.match(page.url(), /#frp\/[a-f0-9]{64}\/browser-tcp$/);
+  assert.equal(await lines.count(), 3);
+  assert.match(await lines.filter({ hasText: "broken" }).innerText(), /失败[\s\S]*port already used/);
+  const search = page.locator("#tunnel-live input");
+  await search.fill("browser");
+  assert.equal(await lines.count(), 1);
+  await visible("#tunnel-events li");
+  await trends();
+  assert.match(await heading(), /节点趋势/);
+  await lines.first().locator("a").click();
+  report.stage = "tunnel";
+  await visible("#tunnel-live .fp-entries code");
+  assert.equal(await page.locator("#tunnel-live .fp-entries code").innerText(), "tcp://hk.example.invalid:6000");
+  assert.match(page.url(), /#tunnels\/node\/1\/browser-tcp$/);
   report.stage = "history";
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
-  assert.match(await page.locator("#frp-aggregate h2").innerText(), /代理趋势/);
-  assert.match(await page.locator("#frp-aggregate").innerText(), /近似值/);
-  assert.equal(await page.locator("#frp-client-events").count(), 0);
-  await page.locator("#frp-aggregate details").first().locator("summary").click();
-  assert((await page.locator("#frp-aggregate tbody tr").count()) > 0);
-  await page.locator("#frp-aggregate details").first().locator("summary").click();
+  await trends();
+  assert.match(await heading(), /隧道趋势/);
+  assert.match(await page.locator("#tunnel-trend").innerText(), /近似值/);
+  assert.equal(await page.locator("#tunnel-events").count(), 0);
+  await page.locator("#tunnel-trend details").first().locator("summary").click();
+  assert((await page.locator("#tunnel-trend tbody tr").count()) > 0);
+  await page.locator("#tunnel-trend details").first().locator("summary").click();
   report.stage = "mobile";
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 390, height: 900 });
   await layout();
   report.stage = "window";
   const trend = (r) =>
-    r.url().includes("/frp/history?") && r.url().includes("window=7d") && r.url().includes("proxy=browser-tcp");
+    r.url().includes("/tunnels/history?") && r.url().includes("window=7d") && r.url().includes("node_id=1&tunnel=browser-tcp");
   const request = page.waitForResponse(trend);
-  await page.locator("#frp-aggregate-window").selectOption("7d");
+  await page.locator("#tunnel-trend-window").selectOption("7d");
   assert.equal((await request).status(), 200);
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
+  await trends();
   report.stage = "history_refresh";
-  // Let the actual 30 s timer refresh the trend. The proxy and the chosen
+  // Let the actual 30 s timer refresh the trend. The tunnel and the chosen
   // window must stay as they are.
   assert.equal((await page.waitForResponse(trend, { timeout: 40000 })).status(), 200);
-  await page.waitForFunction(() => document.querySelectorAll("#frp-aggregate svg").length === 2);
-  assert.equal(await page.locator("#frp-aggregate-window").inputValue(), "7d");
-  report.stage = "absent_proxy";
-  // A name without a current registration still has its page and its trend.
+  await trends();
+  assert.equal(await page.locator("#tunnel-trend-window").inputValue(), "7d");
+  report.stage = "absent_tunnel";
+  // A name the node no longer has still has its page and its trend.
   await page.evaluate(() => {
-    location.hash = location.hash.replace(/[^/]+$/, "retired-proxy");
+    location.hash = location.hash.replace(/[^/]+$/, "retired-tunnel");
   });
-  await page.getByText("此代理当前没有登记").waitFor();
+  await page.getByText("节点当前没有这条隧道").waitFor();
   await page.getByText("本时段还没有可用样本").first().waitFor();
   await page.goBack();
-  await visible("#frp-live .fp-entries code");
+  await visible("#tunnel-live .fp-entries code");
   report.stage = "back";
   await page.goBack();
-  await visible("#frp-client-events li");
-  assert.match(await page.locator("#frp-aggregate h2").innerText(), /frpc/);
+  await visible("#tunnel-events li");
+  assert.match(await heading(), /节点趋势/);
   await layout();
-  await navigate("frp");
-  await page.getByRole("link", { name: "temporary-client", exact: true }).first().waitFor();
+  await navigate("tunnels");
+  report.stage = "gone_node";
+  await page.locator("#tunnel-live .fp-line a", { hasText: "东京" }).click();
+  await page.locator("#tunnel-live .fp-line a", { hasText: "Gone node" }).click();
+  await page.getByRole("link", { name: "left-behind", exact: true }).waitFor();
+  assert.match(await page.locator("#tunnel-live").innerText(), /节点离线，显示最后一次上报/);
+  assert.match(await lines.first().innerText(), /4\.0 KiB[\s\S]*未知/);
   await layout();
   await navigate("dashboard");
-  await visible("#frps-dashboard");
+  await visible("#tunnel-dashboard svg");
   await layout();
   await page.setViewportSize({ width: 1440, height: 1000 });
   report.stage = "node_create";
@@ -123,10 +161,18 @@ try {
   const settled = reads;
   await page.waitForTimeout(2500);
   assert(reads - settled <= 1);
+  const rows = page.locator("#node-list tr:visible");
+  assert.equal(await rows.count(), 2);
+  await page.locator("#node-region").selectOption("tyo");
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.first().innerText(), /Gone node[\s\S]*东京/);
   await page.locator(".fa-onboard summary").click();
   await page.locator("#install-node").click();
+  // The dialog starts in the region the list shows.
+  assert.equal(await page.locator("#install-region").inputValue(), "tyo");
+  await page.locator("#install-region").selectOption("hk");
   assert.equal(await page.locator("#install-command").inputValue(), "");
-  assert.match(await page.locator("#install-state").innerText(), /还没有安装密钥/);
+  assert.match(await page.locator("#install-state").innerText(), /香港还没有安装密钥/);
   await page.locator("#install-generate").click();
   // The notice appears once the page has read the snapshot again and is no
   // longer busy; closing the dialog is ignored before that.
@@ -137,7 +183,7 @@ try {
     /^curl -fsSL (\S+)\/install\/agent\.sh \| sh -s -- (\S+) ([A-Za-z0-9_-]{43})$/,
   );
   assert(command && command[1] === fixture.url && command[2] === fixture.url);
-  assert.match(await page.locator("#install-state").innerText(), /安装密钥生成于/);
+  assert.match(await page.locator("#install-state").innerText(), /香港的安装密钥生成于/);
   // The machine that runs the command registers itself; this is the request
   // its install script sends.
   const registration = await fetch(fixture.url + "/agent/v1/enroll", {
@@ -146,10 +192,16 @@ try {
     body: "name=Disposable",
   });
   assert.equal(registration.status, 201);
-  const before = (await registration.text()).match(/^token=(.+)$/m)[1];
+  const answer = await registration.text();
+  assert.match(answer, /^frp_addr=hk\.example\.invalid$/m);
+  const before = answer.match(/^token=(.+)$/m)[1];
+  // A command on screen belongs to the region it was generated for.
+  await page.locator("#install-region").selectOption("tyo");
+  assert.equal(await page.locator("#install-command").inputValue(), "");
   await page.locator("#install-dialog [data-close-dialog]").click();
   // The dialog's close event, which clears the command, fires after the click returns.
   await page.waitForFunction(() => document.querySelector("#install-command").value === "");
+  await page.locator("#node-region").selectOption("");
   await page.locator("#refresh").click();
   async function oneTime() {
     await visible("#secret-token");
@@ -185,7 +237,7 @@ try {
   await page.locator("#reinstall").click();
   await page.locator("#node-panel").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#install-title").innerText(), `重新安装节点 #${number}`);
-  assert.match(await page.locator("#install-intro").innerText(), /仍是「Disposable」/);
+  assert.match(await page.locator("#install-intro").innerText(), /仍是香港的「Disposable」/);
   assert.equal(await page.locator("#install-command").inputValue(), "");
   await page.locator("#install-generate").click();
   await page.waitForFunction(() =>
@@ -219,11 +271,11 @@ try {
   await page.locator("#confirm-yes").click();
   await created.waitFor({ state: "detached" });
   report.stage = "logout";
-  await navigate("frp");
-  await visible("#frp-client-events li");
+  await navigate("tunnels");
+  await visible("#tunnel-events li");
   await page.locator("#logout").click();
   await visible("#login-panel");
-  for (const selector of ["#frp-live", "#frp-path", "#frps-dashboard", "#frp-history", "#node-list"])
+  for (const selector of ["#tunnel-live", "#tunnel-path", "#tunnel-dashboard", "#tunnel-history", "#node-list"])
     assert.equal(await page.locator(selector).textContent(), "");
   assert.equal(errors, 0);
   assert.equal(streams, 0);

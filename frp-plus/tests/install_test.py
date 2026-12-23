@@ -63,7 +63,7 @@ class Monitor(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Authorization') != 'Bearer ' + KEY:
             self.reply(401, b'')
             return
-        self.reply(201, f'id=7\ntoken={TOKEN}\nclient_id=node-7\nfrp_port=9737\nfrp_token={FRP_TOKEN}\n'.encode())
+        self.reply(201, f'id=7\ntoken={TOKEN}\nclient_id=node-7\nfrp_addr=hk.example.invalid\nfrp_port=9737\nfrp_token={FRP_TOKEN}\n'.encode())
 
 
 @unittest.skipUnless(all(TOOLS), 'sh, curl, openssl and sha256sum are required to run the install script')
@@ -128,7 +128,7 @@ class InstallTests(unittest.TestCase):
         for path in (native, plus):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(tomllib.loads(native.read_text()), {
-            'serverAddr': 'localhost', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
+            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
             'auth': {'method': 'token', 'token': FRP_TOKEN},
         })
         self.assertEqual(tomllib.loads(plus.read_text()), {

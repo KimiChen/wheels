@@ -1,0 +1,27 @@
+# /etc/systemd/system/frps.service
+[Unit]
+Description=frps
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=frps
+Group=frps
+UMask=0077
+ExecStartPre=/opt/frps/frps verify -c /opt/frps/frps.toml
+ExecStart=/opt/frps/frps -c /opt/frps/frps.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

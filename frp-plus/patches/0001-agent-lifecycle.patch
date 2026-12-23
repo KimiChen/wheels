@@ -1,0 +1,230 @@
+diff --git a/client/monitor.go b/client/monitor.go
+new file mode 100644
+--- /dev/null
++++ b/client/monitor.go
+@@ -0,0 +1,40 @@
++package client
++
++import (
++	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
++)
++
++// monitorProxies lists the configured proxies for the telemetry, together with
++// the control session they are registered through. The session is nil while
++// frpc is not signed in; the proxies are listed all the same, without a phase.
++func (svr *Service) monitorProxies() (any, []tunnels.Proxy) {
++	svr.ctlMu.RLock()
++	ctl := svr.ctl
++	svr.ctlMu.RUnlock()
++	if ctl != nil {
++		select {
++		case <-ctl.Done():
++			ctl = nil
++		default:
++		}
++	}
++	svr.cfgMu.RLock()
++	configured := svr.proxyCfgs
++	svr.cfgMu.RUnlock()
++	list := make([]tunnels.Proxy, 0, len(configured))
++	for _, cfg := range configured {
++		base := cfg.GetBaseConfig()
++		p := tunnels.Proxy{Name: base.Name, Type: base.Type}
++		if ctl != nil {
++			if status, ok := ctl.pm.GetProxyStatus(base.Name); ok {
++				p.Phase, p.Error, p.RemoteAddr = status.Phase, status.Err, status.RemoteAddr
++			}
++		}
++		list = append(list, p)
++	}
++	if ctl == nil {
++		// A nil *Control in an interface would not compare equal to nil.
++		return nil, list
++	}
++	return ctl, list
++}
+diff --git a/client/service.go b/client/service.go
+--- a/client/service.go
++++ b/client/service.go
+@@ -29,6 +29,8 @@ import (
+ 	"github.com/samber/lo"
+ 
+ 	"github.com/fatedier/frp/client/proxy"
++	agentmonitor "github.com/fatedier/frp/extension/frpmonitor/agent/service"
++	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
+ 	"github.com/fatedier/frp/pkg/auth"
+ 	"github.com/fatedier/frp/pkg/config"
+ 	"github.com/fatedier/frp/pkg/config/source"
+@@ -261,6 +263,34 @@ func (svr *Service) Run(ctx context.Context) error {
+ 		return err
+ 	}
+ 
++	// Monitoring starts before the first FRP login, and never owns the tunnel lifecycle.
++	if svr.common.Telemetry.Enabled {
++		tunnels.Enable()
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			defer func() {
++				if recover() != nil {
++					log.Warnf("frp-plus telemetry stopped after an internal failure")
++				}
++			}()
++			telemetry, err := agentmonitor.Start(svr.ctx, svr.common.Telemetry, svr.monitorProxies)
++			if err != nil {
++				log.Warnf("frp-plus telemetry initialization failed: %v", err)
++				return
++			}
++			<-svr.ctx.Done()
++			telemetry.Close()
++		}()
++		defer func() {
++			cancel(nil)
++			select {
++			case <-done:
++			case <-time.After(2 * time.Second):
++			}
++		}()
++	}
++
+ 	// set custom DNSServer
+ 	if svr.common.DNSServer != "" {
+ 		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
+diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
+--- a/cmd/frpc/sub/root.go
++++ b/cmd/frpc/sub/root.go
+@@ -29,6 +29,8 @@ import (
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/fatedier/frp/client"
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++	"github.com/fatedier/frp/extension/frpmonitor/shared/plusconfig"
+ 	"github.com/fatedier/frp/pkg/config"
+ 	"github.com/fatedier/frp/pkg/config/source"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+@@ -39,15 +41,19 @@ import (
+ )
+ 
+ var (
+-	cfgFile          string
+-	cfgDir           string
+-	showVersion      bool
+-	strictConfigMode bool
+-	allowUnsafe      []string
++	cfgFile            string
++	plusCfgFile        string
++	cfgDir             string
++	showVersion        bool
++	showMonitorVersion bool
++	strictConfigMode   bool
++	allowUnsafe        []string
+ )
+ 
+ func init() {
++	rootCmd.PersistentFlags().BoolVar(&showMonitorVersion, "monitor-version", false, "version of frp-plus and its FRP baseline")
+ 	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "./frpc.ini", "config file of frpc")
++	plusconfig.Flag(rootCmd, &plusCfgFile)
+ 	rootCmd.PersistentFlags().StringVarP(&cfgDir, "config_dir", "", "", "config directory, run one frpc service for each file in config directory")
+ 	rootCmd.PersistentFlags().BoolVarP(&showVersion, "version", "v", false, "version of frpc")
+ 	rootCmd.PersistentFlags().BoolVarP(&strictConfigMode, "strict_config", "", true, "strict config parsing mode, unknown fields will cause an errors")
+@@ -60,6 +66,10 @@ var rootCmd = &cobra.Command{
+ 	Use:   "frpc",
+ 	Short: "frpc is the client of frp (https://github.com/fatedier/frp)",
+ 	RunE: func(cmd *cobra.Command, args []string) error {
++		if showMonitorVersion {
++			fmt.Printf("frp-plus-agent %s (frp %s)\n", shared.Version, version.Full())
++			return nil
++		}
+ 		if showVersion {
+ 			fmt.Println(version.Full())
+ 			return nil
+@@ -70,6 +80,11 @@ var rootCmd = &cobra.Command{
+ 		// If cfgDir is not empty, run multiple frpc service for each config file in cfgDir.
+ 		// Note that it's only designed for testing. It's not guaranteed to be stable.
+ 		if cfgDir != "" {
++			if plusCfgFile != "" {
++				// The machine is one node, however many frpc services run on it.
++				fmt.Println("--plus-config cannot be combined with --config_dir")
++				os.Exit(1)
++			}
+ 			_ = runMultipleClients(cfgDir, unsafeFeatures)
+ 			return nil
+ 		}
+@@ -129,6 +144,11 @@ func runClient(cfgFilePath string, unsafeFeatures *security.UnsafeFeatures) erro
+ 		fmt.Printf("WARNING: ini format is deprecated and the support will be removed in the future, " +
+ 			"please use yaml/json/toml format instead!\n")
+ 	}
++	if plusCfgFile != "" {
++		if result.Common.Telemetry, err = plusconfig.LoadAgent(plusCfgFile); err != nil {
++			return err
++		}
++	}
+ 
+ 	return runClientWithAggregator(result, unsafeFeatures, cfgFilePath)
+ }
+@@ -194,6 +214,11 @@ func startServiceWithAggregator(
+ 		log.Infof("start frpc service for config file [%s] with aggregated configuration", cfgFile)
+ 		defer log.Infof("frpc service for config file [%s] stopped", cfgFile)
+ 	}
++	if cfg.Telemetry.Enabled {
++		log.Infof("frp-plus uses config file: %s", plusCfgFile)
++	} else {
++		log.Infof("frp-plus monitoring is off, --plus-config names no file")
++	}
+ 	svr, err := client.NewService(client.ServiceOptions{
+ 		Common:                 cfg,
+ 		ConfigSourceAggregator: aggregator,
+diff --git a/cmd/frpc/sub/verify.go b/cmd/frpc/sub/verify.go
+--- a/cmd/frpc/sub/verify.go
++++ b/cmd/frpc/sub/verify.go
+@@ -20,12 +20,14 @@ import (
+ 
+ 	"github.com/spf13/cobra"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/shared/plusconfig"
+ 	"github.com/fatedier/frp/pkg/config"
+ 	"github.com/fatedier/frp/pkg/config/v1/validation"
+ 	"github.com/fatedier/frp/pkg/policy/security"
+ )
+ 
+ func init() {
++	plusconfig.Flag(verifyCmd, &plusCfgFile)
+ 	rootCmd.AddCommand(verifyCmd)
+ }
+ 
+@@ -61,6 +63,13 @@ var verifyCmd = &cobra.Command{
+ 		}
+ 
+ 		fmt.Printf("frpc: the configuration file %s syntax is ok\n", cfgFile)
++		if plusCfgFile != "" {
++			if _, err := plusconfig.LoadAgent(plusCfgFile); err != nil {
++				fmt.Println(err)
++				os.Exit(1)
++			}
++			fmt.Printf("frp-plus: the configuration file %s syntax is ok\n", plusCfgFile)
++		}
+ 		return nil
+ 	},
+ }
+diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
+--- a/pkg/config/v1/client.go
++++ b/pkg/config/v1/client.go
+@@ -19,6 +19,8 @@ import (
+ 
+ 	"github.com/samber/lo"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/shared"
++
+ 	"github.com/fatedier/frp/pkg/util/util"
+ )
+ 
+@@ -30,6 +32,9 @@ type ClientConfig struct {
+ }
+ 
+ type ClientCommonConfig struct {
++	// Telemetry comes from the file of --plus-config, never from this format:
++	// a client configuration stays valid for the original frpc.
++	Telemetry shared.AgentConfig `json:"-"`
+ 	APIMetadata
+ 
+ 	Auth AuthClientConfig `json:"auth,omitempty"`

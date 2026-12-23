@@ -8,14 +8,20 @@ import (
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
+// sample is one buffered write: the traffic counters of a report, or an event.
 type sample struct {
+	counters *counterSample
+	event    *eventSample
+}
+
+type counterSample struct {
 	id          string
 	at          int64
 	boot, iface string
 	rx, tx      uint64
 }
 
-func observation(id string, at time.Time, m shared.Metrics) *sample {
+func observation(id string, at time.Time, m shared.Metrics) *counterSample {
 	if m.BootID.Quality != shared.QualityOK || m.BootID.Value == nil || *m.BootID.Value == "" ||
 		m.Iface.Quality != shared.QualityOK || m.Iface.Value == nil ||
 		m.NetRXTotal.Quality != shared.QualityOK || m.NetRXTotal.Value == nil ||
@@ -25,7 +31,7 @@ func observation(id string, at time.Time, m shared.Metrics) *sample {
 	// An empty iface is the collector's valid automatic interface selection.
 	// BootID includes the selected-interface-set hash, so topology changes still
 	// invalidate the baseline without inventing a non-empty interface label.
-	return &sample{id: id, at: at.UnixMilli(), boot: *m.BootID.Value, iface: *m.Iface.Value, rx: *m.NetRXTotal.Value, tx: *m.NetTXTotal.Value}
+	return &counterSample{id: id, at: at.UnixMilli(), boot: *m.BootID.Value, iface: *m.Iface.Value, rx: *m.NetRXTotal.Value, tx: *m.NetTXTotal.Value}
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -92,7 +98,7 @@ func addFraction(current string, delta uint64, from, to, boundary int64) string 
 	return n.Add(n, number(current)).String()
 }
 
-func (s *Store) observe(n *Node, next sample) bool {
+func (s *Store) observe(n *Node, next counterSample) bool {
 	// Duplicate/reordered reports cannot move the durable baseline backwards.
 	if n.CounterReceivedAtMS != nil && next.at <= *n.CounterReceivedAtMS {
 		return false

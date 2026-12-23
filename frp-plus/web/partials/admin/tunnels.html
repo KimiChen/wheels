@@ -1,0 +1,11 @@
+{{define "admin/tunnels.html"}}
+<section data-admin-panel="tunnels" aria-labelledby="tunnels-title" hidden>
+  <div class="fa-page-heading">
+    <div><h1 id="tunnels-title">隧道</h1><p id="tunnel-context">节点上报的隧道</p></div>
+    <button type="button" class="wsk-button wsk-secondary" data-refresh>刷新</button>
+  </div>
+  <nav id="tunnel-path" aria-label="隧道层级" class="fp-path"></nav>
+  <div id="tunnel-live"></div>
+  <div id="tunnel-history"></div>
+</section>
+{{end}}

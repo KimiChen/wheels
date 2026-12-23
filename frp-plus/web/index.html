@@ -44,7 +44,7 @@
         </section>
       </div>
       <div class="fm-toolbar" data-js-only>
-        <div id="node-group-filter" class="fm-group-filter" role="group" aria-label="按地域查看" data-js-only hidden></div>
+        <div id="node-region-filter" class="fm-region-filter" role="group" aria-label="按地域查看" data-js-only hidden></div>
         <div class="fm-list-controls">
           <button id="retry" class="wsk-icon-button fm-refresh" type="button" aria-label="刷新节点" title="刷新节点"><svg class="wsk-icon" aria-hidden="true"><use href="#refresh"/></svg></button>
         </div>
@@ -59,7 +59,7 @@
   <template id="node-template"><article class="wsk-panel fm-node-card">
     <header class="fm-card-header fm-node-identity">
       <div class="fm-card-heading"><h2><a class="fm-node-link" data-value="name"></a></h2><span class="fm-card-status" data-value="status">—</span></div>
-      <div class="fm-card-summary"><p data-value="hardware-short">系统信息待上报</p><span class="fm-card-group" data-value="groups" hidden></span></div>
+      <div class="fm-card-summary"><p data-value="hardware-short">系统信息待上报</p><span class="fm-card-region" data-value="region"></span></div>
     </header>
     <div class="wsk-progress-list fm-resource-grid">
       <div class="fm-resource"><span class="fm-resource-label">CPU</span><div class="fm-resource-usage"><strong data-value="cpu">—</strong><small data-value="cpu-capacity">—</small><progress max="100" data-meter="cpu" aria-label="CPU 使用率" hidden></progress></div></div>

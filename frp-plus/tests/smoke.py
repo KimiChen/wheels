@@ -589,8 +589,8 @@ def positive_timeout(value: str) -> float:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent", required=True, type=Path, help="native frpc / agent executable")
-    parser.add_argument("--server", required=True, type=Path, help="native frps / server executable")
+    parser.add_argument("--agent", required=True, type=Path, help="frp-plus-agent executable")
+    parser.add_argument("--server", required=True, type=Path, help="original frps executable")
     parser.add_argument("--wire", choices=("v1", "v2"), action="append", help="repeatable; defaults to both")
     parser.add_argument("--timeout", type=positive_timeout, default=30.0, help="seconds per readiness/verify check (default: 30)")
     args = parser.parse_args(argv)
@@ -599,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"{label} must be an existing executable for this host")
     for wire in dict.fromkeys(args.wire or ("v1", "v2")):
         run_wire(args.agent.resolve(), args.server.resolve(), wire, args.timeout)
-    print("PASS: native FRP baseline only; monitoring extensions are not exercised", flush=True)
+    print("PASS: forwarding baseline with the original frps; monitoring is not exercised", flush=True)
     return 0
 
 
