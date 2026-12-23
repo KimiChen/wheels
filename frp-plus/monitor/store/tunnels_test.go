@@ -134,3 +134,39 @@ func TestOversizedQueryIsRefusedWithoutDegradingStorage(t *testing.T) {
 		t.Fatal("an oversized query was reported as a storage failure", s.Status())
 	}
 }
+
+// A line has a latency while it is up. While it is down every reading names
+// the outage it belongs to, so two short ones are not taken for a long one.
+func TestLineTrendTellsOutagesApart(t *testing.T) {
+	s := openTest(t)
+	at := minute()
+	line, node := TunnelScope{Node: "8", Line: "沪日"}, TunnelScope{Node: "8"}
+	first, second := at.UnixMilli()+300, at.UnixMilli()+31700
+	for i := range 12 {
+		check := &LineCheck{LatencyMS: int64(40 + i)}
+		switch i {
+		case 1, 2, 3:
+			check = &LineCheck{DownSinceMS: first}
+		case 5, 6:
+			check = &LineCheck{DownSinceMS: second}
+		}
+		s.AcceptTunnels(line, TunnelSample{At: at.Add(time.Duration(i) * 5 * time.Second), Elapsed: 5 * time.Second, RX: 10, Check: check})
+	}
+	s.AcceptTunnels(node, TunnelSample{At: at.Add(time.Second), Elapsed: time.Second})
+	flush(t, s)
+	h, err := s.TunnelHistory(context.Background(), line, at, at.Add(time.Minute))
+	if err != nil || len(h.Points) != 1 {
+		t.Fatal(err, h)
+	}
+	ms := func(seconds int64) int64 { return at.UnixMilli() + seconds*1000 }
+	if len(h.Outages) != 2 || h.Outages[0] != (Outage{ms(5), ms(15)}) || h.Outages[1] != (Outage{ms(25), ms(30)}) {
+		t.Fatal(h.Outages)
+	}
+	// 40, 44 and 47 to 51.
+	if p := h.Points[0]; p.LatencyMS == nil || *p.LatencyMS != 47 || *p.RXBytes != "120" {
+		t.Fatal(*h.Points[0].LatencyMS, h.Points[0])
+	}
+	if h, err = s.TunnelHistory(context.Background(), node, at, at.Add(time.Minute)); err != nil || h.Outages != nil || h.Points[0].LatencyMS != nil || *h.Points[0].RXBytes != "0" {
+		t.Fatal("the line leaked into its node", err, h)
+	}
+}

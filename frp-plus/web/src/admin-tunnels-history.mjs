@@ -15,6 +15,79 @@ const eventLabels = {
   frp: { true: "连上主控", false: "断开主控" },
 };
 
+export function plot(title, series, history, window) {
+  const figure = el("figure", undefined, "wsk-panel fa-tunnel-chart"),
+    caption = el("figcaption", title);
+  const result = chart(history.points, series, {
+    window,
+    generatedAt: new Date(history.generated_at_ms).toISOString(),
+    step: history.step_seconds,
+    point: trendPoint,
+  });
+  figure.append(caption);
+  if (result.empty) {
+    figure.append(el("p", "本时段还没有可用样本。", "fa-muted"));
+    return figure;
+  }
+  const frame = chartFrame(title, series.length, {
+    gridClass: "fa-tunnel-grid",
+    seriesClass: (index) => `fa-tunnel-series-${index}`,
+  });
+  frame.description.textContent = result.summaries.join("。") + "。缺口不连线，不补零。";
+  result.paths.forEach((path, index) => drawSeries(frame.series[index], path, 1.6));
+  figure.append(
+    el("p", `0 至 ${series[0].format(result.maximum)}`, "fa-muted"),
+    frame.root,
+    el("p", `${when(Date.parse(result.start))} — ${when(history.generated_at_ms)}`, "fa-muted"),
+  );
+  for (const summary of result.summaries) figure.append(el("p", summary, "fa-muted"));
+  return figure;
+}
+export const trafficPlots = (h, window) => [
+  plot(
+    "转发速率估算",
+    [
+      {
+        name: "接收",
+        read: (p) => p.rx_bytes_per_second,
+        format: rate,
+      },
+      {
+        name: "发送",
+        read: (p) => p.tx_bytes_per_second,
+        format: rate,
+      },
+    ],
+    h,
+    window,
+  ),
+  plot(
+    "平均连接数",
+    [
+      {
+        name: "连接数",
+        read: (p) => p.connections,
+        format: (n) => Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
+      },
+    ],
+    h,
+    window,
+  ),
+];
+export function select(id, label, options, value, action) {
+  const field = el("select", null, "wsk-control");
+  field.setAttribute("aria-label", label);
+  if (id) field.id = id;
+  for (const [key, text] of options) {
+    const option = el("option", text);
+    option.value = key;
+    field.append(option);
+  }
+  field.value = value ?? "";
+  field.addEventListener("change", () => action(field.value));
+  return field;
+}
+
 // The stored side of the tunnel page: the trend of the level on screen and,
 // above a single tunnel, when its nodes went up and down.
 export function createHistoryPanel(root, { request, nodeName }) {
@@ -24,34 +97,6 @@ export function createHistoryPanel(root, { request, nodeName }) {
     node.addEventListener("click", action);
     return node;
   };
-  function plot(title, series, history, window) {
-    const figure = el("figure", undefined, "wsk-panel fa-tunnel-chart"),
-      caption = el("figcaption", title);
-    const result = chart(history.points, series, {
-      window,
-      generatedAt: new Date(history.generated_at_ms).toISOString(),
-      step: history.step_seconds,
-      point: trendPoint,
-    });
-    figure.append(caption);
-    if (result.empty) {
-      figure.append(el("p", "本时段还没有可用样本。", "fa-muted"));
-      return figure;
-    }
-    const frame = chartFrame(title, series.length, {
-      gridClass: "fa-tunnel-grid",
-      seriesClass: (index) => `fa-tunnel-series-${index}`,
-    });
-    frame.description.textContent = result.summaries.join("。") + "。缺口不连线，不补零。";
-    result.paths.forEach((path, index) => drawSeries(frame.series[index], path, 1.6));
-    figure.append(
-      el("p", `0 至 ${series[0].format(result.maximum)}`, "fa-muted"),
-      frame.root,
-      el("p", `${when(Date.parse(result.start))} — ${when(history.generated_at_ms)}`, "fa-muted"),
-    );
-    for (const summary of result.summaries) figure.append(el("p", summary, "fa-muted"));
-    return figure;
-  }
   function renderHistory(box, h, window) {
     if (h.storage.state === "disabled") {
       box.append(el("p", "没有启用历史存储。实时数据和上下线记录仍可查看。", "fa-muted"));
@@ -66,37 +111,7 @@ export function createHistoryPanel(root, { request, nodeName }) {
       ),
     );
     const plots = el("div", null, "fp-plots");
-    plots.append(
-      plot(
-        "转发速率估算",
-        [
-          {
-            name: "接收",
-            read: (p) => p.rx_bytes_per_second,
-            format: rate,
-          },
-          {
-            name: "发送",
-            read: (p) => p.tx_bytes_per_second,
-            format: rate,
-          },
-        ],
-        h,
-        window,
-      ),
-      plot(
-        "平均连接数",
-        [
-          {
-            name: "连接数",
-            read: (p) => p.connections,
-            format: (n) => Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
-          },
-        ],
-        h,
-        window,
-      ),
-    );
+    plots.append(...trafficPlots(h, window));
     box.append(plots);
     const partial = h.points.filter((p) => p.quality === "partial").length,
       unknown = h.points.filter((p) => p.quality === "unknown").length;
@@ -181,19 +196,6 @@ export function createHistoryPanel(root, { request, nodeName }) {
       if (!cursor) sessions.replaceChildren(el("h2", "上下线记录"));
       sessions.append(el("p", "上下线记录暂不可用，可刷新重试。", "fp-coverage"));
     }
-  }
-  function select(id, label, options, value, action) {
-    const field = el("select", null, "wsk-control");
-    field.setAttribute("aria-label", label);
-    field.id = id;
-    for (const [key, text] of options) {
-      const option = el("option", text);
-      option.value = key;
-      field.append(option);
-    }
-    field.value = value ?? "";
-    field.addEventListener("change", () => action(field.value));
-    return field;
   }
   const aggregate = el("section", null, "wsk-panel fp-section");
   aggregate.id = "tunnel-trend";

@@ -40,7 +40,7 @@ func TestStaticMIMEIgnoresHostMappings(t *testing.T) {
 
 func TestStaticAllowlist(t *testing.T) {
 	h := Handler()
-	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-tunnels-history.mjs", "/src/admin-tunnels.mjs", "/src/admin-tunnels-data.mjs", "/src/admin-ports.mjs", "/src/admin-lines.mjs", "/src/admin-lines-data.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
+	for _, path := range []string{"/", "/index.html", "/admin/", "/assets/admin.css", "/src/admin.mjs", "/src/admin-data.mjs", "/src/admin-tunnels-history.mjs", "/src/admin-tunnels.mjs", "/src/admin-tunnels-data.mjs", "/src/admin-ports.mjs", "/src/admin-lines.mjs", "/src/admin-lines-data.mjs", "/src/admin-lines-history.mjs", "/src/admin-overview.mjs", "/src/admin-directory.mjs", "/src/admin-editor.mjs", "/assets/style.css", "/src/app.mjs", "/src/home-data.mjs", "/src/connection-status.mjs", "/src/history-data.mjs", "/src/history-transport.mjs", "/src/history-view.mjs"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {

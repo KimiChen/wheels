@@ -275,6 +275,50 @@ func (s *Service) recordTunnels(n *node, now time.Time, elapsed time.Duration) {
 		}
 		s.store.AcceptTunnels(store.TunnelScope{Node: id, Tunnel: v.Name}, sample)
 	}
+	for _, l := range s.cfg.Lines {
+		for i, h := range l.Hops {
+			if strconv.FormatInt(h.Node, 10) == id {
+				s.recordLine(n, now, elapsed, l, i)
+			}
+		}
+	}
+}
+
+// recordLine stores what one hop passes on for a line, and how it sees the end
+// of it. Ports of other lines through the same machine lead elsewhere or have
+// the number of another region.
+func (s *Service) recordLine(n *node, now time.Time, elapsed time.Duration, l shared.LineConfig, hop int) {
+	region, _ := s.regionConfig(l.Region)
+	next := l.Addr
+	if next == "" {
+		next = region.ServerAddr
+	}
+	if hop+1 < len(l.Hops) {
+		next = l.Hops[hop+1].Addr
+	}
+	sample, found := store.TunnelSample{At: now, Elapsed: elapsed}, false
+	for _, f := range n.tunnels.status.Forwards {
+		if number := shared.PortRegion(f.Port); f.Target != next || f.Port == region.ServerPort || number != 0 && number != region.Number {
+			continue
+		}
+		found = true
+		r := n.tunnels.rates[forwardKey(f.Port)]
+		sample.RX, sample.TX = sample.RX+r.rx*elapsed.Seconds(), sample.TX+r.tx*elapsed.Seconds()
+		sample.Connections += float64(f.Connections)
+	}
+	for _, c := range n.tunnels.status.Checks {
+		if c.Target != next || c.Port != region.ServerPort || c.SinceMS == 0 {
+			continue
+		}
+		found = true
+		sample.Check = &store.LineCheck{LatencyMS: c.LatencyMS}
+		if c.Error != "" {
+			sample.Check = &store.LineCheck{DownSinceMS: c.SinceMS}
+		}
+	}
+	if found {
+		s.store.AcceptTunnels(store.TunnelScope{Node: n.config.ID, Line: l.Name}, sample)
+	}
 }
 
 func tunnelSample(now time.Time, elapsed time.Duration, sum *tunnelSum) store.TunnelSample {
@@ -344,8 +388,8 @@ type storageInfo struct {
 }
 
 type tunnelParams struct {
-	region, node, tunnel, cursor, window string
-	limit                                int
+	region, node, tunnel, line, cursor, window string
+	limit                                      int
 }
 
 var errQuery = errors.New("invalid query")
@@ -371,6 +415,8 @@ func (s *Service) tunnelQuery(r *http.Request, allowed ...string) (tunnelParams,
 			p.node, ok = v, validNodeID(v)
 		case "tunnel":
 			p.tunnel, ok = v, shared.ValidTunnelName(v)
+		case "line":
+			p.line, ok = v, shared.ValidTunnelName(v)
 		case "cursor":
 			p.cursor, ok = v, validNodeID(v)
 		case "window":
@@ -384,8 +430,8 @@ func (s *Service) tunnelQuery(r *http.Request, allowed ...string) (tunnelParams,
 			return p, errQuery
 		}
 	}
-	// A tunnel is only known under its node, and a node has one region.
-	if p.tunnel != "" && p.node == "" || p.node != "" && p.region != "" {
+	// Tunnels and lines are only known under a node, and a node has one region.
+	if (p.tunnel != "" || p.line != "") && p.node == "" || p.tunnel != "" && p.line != "" || p.node != "" && p.region != "" {
 		return p, errQuery
 	}
 	return p, nil
@@ -425,14 +471,14 @@ func (s *Service) handleTunnelAdmin(w http.ResponseWriter, r *http.Request, path
 		adminJSON(w, 200, page)
 		return true
 	}
-	q, err := s.tunnelQuery(r, "region", "node_id", "tunnel", "window")
+	q, err := s.tunnelQuery(r, "region", "node_id", "tunnel", "line", "window")
 	if err != nil {
 		http.Error(w, "invalid query", http.StatusBadRequest)
 		return true
 	}
 	trend := store.TunnelTrend{StepSeconds: 60, Points: []store.TunnelPoint{}}
 	if s.store != nil {
-		trend, err = s.store.TunnelHistory(ctx, store.TunnelScope{Region: q.region, Node: q.node, Tunnel: q.tunnel}, now.Add(-shared.HistoryWindows[q.window].Span), now)
+		trend, err = s.store.TunnelHistory(ctx, store.TunnelScope{Region: q.region, Node: q.node, Tunnel: q.tunnel, Line: q.line}, now.Add(-shared.HistoryWindows[q.window].Span), now)
 		if err != nil {
 			http.Error(w, "history unavailable", http.StatusServiceUnavailable)
 			return true

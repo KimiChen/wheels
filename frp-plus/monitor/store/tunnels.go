@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,12 +15,17 @@ import (
 
 // TunnelScope names one trend: all tunnels, those of one region, those of one
 // node, or a single tunnel of a node. A tunnel is known by its name under its
-// node, so taking it down and up again continues the same trend.
-type TunnelScope struct{ Region, Node, Tunnel string }
+// node, so taking it down and up again continues the same trend. With Line it
+// is what a node passes on for that line, and how it sees the line's end.
+type TunnelScope struct{ Region, Node, Tunnel, Line string }
 
 // id turns the scope into a label of fixed length: tunnel names are free text.
 func (v TunnelScope) id() string {
-	hash := sha256.Sum256([]byte(v.Region + "\x00" + v.Node + "\x00" + v.Tunnel))
+	text := v.Region + "\x00" + v.Node + "\x00" + v.Tunnel
+	if v.Line != "" {
+		text += "\x00" + v.Line
+	}
+	hash := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(hash[:])
 }
 
@@ -34,6 +40,18 @@ type TunnelSample struct {
 	// Partial marks a sum that a node of the scope is missing from, because
 	// that node has just connected.
 	Partial bool
+	// Check is the last look at the end of a line, nil where nobody looks.
+	Check *LineCheck
+}
+
+// LineCheck is either a latency or, while the line is down, since when.
+type LineCheck struct{ LatencyMS, DownSinceMS int64 }
+
+// Outage is a time in which the end of a line did not answer. It ends with the
+// last reading that said so.
+type Outage struct {
+	FromMS int64 `json:"from_ms"`
+	ToMS   int64 `json:"to_ms"`
 }
 
 type TunnelPoint struct {
@@ -48,18 +66,21 @@ type TunnelPoint struct {
 	TXBytes         *string  `json:"tx_bytes"`
 	RXRate          *float64 `json:"rx_bytes_per_second"`
 	TXRate          *float64 `json:"tx_bytes_per_second"`
+	LatencyMS       *float64 `json:"latency_ms,omitempty"`
 }
 
 type TunnelTrend struct {
 	StepSeconds int64         `json:"step_seconds"`
 	Points      []TunnelPoint `json:"points"`
+	// Outages are in order of time, and only a line has them.
+	Outages []Outage `json:"outages,omitempty"`
 }
 
 // tunnelMetric is the stored name prefix of every trend series.
 const tunnelMetric = "frpmonitor_tunnel_"
 
 // tunnelSeries is the number of series consumeTunnels writes per scope.
-const tunnelSeries = 6
+const tunnelSeries = 8
 
 // fullCoverage is the part of a bucket that counts as all of it. Readings are
 // seconds apart and rarely fall on the edge of a bucket, so the time they
@@ -91,6 +112,13 @@ func (s *Store) consumeTunnels(v tunnelReading) {
 			add("partial", 1)
 		}
 	}
+	if c := v.Check; c != nil && c.DownSinceMS != 0 {
+		// The value names the outage, so readings that belong together are found
+		// again. Whole seconds, because the storage keeps about 15 digits.
+		add("down", float64(c.DownSinceMS/1000))
+	} else if c != nil {
+		add("latency", float64(c.LatencyMS))
+	}
 	if len(s.rows) >= 512 {
 		_ = s.persist(false)
 	}
@@ -104,6 +132,7 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 	count := int((last.Sub(first) + step - 1) / step)
 	rx, tx := make([]float64, count), make([]float64, count)
 	means, partial := make([]Field, count), make([]bool, count)
+	latencies, outages := make([]Field, count), map[float64]*Outage{}
 	for i := range count {
 		out.Points = append(out.Points, TunnelPoint{AtMS: first.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown"})
 	}
@@ -123,6 +152,14 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 			means[i].add(value)
 		case "partial":
 			partial[i] = true
+		case "latency":
+			latencies[i].add(value)
+		case "down":
+			if o := outages[value]; o == nil {
+				outages[value] = &Outage{at, at}
+			} else {
+				o.FromMS, o.ToMS = min(o.FromMS, at), max(o.ToMS, at)
+			}
 		}
 		return nil
 	}, tag{name: "tunnel_scope", value: scope.id()})
@@ -130,10 +167,17 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 		return out, err
 	}
 	number := func(v float64) *string { x := strconv.FormatFloat(v, 'f', 0, 64); return &x }
+	for _, o := range outages {
+		out.Outages = append(out.Outages, *o)
+	}
+	slices.SortFunc(out.Outages, func(a, b Outage) int { return int(a.FromMS - b.FromMS) })
 	for i := range out.Points {
 		p := &out.Points[i]
 		if means[i].Samples > 0 {
 			p.Connections = &means[i].Value
+		}
+		if latencies[i].Samples > 0 {
+			p.LatencyMS = &latencies[i].Value
 		}
 		if p.Samples == 0 || p.CoverageSeconds <= 0 {
 			continue

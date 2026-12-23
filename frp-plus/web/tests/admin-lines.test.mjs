@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {linePlan, linePorts, machineConfigs, lineEntries} from "../src/admin-lines-data.mjs";
+import {linePlan, linePorts, machineConfigs, lineEntries, outageList} from "../src/admin-lines-data.mjs";
 
 // Two front machines share out six lines, as it is planned: five through a
 // machine near the frps, and one whose frps stands on the exchange itself.
@@ -101,6 +101,12 @@ test("machines start from nothing, lose a line, and keep what was written by han
   const manual = snapshot(change(shanghai, {forwards: [...shanghai.frp.forwards, forward(8080, "203.0.113.5")], checks: [...shanghai.frp.checks, check("203.0.113.5")]}), japan, america);
   assert.deepEqual(machineConfigs(manual, chosen()), []);
   assert.match(machineConfigs(manual, chosen({"沪台": []}))[0].text, /\[\[forwards\]\]\ntarget = "203\.0\.113\.5"\nports = \[8080\]\ncheck = 9737$/);
+});
+
+test("outages are listed from the latest, and one that has not ended is marked", () => {
+  const at = 1790000000000, seen = outageList({generated_at_ms: at, outages: [{from_ms: at - 900000, to_ms: at - 600000}, {from_ms: at - 60000, to_ms: at - 5000}]});
+  assert.deepEqual(seen, {total: 355000, list: [{from: at - 60000, to: at - 5000, open: true}, {from: at - 900000, to: at - 600000, open: false}]});
+  assert.deepEqual(outageList({generated_at_ms: at}), {total: 0, list: []});
 });
 
 test("a tunnel names the line as an entry only when every hop passes its port on", () => {

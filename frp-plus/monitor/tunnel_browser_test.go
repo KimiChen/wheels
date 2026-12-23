@@ -72,6 +72,17 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 			}
 		}
 	}
+	// The short line was down for a minute, five minutes ago.
+	for i := range 60 {
+		at := now.Add(-time.Duration(60-i) * 10 * time.Second)
+		check := &store.LineCheck{LatencyMS: int64(40 + i%7)}
+		if i >= 30 && i < 37 {
+			check = &store.LineCheck{DownSinceMS: now.Add(-5 * time.Minute).UnixMilli()}
+		}
+		if !s.store.AcceptTunnels(store.TunnelScope{Node: "1", Line: "Short line"}, store.TunnelSample{At: at, Elapsed: 10 * time.Second, RX: 50000, TX: 90000, Connections: 2, Check: check}) {
+			t.Fatal("cannot seed the line")
+		}
+	}
 	if err = s.store.Flush(ctx); err != nil {
 		t.Fatal("history fixture flush failed")
 	}

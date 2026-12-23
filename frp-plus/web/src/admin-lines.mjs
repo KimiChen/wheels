@@ -1,5 +1,6 @@
 import {linePlan, linePorts, machineConfigs, hostText} from "./admin-lines-data.mjs";
 import {elapsed, rate, volume} from "./admin-tunnels-data.mjs";
+import {createLineHistory} from "./admin-lines-history.mjs";
 import {el} from "./format.mjs";
 
 const names = tunnels => [...new Set(tunnels.map(item => item.node))]
@@ -63,7 +64,7 @@ function choices(changed) {
   }};
 }
 
-export function createLineView(root, {copy}) {
+export function createLineView(root, {copy, request}) {
   const cards = new Map();
   let snapshot = null;
   const output = el("div", null, "fp-configs"), generate = el("button", "生成配置", "wsk-button fa-primary");
@@ -83,9 +84,9 @@ export function createLineView(root, {copy}) {
     }), el("p", "加到文件末尾，用 frp-plus-agent verify 检查通过后重启节点服务，先改离主控近的机器。重启会断开经过这台机器的全部线路。", "fp-caption"));
   });
   function card(name) {
-    const section = el("section", null, "wsk-panel fp-section"), live = el("div"), choice = choices(() => output.replaceChildren());
-    section.append(live, choice.root);
-    cards.set(name, {section, live, choice});
+    const section = el("section", null, "wsk-panel fp-section"), live = el("div"), choice = choices(() => output.replaceChildren()), history = createLineHistory(name, {request});
+    section.append(live, history.root, choice.root);
+    cards.set(name, {section, live, choice, history});
     return cards.get(name);
   }
   return {
@@ -97,17 +98,18 @@ export function createLineView(root, {copy}) {
       }
       const now = Date.parse(snapshot.generated_at);
       const sections = snapshot.lines.map(line => {
-        const plan = linePlan(line, snapshot), {section, live, choice} = cards.get(line.name) ?? card(line.name);
+        const plan = linePlan(line, snapshot), {section, live, choice, history} = cards.get(line.name) ?? card(line.name);
         const heading = el("div", null, "fa-panel-heading"), badge = el("span", plan.health.text, `wsk-badge wsk-${plan.health.state}`);
         heading.append(el("h2", line.name), badge);
         live.replaceChildren(heading, chain(plan), table(plan), el("p", [plan.health.since ? `当前状态已持续 ${elapsed(plan.health.since, now)}。` : "", "流量和连接数取自第一跳，从它的节点程序启动时算起，不计入隧道合计。连接数不含 UDP。"].join(""), "fp-caption"));
-        choice.update(plan);
+        choice.update(plan); history.update(plan);
         return section;
       });
       // Moving a card would close its list, so the page only changes with the configuration.
       const wanted = [...sections, configs];
       if (wanted.length !== root.children.length || wanted.some((section, index) => root.children[index] !== section)) root.replaceChildren(...wanted);
     },
-    clear() { snapshot = null; cards.clear(); output.replaceChildren(); root.replaceChildren(); },
+    refresh() { for (const {history} of cards.values()) history.refresh(); },
+    clear() { snapshot = null; for (const {history} of cards.values()) history.stop(); cards.clear(); output.replaceChildren(); root.replaceChildren(); },
   };
 }

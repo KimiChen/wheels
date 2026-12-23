@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
+	"github.com/fatedier/frp/extension/frpmonitor/monitor/store"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
 )
@@ -258,6 +259,7 @@ func TestTunnelQueriesArePrivateReadOnlyAndStrict(t *testing.T) {
 	for _, path := range []string{"tunnels/history?region=HK", "tunnels/history?window=30d", "tunnels/history?window=1h&window=6h",
 		"tunnels/history?node_id=x", "tunnels/history?client_key=1", "tunnels/history?tunnel=web", "tunnels/history?region=hk&node_id=1",
 		"tunnels/history?node_id=1&tunnel=", "tunnels/history?node_id=1&tunnel=" + strings.Repeat("n", 257),
+		"tunnels/history?line=x", "tunnels/history?region=hk&line=x", "tunnels/history?node_id=1&tunnel=web&line=x", "events?node_id=1&line=x",
 		"events?cursor=bad", "events?limit=-1", "events?limit=201", "events?tunnel=web", "events?window=1h"} {
 		expectStatus(t, adminRequest(t, s, "GET", "/api/admin/v1/"+path, "", cookie, "", nil), 400)
 	}
@@ -361,6 +363,33 @@ func TestForwardsStayOutOfTheTotals(t *testing.T) {
 	}
 	if len(view.Lines) != 2 || view.Lines[0].Region != "tyo" || view.Lines[0].Addr != "192.0.2.2" || view.Lines[1].Addr != "192.0.2.30" || !slices.Equal(view.Lines[0].Hops, []adminHop{{"1", "192.0.2.10"}, {"7", "192.0.2.20"}}) {
 		t.Fatalf("%+v", view.Lines)
+	}
+	// Node 1 stands in front of both lines, but its forwards only lead to the
+	// next hop of the first one. The other line has no check either.
+	flushStore(t, s)
+	history := func(line string) store.TunnelTrend {
+		h, err := s.store.TunnelHistory(context.Background(), store.TunnelScope{Node: "1", Line: line}, time.Now().Add(-time.Minute), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	moved, latency := "", 0.0
+	for _, p := range history("private-line").Points {
+		if p.RXBytes != nil && *p.RXBytes != "0" {
+			moved = *p.RXBytes
+		}
+		if p.LatencyMS != nil {
+			latency = *p.LatencyMS
+		}
+	}
+	if moved != "4000" || latency != 45 {
+		t.Fatal(moved, latency)
+	}
+	for _, p := range history("private-end").Points {
+		if p.RXBytes != nil || p.LatencyMS != nil {
+			t.Fatalf("%+v", p)
+		}
 	}
 	public, _ := json.Marshal(s.snapshot(time.Now()))
 	for _, private := range []string{"22018", "192.0.2.", "private-line"} {

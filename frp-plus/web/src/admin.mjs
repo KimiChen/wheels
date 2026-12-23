@@ -21,7 +21,7 @@ let settingsNeedsReload = false;
 let reinstall = null;
 const acknowledgedSettings = new Map();
 const tunnels = createTunnelView({request: client.request});
-const lines = createLineView($("line-list"), {copy: copyConfig});
+const lines = createLineView($("line-list"), {copy: copyConfig, request: client.request});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -503,7 +503,7 @@ $("secret-copy").addEventListener("click", async () => {
   catch { $("secret-token").focus(); $("secret-token").select(); notice("浏览器不允许自动复制，请复制已选中的令牌。", "error"); }
 });
 $("refresh").addEventListener("click", () => refreshNodes());
-for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { tunnels.refresh(); void refreshNodes(); });
+for (const button of document.querySelectorAll("[data-refresh]")) button.addEventListener("click", () => { tunnels.refresh(); lines.refresh(); void refreshNodes(); });
 for (const button of document.querySelectorAll("#install-node, [data-install-node]")) button.addEventListener("click", () => openInstall());
 for (const button of document.querySelectorAll("[data-node-filter]")) button.addEventListener("click", () => openNodeFilter(button.dataset.nodeFilter));
 for (const button of document.querySelectorAll("[data-directory-filter]")) button.addEventListener("click", () => { $("node-filter").value = button.dataset.directoryFilter; filterNodes(); });

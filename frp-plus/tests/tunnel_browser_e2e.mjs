@@ -165,10 +165,20 @@ try {
   const long = line("Long line"),
     configs = page.locator("#line-list textarea");
   assert.match(await long.innerText(), /Gone node 离线[\s\S]*Gone node 没有转发；Tunnel browser fixture 转给了 192\.0\.2\.2，应为 hk\.example\.invalid/);
-  await short.locator("summary").click();
+  const history = short.locator("details", { hasText: "历史趋势" });
+  await history.locator("summary").first().click();
+  await history.getByText(/中断 1 次，共 1 分 0 秒/).waitFor();
+  assert.equal(await history.locator("figure svg").count(), 3);
+  assert.match(await history.innerText(), /到主控的延迟[\s\S]*最近有效值 4\d ms/);
+  const week = page.waitForResponse((r) => r.url().includes("node_id=1&line=Short+line&window=7d"));
+  await history.getByLabel("趋势时段").selectOption("7d");
+  assert.equal((await week).status(), 200);
+  await history.getByText(/中断 1 次/).waitFor();
+  await layout();
+  await short.locator("summary", { hasText: "选择端口" }).click();
   assert(await short.getByRole("checkbox", { name: /6000 · Gone node/ }).isChecked());
   // Without that port the long line asks for nothing, and the short one works.
-  await long.locator("summary").click();
+  await long.locator("summary", { hasText: "选择端口" }).click();
   await long.getByRole("checkbox", { name: /6000/ }).uncheck();
   const generate = page.getByRole("button", { name: "生成配置" }).last();
   await generate.click();

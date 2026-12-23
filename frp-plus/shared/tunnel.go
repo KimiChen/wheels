@@ -90,6 +90,15 @@ type Tunnel struct {
 	TXBytes uint64 `json:"tx_bytes"`
 }
 
+// PortRegion is the number of the region a public port belongs to, 0 for a port
+// outside of the scheme.
+func PortRegion(port int) int {
+	if number := port/1000 - 20; number >= 1 && number <= 9 {
+		return number
+	}
+	return 0
+}
+
 // ValidTunnelName tells whether a tunnel can be reported and asked for. frpc
 // lets its owner choose any name.
 func ValidTunnelName(name string) bool { return printable(name, MaxTunnelName, false) }

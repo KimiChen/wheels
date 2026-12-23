@@ -110,4 +110,11 @@ export function lineEntries(tunnel, regionID, snapshot) {
     .map(plan => `${tunnel.type}://${hostText(plan.hops[0].addr)}:${port}（${plan.name}）`);
 }
 
+// The outages of a trend, the latest first. A reading comes with every report,
+// so one that is not older than the slowest pace still goes on.
+export function outageList(history) {
+  const list = (history.outages ?? []).map(({from_ms: from, to_ms: to}) => ({from, to, open: history.generated_at_ms - to < 90000}));
+  return {list: list.toReversed(), total: list.reduce((sum, item) => sum + item.to - item.from, 0)};
+}
+
 export const hostText = address => address.includes(":") ? `[${address}]` : address;
