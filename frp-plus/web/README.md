@@ -52,7 +52,7 @@
 | `admin/tunnels.html` | 隧道的四层视图、趋势与上下线记录 |
 | `admin/login-panel.html`、`admin/sidebar.html` | 登录面板与管理导航 |
 | `admin/install-dialog.html`、`admin/credential-result.html` | 接入和重装命令、一次性凭据展示 |
-| `admin/node-panel.html`、`admin/admin-node-row.html` | 节点编辑弹窗与目录行模板 |
+| `admin/node-panel.html`、`admin/admin-node-row.html` | 节点编辑弹窗（含隧道端口）与目录行模板 |
 
 `handler.go` 在启动时解析嵌入的模板，组合三页并缓存结果。浏览器首次响应即包含完整 DOM。
 `events.go` 是公开事件流的发送函数：占用并发名额，立刻发首帧，之后按给定的间隔发送，写超时 5 秒。

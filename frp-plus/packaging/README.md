@@ -44,7 +44,9 @@ systemctl daemon-reload
 systemctl enable --now frps.service
 ```
 
-配置从 [frps.example.toml](frps.example.toml) 开始，每个地域用 `openssl rand -hex 32` 生成自己的 token；服务单元取自 [frps.service.example](frps.service.example)。防火墙开放 `bindPort` 和登记过的业务端口。
+配置从 [frps.example.toml](frps.example.toml) 开始，每个地域用 `openssl rand -hex 32` 生成自己的 token；`allowPorts` 改成该地域自己的一千个[隧道端口](../README.md#隧道端口)；服务单元取自 [frps.service.example](frps.service.example)。防火墙开放 `bindPort` 和 `allowPorts` 的范围。
+
+改 `allowPorts` 要重启 frps，该地域的隧道断开几秒后自动恢复。范围之外的隧道重启后会被拒绝，先把它们换到新端口再改。
 
 - 主控不需要域名证书、443 端口、数据库和备份。`frps.toml` 另存一份即可。
 - 原生 Dashboard 和 `metricsServer` 默认关闭，frp-plus 不需要它们。要用时保持回环监听，设置独立的端口和凭据。
@@ -59,7 +61,7 @@ systemctl enable --now frps.service
 其他私有子目录。拒绝目录穿越、运行文件冲突和外部路径。初始化不创建历史目录，
 启动后才由内嵌 TSDB 建立，无需额外进程。
 
-地域写在单独的文件里，从 [regions.example.toml](regions.example.toml) 复制到仓库外，填入每个地域 frps 的地址、端口和 token，权限设为 0600：
+地域写在单独的文件里，从 [regions.example.toml](regions.example.toml) 复制到仓库外，填入每个地域的编号和 frps 的地址、端口、token，权限设为 0600：
 
 ```sh
 python3 share/scripts/ops.py init --directory /opt/frp-plus --regions /secure/input/regions.toml

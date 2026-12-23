@@ -30,9 +30,10 @@ githubClientSecret = "OAUTH_APP_CLIENT_SECRET"
 githubCallbackURL = "https://status.example.invalid/api/admin/v1/auth/github/callback"
 githubAdminIDs = [123456789] # 占位值，须替换
 
-# 每个地域一段，1–64 个，页面按这里的顺序排列。
+# 每个地域一段，1–9 个，页面按这里的顺序排列。
 [[regions]]
 id = "hk" # 保存在每个节点上，定下后不要改
+number = 1 # 1–9，不能重复；管理页按它推算节点的隧道端口
 name = "香港"
 serverAddr = "hk.example.invalid" # 该地域 frps 的域名或 IP，不带端口
 serverPort = 9737
@@ -224,7 +225,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `enrollment_at` 是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
+| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at` 是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
 | `POST /api/admin/v1/enrollment` | `{region}`，生成该地域的安装密钥并替换旧的，返回一次性明文 `{token}` |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
