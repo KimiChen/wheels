@@ -329,6 +329,22 @@ func TestCheckReachesTheEndOfTheLine(t *testing.T) {
 	}
 }
 
+// The name of the next hop is still being looked up when the program starts.
+// That is no outage of the line, and must not be reported as one.
+func TestLineToANameStartsWithoutAnOutage(t *testing.T) {
+	control := freePort(t)
+	frps(t, at("127.0.0.1", control))
+	Start(t.Context(), []shared.ForwardConfig{{Listen: hops[0], Target: "localhost", Ports: []int{freePort(t)}, Check: control}})
+	var first shared.LineCheck
+	for first.SinceMS == 0 {
+		_, checks := Report()
+		first = checks[0]
+	}
+	if first.Error != "" {
+		t.Fatal(first.Error)
+	}
+}
+
 func TestLastKnownAddressSurvivesAFailedLookup(t *testing.T) {
 	h := &nextHop{host: "localhost"}
 	if _, err := h.dial("udp", 9); err == nil {

@@ -58,7 +58,7 @@ var active atomic.Pointer[forwarder]
 func Start(ctx context.Context, configs []shared.ForwardConfig) {
 	f := &forwarder{}
 	for _, c := range configs {
-		next := &nextHop{host: c.Target}
+		next := &nextHop{host: c.Target, tried: make(chan struct{})}
 		next.start(ctx)
 		if c.Check != 0 {
 			line := &check{next: next, result: shared.LineCheck{Target: c.Target, Port: c.Check}}
@@ -111,6 +111,13 @@ func (c *check) last() shared.LineCheck {
 }
 
 func (c *check) run(ctx context.Context) {
+	// Until the name has been looked up once, a missing address says nothing
+	// about the line.
+	select {
+	case <-ctx.Done():
+		return
+	case <-c.next.tried:
+	}
 	for {
 		wait := checkInterval
 		if !c.once(ctx) {
@@ -170,19 +177,25 @@ func (c *check) handshake(ctx context.Context) (time.Duration, error) {
 type nextHop struct {
 	host    string
 	address atomic.Pointer[netip.Addr]
+	// tried is closed when the first lookup has ended, well or not.
+	tried chan struct{}
 }
 
 func (h *nextHop) start(ctx context.Context) {
 	if ip, err := netip.ParseAddr(h.host); err == nil {
 		h.address.Store(&ip)
+		close(h.tried)
 		return
 	}
 	go func() {
-		for {
+		for first := true; ; first = false {
 			wait := lookupInterval
 			if err := h.lookup(ctx); err != nil {
 				log.Warnf("frp-plus cannot look up the next hop: %v", err)
 				wait = retryInterval
+			}
+			if first {
+				close(h.tried)
 			}
 			select {
 			case <-ctx.Done():
