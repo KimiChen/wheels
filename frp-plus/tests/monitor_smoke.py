@@ -191,14 +191,12 @@ def run(agent: Path, original_frps: Path, overview: Path, timeout: float, histor
             raise SmokeFailure("optional history state mismatch")
         if not history and (folder / "data/history").exists():
             raise SmokeFailure("disabled history created a TSDB directory")
-        # Linux automatic-interface samples establish a durable baseline; macOS
-        # intentionally exposes unsupported network fields.
-        if api.node().get("metrics", {}).get("net_rx_total", {}).get("quality") == "ok":
-            def baseline():
-                with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:
-                    row = database.execute("SELECT counter_interface,counter_rx_bytes FROM nodes WHERE id=1").fetchone()
-                    return row is not None and row[0] == "" and row[1] is not None
-            wait_for("automatic-interface counter baseline", baseline, (frps, server, client), timeout)
+        # Samples of the automatic interface selection establish a durable baseline.
+        def baseline():
+            with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:
+                row = database.execute("SELECT counter_interface,counter_rx_bytes FROM nodes WHERE id=1").fetchone()
+                return row is not None and row[0] == "" and row[1] is not None
+        wait_for("automatic-interface counter baseline", baseline, (frps, server, client), timeout)
 
         def frp_connected():
             with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True)) as database:

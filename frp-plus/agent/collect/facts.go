@@ -15,6 +15,10 @@ func (c *Collector) Facts() shared.Facts {
 	if !c.deps.supported {
 		return f
 	}
+	if c.deps.mac != nil {
+		c.macFacts(&f)
+		return f
+	}
 	f.Hostname = textField(c.deps.read("/proc/sys/kernel/hostname"))
 	f.Kernel = textField(c.deps.read("/proc/sys/kernel/osrelease"))
 	arch := c.deps.arch

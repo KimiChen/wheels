@@ -1,8 +1,9 @@
 #!/bin/sh
-# Installs frp-plus-agent on a Linux machine with systemd and registers the
-# machine as a node of the monitor the script was downloaded from. The admin
-# page shows the full command. Its installation key also decides the region,
-# and with it the frps the node connects its tunnels to:
+# Installs frp-plus-agent on a Linux machine with systemd or on a Mac with Apple
+# silicon, and registers the machine as a node of the monitor the script was
+# downloaded from. The admin page shows the full command, the same for both. Its
+# installation key also decides the region, and with it the frps the node
+# connects its tunnels to:
 #
 #   curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- https://monitor.example.invalid <installation key>
 #
@@ -31,20 +32,28 @@ main() {
     # Program and configuration share this directory. The directory and the
     # program belong to root, so the service cannot replace its own program; only
     # the two configuration files, which hold the tokens, belong to the service
-    # user.
+    # user, and on a Mac the logs.
     home=$root/opt/frp-plus-agent
-    unit=$root/etc/systemd/system/frp-plus-agent.service
-    # The node keeps a user and a directory of its own, so it can share a
-    # machine with an frps.
-    user=frp-plus-agent
-
-    [ "$(uname -s)" = Linux ] || fail "only Linux is supported"
+    system=$(uname -s)
+    case "$system" in
+        Linux) unit=$root/etc/systemd/system/frp-plus-agent.service ;;
+        Darwin) unit=$root/Library/LaunchDaemons/frp-plus-agent.plist ;;
+        *) fail "only Linux and macOS are supported" ;;
+    esac
 
     if [ "${1:-}" = uninstall ]; then
         [ "$(id -u)" = 0 ] || fail "run this as root, or write 'sudo sh' instead of 'sh' in the command"
-        systemctl disable --now frp-plus-agent.service 2>/dev/null || true
-        rm -f "$unit"
-        systemctl daemon-reload
+        if [ "$system" = Darwin ]; then
+            launchctl bootout system/frp-plus-agent 2>/dev/null || true
+            # The command can return before the agent has exited, and launchd
+            # refuses to load the service again until then.
+            while launchctl print system/frp-plus-agent >/dev/null 2>&1; do sleep 1; done
+            rm -f "$unit"
+        else
+            systemctl disable --now frp-plus-agent.service 2>/dev/null || true
+            rm -f "$unit"
+            systemctl daemon-reload
+        fi
         rm -rf "$home"
         echo "frp-plus-agent is removed. Its node stays in the admin page: generate a reinstall command there to bring it back, or delete it."
         return
@@ -68,14 +77,29 @@ main() {
         return
     fi
 
-    case "$(uname -m)" in
-        x86_64 | amd64) binary=frp-plus-agent-linux-amd64 ;;
-        aarch64 | arm64) binary=frp-plus-agent-linux-arm64 ;;
-        *) fail "unsupported processor: $(uname -m)" ;;
-    esac
     # Everything that can fail on this machine is checked before the monitor is
     # asked to register it, so a failed run leaves no node behind.
-    for tool in curl sha256sum systemctl useradd; do
+    if [ "$system" = Darwin ]; then
+        # uname -m answers x86_64 in a terminal that runs under Rosetta.
+        [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || fail "only Macs with Apple silicon are supported"
+        version=$(sw_vers -productVersion)
+        [ "${version%%.*}" -ge 15 ] || fail "macOS 15 or later is required, this is $version"
+        # The service runs as the person who installs it. Creating a user of its
+        # own can need a permission in the system settings.
+        user=${SUDO_USER:-root}
+        [ "$user" != root ] || fail "run the command as the user the agent should run as; it asks for sudo by itself"
+        binary=frp-plus-agent-darwin-arm64 owner=$user sha256="shasum -a 256" tools="curl shasum launchctl"
+    else
+        case "$(uname -m)" in
+            x86_64 | amd64) binary=frp-plus-agent-linux-amd64 ;;
+            aarch64 | arm64) binary=frp-plus-agent-linux-arm64 ;;
+            *) fail "unsupported processor: $(uname -m)" ;;
+        esac
+        # The node keeps a user of its own, so it can share a machine with an frps.
+        user=frp-plus-agent
+        owner=$user:$user sha256=sha256sum tools="curl sha256sum systemctl useradd"
+    fi
+    for tool in $tools; do
         command -v "$tool" >/dev/null || fail "$tool is required"
     done
     # Running the command twice would register the machine as a second node.
@@ -92,9 +116,10 @@ main() {
     # The checksums come from the same address as the program: they catch a
     # damaged download, and TLS is what authenticates both.
     grep " $binary\$" "$work/SHA256SUMS" >"$work/sum" || fail "the monitor does not offer $binary"
-    (cd "$work" && sha256sum -c sum >/dev/null) || fail "the downloaded program is damaged"
+    (cd "$work" && $sha256 -c sum >/dev/null) || fail "the downloaded program is damaged"
 
-    id "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
+    [ "$system" = Darwin ] || id "$user" >/dev/null 2>&1 ||
+        useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
     install -d -m 755 "$home"
     install -m 755 "$work/$binary" "$home/frp-plus-agent"
 
@@ -122,11 +147,23 @@ loginFailExit = false
 auth.method = "token"
 auth.token = "$frp_token"
 EOF
-    chown "$user:$user" "$home/frpc.toml" "$home/frp-plus-agent.toml"
+    chown "$owner" "$home/frpc.toml" "$home/frp-plus-agent.toml"
 
+    mkdir -p "$(dirname "$unit")"
+    if [ "$system" = Darwin ]; then
+        launchd_service
+        check="launchctl print system/frp-plus-agent (logs: $home/logs)"
+    else
+        systemd_service
+        check="systemctl status frp-plus-agent"
+    fi
+    echo "frp-plus-agent is installed as node $(field id) and shows up in the admin page within a few seconds."
+    echo "Check it with: $check"
+}
+
+systemd_service() {
     # The agent keeps the host's view of mounts and network, so the unit adds
     # no filesystem sandbox: one would change what the agent measures.
-    mkdir -p "$(dirname "$unit")"
     cat >"$unit" <<EOF
 [Unit]
 Description=FRP Plus agent
@@ -158,8 +195,69 @@ EOF
     chmod 644 "$unit"
     systemctl daemon-reload
     systemctl enable --now frp-plus-agent.service
-    echo "frp-plus-agent is installed as node $(field id) and shows up in the admin page within a few seconds."
-    echo "Check it with: systemctl status frp-plus-agent"
+}
+
+launchd_service() {
+    # launchd keeps no log, so frpc writes its own and starts a new file each day.
+    # What the program prints before it has read its configuration goes to
+    # launchd.log.
+    mkdir "$home/logs"
+    chown "$owner" "$home/logs"
+    cat >>"$home/frpc.toml" <<EOF
+log.to = "$home/logs/frp-plus-agent.log"
+log.maxDays = 7
+EOF
+    # A daemon runs from the start of the machine, before anyone signs in, and
+    # may reach the local network without asking. Interactive only means that
+    # macOS does not slow the tunnels down as background work.
+    cat >"$unit" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>frp-plus-agent</string>
+    <key>UserName</key>
+    <string>$user</string>
+    <key>Umask</key>
+    <string>077</string>
+    <key>WorkingDirectory</key>
+    <string>$home</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$home/frp-plus-agent</string>
+        <string>-c</string>
+        <string>$home/frpc.toml</string>
+        <string>--plus-config</string>
+        <string>$home/frp-plus-agent.toml</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ExitTimeOut</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>65536</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>$home/logs/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>$home/logs/launchd.log</string>
+</dict>
+</plist>
+EOF
+    chmod 644 "$unit"
+    # A service that was once disabled stays so across installations.
+    launchctl enable system/frp-plus-agent
+    launchctl bootstrap system "$unit"
 }
 
 fail() {

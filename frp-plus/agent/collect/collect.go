@@ -1,4 +1,4 @@
-// Package collect samples Linux kernel counters without spawning per-sample workers.
+// Package collect samples Linux and macOS kernel counters without spawning per-sample workers.
 // Its arithmetic and filtering follow the pinned reference documented in README.md;
 // the implementation is independently written for the monitor quality contract.
 // Algorithm/reference attribution: monitor-probe/agent at
@@ -34,11 +34,13 @@ type Config struct {
 
 type diskStat struct{ Blocks, Bfree, Frsize, Bsize uint64 }
 type dependencies struct {
-	read      func(string) (string, error)
-	readDir   func(string) ([]string, error)
-	exists    func(string) (bool, error)
-	statvfs   func(string) (diskStat, error)
-	now       func() time.Time
+	read    func(string) (string, error)
+	readDir func(string) ([]string, error)
+	exists  func(string) (bool, error)
+	statvfs func(string) (diskStat, error)
+	now     func() time.Time
+	// mac is nil on Linux, which is read through the files above.
+	mac       *macCalls
 	supported bool
 	arch      string
 }
@@ -157,7 +159,7 @@ func nativeDependencies() dependencies {
 			return false, nil
 		}
 		return err == nil, err
-	}, statvfs: nativeStatvfs, now: time.Now, supported: nativeSupported, arch: runtime.GOARCH}
+	}, statvfs: nativeStatvfs, now: time.Now, mac: nativeMac, supported: nativeSupported, arch: runtime.GOARCH}
 }
 
 func (c *Collector) Metrics() shared.Metrics {
@@ -165,6 +167,10 @@ func (c *Collector) Metrics() shared.Metrics {
 	defer c.mu.Unlock()
 	m := emptyMetrics()
 	if !c.deps.supported {
+		return m
+	}
+	if c.deps.mac != nil {
+		c.macMetrics(&m)
 		return m
 	}
 	m.CPU = c.cpuMetric()
@@ -193,6 +199,11 @@ func (c *Collector) cpuMetric() shared.Field[float64] {
 	if err != nil {
 		return unavailable[float64]()
 	}
+	return c.cpuBusy(current)
+}
+
+// cpuBusy compares a reading with the previous one and keeps it as the next baseline.
+func (c *Collector) cpuBusy(current cpuReading) shared.Field[float64] {
 	previous := c.cpu
 	c.cpu = &current
 	if previous == nil {
@@ -236,7 +247,14 @@ func (c *Collector) diskMetrics() (shared.Field[uint64], shared.Field[uint64]) {
 		return bad, bad
 	}
 	mounts, err := parseMounts(text)
-	if err != nil || len(mounts) == 0 {
+	if err != nil {
+		return bad, bad
+	}
+	return c.diskTotals(mounts)
+}
+func (c *Collector) diskTotals(mounts []string) (shared.Field[uint64], shared.Field[uint64]) {
+	bad := unavailable[uint64]()
+	if len(mounts) == 0 {
 		return bad, bad
 	}
 	var total, used uint64

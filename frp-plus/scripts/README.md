@@ -21,10 +21,10 @@ python3 scripts/frp.py package
 | --- | --- |
 | `prepare` | 严格校验锁文件，获取并核验上游 annotated tag 和 Commit，在临时目录应用补丁和映射扩展，成功后发布源码树 |
 | `test` | 重新 prepare，运行 `pkg/config/...`、`pkg/msg/...`、`pkg/util/...`、`pkg/metrics/...`、`client/...`（含 Proxy/Visitor）、`cmd/frpc/sub/...` 和所有 `extension/frpmonitor/...` 本机 Go 测试；不运行 Docker/e2e |
-| `build` | 重新 prepare，构建原生 frpc Dashboard，再构建 Linux amd64 和 arm64 两套二进制（各含 agent、overview 两个程序） |
+| `build` | 重新 prepare，构建原生 frpc Dashboard，再构建 Linux amd64、Linux arm64 和 macOS arm64 三套二进制（各含 agent、overview 两个程序） |
 | `build --native` | 使用本机 OS/架构，供本地 smoke；支持 macOS/Linux amd64/arm64 |
 | `build --target linux/amd64` | 只构建指定目标；可重复 `--target`，不能与 `--native` 同用 |
-| `package` | 重新完成两个 Linux 目标的构建，为每个目标生成一个汇总机的 tar.gz，及外部 `SHA256SUMS` |
+| `package` | 重新完成三个目标的构建，为两种 Linux 架构各生成一个汇总机的 tar.gz，及外部 `SHA256SUMS`。macOS 只取节点程序 |
 
 ## 配置与路径
 
@@ -52,6 +52,7 @@ python3 scripts/frp.py package
 .cache/web-assets/               原生 Dashboard 编译结果缓存
 dist/linux-amd64/               frp-plus-agent、frp-plus-overview、BUILD.json
 dist/linux-arm64/               同上
+dist/darwin-arm64/              同上，发布包只用其中的 frp-plus-agent
 dist/<本机OS>-<本机架构>/         --native 产物
 ```
 
@@ -87,7 +88,7 @@ dist/<本机OS>-<本机架构>/         --native 产物
   多架构构建也可能只完成前一个目标；应以命令退出码和最终 JSON 为成功依据，
   不将失败后残留目录当作本轮成功产物。
 
-发布包顶层是 `frp-plus-overview`、`install/` 和 `share/`，解压后就是汇总机的安装目录。其余文件都在 `share/`，保持仓库里的相对路径：`BUILD.json`、锁文件、许可证、部署说明、校验清单，以及 `OVERVIEW_FILES` 列明的初始化和备份脚本、控制库 SQL、地域和 frps 示例、反代模板。`install/` 是节点的下载目录，由汇总机的反向代理对外提供：安装脚本 `agent.sh`（源码在 `packaging/install-agent.sh`）、两种架构的 `frp-plus-agent` 和它们的 `SHA256SUMS`，两个架构的包里这个目录内容相同。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
+发布包顶层是 `frp-plus-overview`、`install/` 和 `share/`，解压后就是汇总机的安装目录。其余文件都在 `share/`，保持仓库里的相对路径：`BUILD.json`、锁文件、许可证、部署说明、校验清单，以及 `OVERVIEW_FILES` 列明的初始化和备份脚本、控制库 SQL、地域和 frps 示例、反代模板。`install/` 是节点的下载目录，由汇总机的反向代理对外提供：安装脚本 `agent.sh`（源码在 `packaging/install-agent.sh`）、Linux 两种架构和 macOS arm64 的 `frp-plus-agent`，以及它们的 `SHA256SUMS`，两个架构的包里这个目录内容相同。构建不会打包 `.env`、本地运行数据、上游临时树或 npm 依赖。`package` 失败时不能沿用残留发布包。
 
 ## 离线脚本测试
 

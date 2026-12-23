@@ -24,7 +24,7 @@
 - `0004` 从 frps 注册表和代理生命周期采集连接、字节及事件，保留原生 Dashboard、指标端点和 wire protocol。
 - `0005` 提供离线主控备份与恢复命令。
 
-扩展提供 Linux 主机采集、节点凭据、独立监听的网页和 API、GitHub OAuth
+扩展提供 Linux 和 macOS 主机采集、节点凭据、独立监听的网页和 API、GitHub OAuth
 管理入口及独立的只读地域汇总服务。
 
 上游使用 [github.com/fatedier/yamux v0.3.1](https://github.com/fatedier/yamux/tree/v0.3.1)

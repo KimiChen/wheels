@@ -6,6 +6,8 @@ import "syscall"
 
 const nativeSupported = true
 
+var nativeMac *macCalls
+
 func nativeStatvfs(path string) (diskStat, error) {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(path, &stat); err != nil {

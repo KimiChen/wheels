@@ -26,6 +26,7 @@ test("homepage cards show concise OS versions and architectures without virtuali
     ["Alpine Linux v3.20", "x86_64", "Alpine 3.20 · x86_64"],
     ["Alpine 3.20", "x86_64", "Alpine 3.20 · x86_64"],
     ["Arch Linux", "x86_64", "Arch Linux · x86_64"],
+    ["macOS 15.6", "arm64", "macOS 15.6 · arm64"],
   ]) {
     const hardware = {os: ok(os), arch: ok(arch), virt: ok("qemu")};
     assert.equal(cardHardwareText(hardware), expected);

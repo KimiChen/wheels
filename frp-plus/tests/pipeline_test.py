@@ -249,7 +249,7 @@ class PipelineTests(unittest.TestCase):
         (self.root / ".env").write_text("PRIVATE_KEY=do-not-package\n")
         pipeline.output.mkdir()
         dirs = []
-        for target in ("linux/amd64", "linux/arm64"):
+        for target in frp.NODE_TARGETS:
             directory = pipeline.output / target.replace("/", "-")
             directory.mkdir()
             for name in frp.BINARY_NAMES:
@@ -265,7 +265,7 @@ class PipelineTests(unittest.TestCase):
         names = [f"frp-plus-overview-v1.2.3-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
         self.assertEqual([Path(path).name for path in first["packages"]], names)
         self.assertEqual([line.split("  ")[1] for line in Path(first["checksums"]).read_text().splitlines()], names)
-        agents = {"install/frp-plus-agent-linux-amd64", "install/frp-plus-agent-linux-arm64"}
+        agents = {"install/frp-plus-agent-linux-amd64", "install/frp-plus-agent-linux-arm64", "install/frp-plus-agent-darwin-arm64"}
         fixture = b"public operations fixture\n"
         for index, package in enumerate(first["packages"]):
             target, program = ("linux/amd64", "linux/arm64")[index], "frp-plus-overview"
@@ -278,11 +278,11 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(members[program], f"fixture {program} {target}".encode())
             self.assertEqual({name for name in members if name.startswith("install/")}, {"install/agent.sh", "install/SHA256SUMS"} | agents)
             self.assertEqual(members["install/agent.sh"], fixture)
-            for agent in ("linux/amd64", "linux/arm64"):
+            for agent in frp.NODE_TARGETS:
                 name = "frp-plus-agent-" + agent.replace("/", "-")
                 self.assertEqual(members["install/" + name], f"fixture frp-plus-agent {agent}".encode())
                 self.assertIn(f"{hashlib.sha256(members['install/' + name]).hexdigest()}  {name}\n", members["install/SHA256SUMS"].decode())
-            self.assertEqual(len(members["install/SHA256SUMS"].decode().splitlines()), 2)
+            self.assertEqual(len(members["install/SHA256SUMS"].decode().splitlines()), 3)
             self.assertEqual({name for name, mode in modes.items() if mode == 0o755}, {program} | agents)
             for name in ("packaging/README.md", *frp.OVERVIEW_FILES):
                 self.assertEqual(members["share/" + name], fixture)

@@ -315,10 +315,10 @@ func TestNativeContract(t *testing.T) {
 	}
 	if !nativeSupported {
 		if m.CPU.Quality != shared.QualityUnsupported || f.Hostname.Quality != shared.QualityUnsupported {
-			t.Fatal("non-Linux needs explicit unsupported fields")
+			t.Fatal("other platforms need explicit unsupported fields")
 		}
 	} else if m.CPU.Quality != shared.QualityWarmingUp || m.MemTotal.Value == nil {
-		t.Fatal("Linux native smoke collection failed")
+		t.Fatal("native smoke collection failed")
 	}
 }
 

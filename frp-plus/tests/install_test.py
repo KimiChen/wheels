@@ -1,20 +1,23 @@
 """Run the node install script against a stand-in monitor.
 
-The script needs root, systemd and Linux. Here the commands that touch the
-system (id, uname, useradd, chown, systemctl, sudo) are replaced by recorders on
-PATH and FRP_PLUS_ROOT points the script at a temporary directory, so every
-other step runs for real: the downloads over verified TLS, the checksum, the
-registration request and the files it writes.
+The script needs root, and systemd or launchd. Here the commands that touch the
+system (id, uname, useradd, chown, systemctl, launchctl, sudo) are replaced by
+recorders on PATH and FRP_PLUS_ROOT points the script at a temporary directory,
+so every other step runs for real: the downloads over verified TLS, the
+checksum, the registration request and the files it writes. The stand-ins also
+decide which system the script sees, so both halves run on either.
 """
 import hashlib
 import http.server
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 
@@ -36,7 +39,22 @@ STUBS = {
     'useradd': 'echo "useradd $*" >>"$STUB_LOG"\n',
     'chown': 'echo "chown $*" >>"$STUB_LOG"\n',
     'systemctl': 'echo "systemctl $*" >>"$STUB_LOG"\n',
-    'sudo': 'echo "sudo $*" >>"$STUB_LOG"\nSTUB_UID=0 exec "$@"\n',
+    'sudo': 'echo "sudo $*" >>"$STUB_LOG"\nSTUB_UID=0 SUDO_USER=alex exec "$@"\n',
+}
+MAC_BINARY = 'frp-plus-agent-darwin-arm64'
+MAC_STUBS = {
+    # A terminal under Rosetta names the wrong processor.
+    'uname': 'case "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; -n) echo mac-01.local ;; esac\n',
+    'sysctl': '[ "$*" = "-n hw.optional.arm64" ] && [ -z "${STUB_INTEL:-}" ] && echo 1\n',
+    'sw_vers': 'echo "${STUB_MACOS:-15.6}"\n',
+    # Like launchd, the stand-in still knows a stopped service for a moment.
+    'launchctl': """echo "launchctl $*" >>"$STUB_LOG"
+case "$1" in
+    bootstrap) [ ! -e "$STUB_LOG.loaded" ] && touch "$STUB_LOG.loaded" ;;
+    bootout) [ -e "$STUB_LOG.loaded" ] && touch "$STUB_LOG.stopping" ;;
+    print) [ -e "$STUB_LOG.loaded" ] && if [ -e "$STUB_LOG.stopping" ]; then rm "$STUB_LOG.stopping" "$STUB_LOG.loaded"; fi ;;
+esac
+""",
 }
 
 
@@ -66,8 +84,9 @@ class Monitor(http.server.BaseHTTPRequestHandler):
         self.reply(201, f'id=7\ntoken={TOKEN}\nclient_id=node-7\nfrp_addr=hk.example.invalid\nfrp_port=9737\nfrp_token={FRP_TOKEN}\n'.encode())
 
 
-@unittest.skipUnless(all(TOOLS), 'sh, curl, openssl and sha256sum are required to run the install script')
-class InstallTests(unittest.TestCase):
+class InstallCase(unittest.TestCase):
+    binary, stubs, unit_path = BINARY, STUBS, 'etc/systemd/system/frp-plus-agent.service'
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='frp-plus-install-')
         self.addCleanup(self.temporary.cleanup)
@@ -75,12 +94,12 @@ class InstallTests(unittest.TestCase):
         self.target = self.root / 'target'
         self.home = self.target / 'opt/frp-plus-agent'
         self.program = self.home / 'frp-plus-agent'
-        self.unit = self.target / 'etc/systemd/system/frp-plus-agent.service'
+        self.unit = self.target / self.unit_path
         self.log = self.root / 'commands.log'
         self.log.write_text('')
         stubs = self.root / 'stubs'
         stubs.mkdir()
-        for name, body in STUBS.items():
+        for name, body in self.stubs.items():
             (stubs / name).write_text('#!/bin/sh\n' + body)
             (stubs / name).chmod(0o755)
         self.certificate, key = self.root / 'certificate.pem', self.root / 'key.pem'
@@ -93,9 +112,9 @@ class InstallTests(unittest.TestCase):
         self.monitor.socket = tls.wrap_socket(self.monitor.socket, server_side=True)
         self.agent = Path(AGENT).read_bytes() if AGENT else b'#!/bin/sh\nexit 0\n'
         self.monitor.files = {
-            '/install/' + BINARY: self.agent,
+            '/install/' + self.binary: self.agent,
             '/install/agent.sh': SCRIPT.read_bytes(),
-            '/install/SHA256SUMS': f'{hashlib.sha256(self.agent).hexdigest()}  {BINARY}\n'.encode(),
+            '/install/SHA256SUMS': f'{hashlib.sha256(self.agent).hexdigest()}  {self.binary}\n'.encode(),
         }
         self.monitor.downloads, self.monitor.registrations = [], []
         thread = threading.Thread(target=self.monitor.serve_forever, daemon=True)
@@ -116,6 +135,9 @@ class InstallTests(unittest.TestCase):
     def commands(self):
         return self.log.read_text().splitlines()
 
+
+@unittest.skipUnless(all(TOOLS), 'sh, curl, openssl and sha256sum are required to run the install script')
+class InstallTests(InstallCase):
     def test_install_registers_the_machine_and_starts_its_service(self):
         installed = self.script(self.address, KEY)
         self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -232,6 +254,116 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.unit.exists())
         self.assertNotIn('systemctl', self.log.read_text())
         self.assertEqual(self.script(self.address, KEY).returncode, 0)
+
+
+@unittest.skipUnless(all(TOOLS[:3]) and shutil.which('shasum'), 'sh, curl, openssl and shasum are required to run the install script')
+class MacInstallTests(InstallCase):
+    binary, stubs, unit_path = MAC_BINARY, {**STUBS, **MAC_STUBS}, 'Library/LaunchDaemons/frp-plus-agent.plist'
+
+    def install(self, key=KEY, **environment):
+        """Run the command as people do, without root."""
+        return self.script(self.address, key, STUB_UID='501', **environment)
+
+    def test_install_uninstall_and_reinstall(self):
+        installed = self.install()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertIn('node 7', installed.stdout)
+        self.assertIn('launchctl print', installed.stdout)
+        self.assertEqual(self.monitor.registrations, [('/agent/v1/enroll', 'Bearer ' + KEY, 'name=mac-01.local')])
+        self.assertIn('/install/' + MAC_BINARY, self.monitor.downloads)
+
+        logs = self.home / 'logs'
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frpc.toml', 'frp-plus-agent.toml', 'logs'})
+        native, plus = self.home / 'frpc.toml', self.home / 'frp-plus-agent.toml'
+        for path, mode in ((self.home, 0o755), (self.program, 0o755), (native, 0o600), (plus, 0o600), (logs, 0o700), (self.unit, 0o644)):
+            self.assertEqual(path.stat().st_mode & 0o777, mode, path)
+        self.assertEqual(self.program.read_bytes(), self.agent)
+        self.assertEqual(tomllib.loads(native.read_text()), {
+            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
+            'auth': {'method': 'token', 'token': FRP_TOKEN},
+            'log': {'to': str(logs / 'frp-plus-agent.log'), 'maxDays': 7},
+        })
+        self.assertEqual(tomllib.loads(plus.read_text()), {
+            'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws', 'token': TOKEN,
+        })
+        service = plistlib.loads(self.unit.read_bytes())
+        self.assertEqual(service, {
+            'Label': 'frp-plus-agent', 'UserName': 'alex', 'Umask': '077', 'WorkingDirectory': str(self.home),
+            'ProgramArguments': [str(self.program), '-c', str(native), '--plus-config', str(plus)],
+            'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False}, 'ExitTimeOut': 10, 'ProcessType': 'Interactive',
+            'SoftResourceLimits': {'NumberOfFiles': 65536},
+            'StandardOutPath': str(logs / 'launchd.log'), 'StandardErrorPath': str(logs / 'launchd.log'),
+        })
+        self.assertEqual(self.commands(), [
+            f'sudo sh -s -- {self.address} {KEY}',
+            # The person who installs runs the service. The directory and the program stay with root.
+            f'chown alex {native} {plus}',
+            f'chown alex {logs}',
+            'launchctl enable system/frp-plus-agent',
+            f'launchctl bootstrap system {self.unit}',
+        ])
+        if AGENT:
+            self.check_service(service, logs)
+
+        again = self.install()
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn('already installed', again.stderr)
+        self.assertEqual(len(self.monitor.registrations), 1)
+
+        # A reinstall may follow at once, so the removal waits until launchd has let go of the service.
+        before = len(self.commands())
+        removed = self.script('uninstall')
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(self.unit.exists() or self.home.exists())
+        self.assertEqual(self.commands()[before:], ['launchctl bootout system/frp-plus-agent', *['launchctl print system/frp-plus-agent'] * 2])
+        back = self.install()
+        self.assertEqual(back.returncode, 0, back.stderr)
+        self.assertTrue(self.unit.exists() and native.exists())
+        # Removing what is not there is no failure.
+        self.assertEqual([self.script('uninstall').returncode for _ in range(2)], [0, 0])
+
+    def check_service(self, service, logs):
+        """The real program accepts the files, logs where they say and leaves within the time launchd gives it."""
+        checked = subprocess.run([service['ProgramArguments'][0], 'verify', *service['ProgramArguments'][1:]],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual(checked.stdout.count('syntax is ok'), 2)
+        with subprocess.Popen(service['ProgramArguments'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as agent:
+            deadline = time.monotonic() + 15
+            while not (logs / 'frp-plus-agent.log').exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            agent.terminate()
+            agent.wait(service['ExitTimeOut'])
+        self.assertTrue((logs / 'frp-plus-agent.log').read_text())
+
+    def test_a_mac_that_cannot_run_the_agent_is_refused_before_it_is_registered(self):
+        for environment, message in (
+            ({'STUB_INTEL': '1'}, 'Apple silicon'),
+            ({'STUB_MACOS': '14.7.1'}, 'macOS 15 or later'),
+            # Without sudo there is no user to run the service as.
+            ({'STUB_UID': '0'}, 'as the user'),
+        ):
+            with self.subTest(environment=environment):
+                refused = self.script(self.address, KEY, **{'STUB_UID': '501', **environment})
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(message, refused.stderr)
+        self.assertNotIn('/install/' + MAC_BINARY, self.monitor.downloads)
+        self.monitor.files['/install/SHA256SUMS'] = f'{"0" * 64}  {MAC_BINARY}\n'.encode()
+        damaged = self.install()
+        self.assertNotEqual(damaged.returncode, 0)
+        self.assertIn('damaged', damaged.stderr)
+        self.assertEqual(self.monitor.registrations, [])
+        self.assertFalse(self.home.exists() or self.unit.exists())
+        self.assertNotIn('launchctl', self.log.read_text())
+
+    def test_a_refused_registration_leaves_no_service(self):
+        refused = self.install('w' * 43)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('401', refused.stderr)
+        self.assertEqual([path.name for path in self.home.iterdir()], ['frp-plus-agent'])
+        self.assertFalse(self.unit.exists())
+        self.assertNotIn('launchctl', self.log.read_text())
+        self.assertEqual(self.install().returncode, 0)
 
 
 if __name__ == '__main__':

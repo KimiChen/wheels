@@ -1,13 +1,13 @@
 # 发布与恢复
 
-`python3 scripts/frp.py package` 为 Linux amd64/arm64 各生成一个发布包 `frp-plus-overview-<版本>-linux-<架构>.tar.gz`，用在汇总机上。节点不需要发布包，从汇总机下载；主控使用官方 frps。装好后的汇总机目录是：
+`python3 scripts/frp.py package` 为 Linux amd64/arm64 各生成一个发布包 `frp-plus-overview-<版本>-linux-<架构>.tar.gz`，用在汇总机上。节点不需要发布包，Linux 和 Mac 都从汇总机下载；主控使用官方 frps。装好后的汇总机目录是：
 
 ```
 /opt/frp-plus/
 ├── frp-plus-overview        汇总机程序
 ├── frp-plus-overview.toml   配置，初始化时生成
 ├── data/                    控制库和历史，初始化时生成
-├── install/                 给节点下载的安装脚本和两种架构的 frp-plus-agent
+├── install/                 给节点下载的安装脚本和三种 frp-plus-agent（Linux 两种架构、macOS arm64）
 └── share/                   其余文件
 ```
 
@@ -104,7 +104,7 @@ GitHub callback 使用公开 HTTPS 地址，节点使用 `wss://status.example.i
 | 节点注册 | 每 IP 每分钟 6 次，允许 5 次突发。每台机器从自己的地址注册，正常接入碰不到 |
 
 模板的 `location /install/` 把发布包的 `install` 目录作为静态文件提供，默认指向 `/opt/frp-plus/install/`，
-发布包解压到别处时改 `alias`。目录里只有安装脚本、两种架构的节点程序和校验和，不含凭据；nginx 的运行用户要能读它。
+发布包解压到别处时改 `alias`。目录里只有安装脚本、三种节点程序和校验和，不含凭据；nginx 的运行用户要能读它。
 
 模板对 `/api/public/` 和 `/events/public` 开启 gzip。这两处每次应答都是整份公开快照，一个公开节点约 1.5 KB，
 压缩后整份快照约为原来的五分之一。事件流关闭了代理缓冲，nginx 逐帧压缩并立即发出，不会攒帧。
@@ -127,13 +127,13 @@ Debian、Ubuntu 自带的 `nginx.conf` 在 `http` 块里开了 gzip，模板因�
 
 ## 节点接入
 
-节点不需要发布包，也不需要 Python。在汇总机的管理页“节点管理 → 接入节点”选择地域、生成安装命令，在要接入的 Linux 机器上执行：
+节点不需要发布包，也不需要 Python。在汇总机的管理页“节点管理 → 接入节点”选择地域、生成安装命令，在要接入的 Linux 机器或 Mac 上执行，两者用同一条命令：
 
 ```sh
 curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://status.example.invalid <安装密钥>
 ```
 
-上例域名是占位符，管理页生成的命令已带汇总机的地址和该地域的安装密钥。脚本（源码 [install-agent.sh](install-agent.sh)）依次做下面几步。
+上例域名是占位符，管理页生成的命令已带汇总机的地址和该地域的安装密钥。脚本（源码 [install-agent.sh](install-agent.sh)）依次做下面几步，以 Linux 为例，Mac 的不同之处见[在 Mac 上](#在-mac-上)。
 
 命令里没有 `sudo`：用 root 执行时不需要它。普通用户执行时，脚本自己通过 `sudo` 重新运行，按提示输入密码即可；这时系统可能提示 `sudo: unable to resolve host …`，意思是那台机器的主机名没有写进 `/etc/hosts`，不影响安装。
 
@@ -160,9 +160,30 @@ curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://st
 前提和脚本不处理的情况：
 
 - 主控的 `frps.toml` 要用 token 认证。地域的地址、端口、token 取自汇总机配置，写错时节点能上报但连不上主控，管理页显示“未连主控”；改正配置后还要改已装节点的 `frpc.toml`。
-- 只支持带 systemd 的 Linux。证书按系统 CA 校验，脚本不跳过验证；汇总机使用私有 CA 时，先把 CA 加入节点的系统信任库再执行安装命令。
+- 只支持带 systemd 的 Linux，以及 Apple 芯片、macOS 15 起的 Mac。证书按系统 CA 校验，脚本不跳过验证；汇总机使用私有 CA 时，先把 CA 加入节点的系统信任库再执行安装命令。
 - 安装密钥在命令行上，执行期间本机其他用户能在进程列表里看到，也会留在 shell 历史里。
 - 新节点默认公开，名称是主机名。不适合公开的主机名在安装前改掉，或装好后立即在节点详情里处理。
+
+### 在 Mac 上
+
+安装、卸载和重装的命令与 Linux 相同，程序和配置同样在 `/opt/frp-plus-agent/`。用平时的用户执行，脚本自己请求 `sudo`；直接以 root 执行会被拒绝，因为脚本要知道用谁的身份运行。
+
+| 项目 | Mac 上的做法 |
+|---|---|
+| 运行身份 | 执行安装命令的那个用户。两份配置（0600）和日志目录归这个用户，目录和程序归 root。不新建系统用户，因为 macOS 可能为此要求在系统设置里授权 |
+| 服务 | `/Library/LaunchDaemons/frp-plus-agent.plist`，开机就运行，不用等人登录；异常退出后自动重启 |
+| 改隧道 | 直接编辑 `frpc.toml`，不用 `sudo`，然后 `sudo launchctl kickstart -k system/frp-plus-agent` 重启 |
+| 查看状态 | `launchctl print system/frp-plus-agent` |
+| 日志 | `/opt/frp-plus-agent/logs/frp-plus-agent.log`，每天换一个文件，留 7 天。配置写错等启动失败的原因在同目录的 `launchd.log` |
+| 卸载 | `curl -fsSL https://status.example.invalid/install/agent.sh \| sudo sh -s -- uninstall`，等服务完全停下后才删除文件，之后可以立即重装 |
+
+使用者需要知道的几点：
+
+- 节点程序能读到这个用户的文件，这个用户运行的其他程序也能读到两份令牌。删掉这个用户后节点无法启动，要用另一个用户卸载再重装。
+- 装好后 macOS 会提示新增了后台项目。在“系统设置 → 通用 → 登录项与扩展”里关掉它，节点就会离线。
+- Mac 睡眠时节点离线、隧道中断，唤醒后自动恢复。要一直在线的机器需关闭自动睡眠。
+- 开了 FileVault 的 Mac 重启后，要先有人输入密码解锁磁盘，节点才会启动。
+- 脚本在服务启动那一步失败时，节点已经登记，配置也已写好。先卸载，再用重装命令装回同一个节点。
 
 ## systemd
 
@@ -171,7 +192,7 @@ curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://st
 汇总机程序使用专用无登录用户 `frp-plus`，将发布包解压到root持有且运行用户不可写的
 `/opt/frp-plus`，配置也在这里，归 root，运行用户只能通过用户组读取（0640）。数据目录 `data/` 归运行用户（0700，文件0600）。
 控制库和历史不直接放在 `/opt/frp-plus` 下：nginx 要进这个目录读 `install/`，而程序发现控制库所在目录对其他用户开放时拒绝启动。
-节点的服务单元由[安装脚本](#节点接入)写入，使用自己的用户和目录。
+节点的服务由[安装脚本](#节点接入)写入，与汇总机程序互不相干。
 
 ```sh
 # init 和 restore 以 root 执行，生成的文件归 root。启动前把数据目录交给运行用户，

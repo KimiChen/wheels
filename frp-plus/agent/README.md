@@ -83,16 +83,20 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 具体生命周期、传输及验收规格以根目录 [README.md](../README.md) 为准。
 `service.Start` 接收一个读取 frpc 状态的函数，不得反向 import 上游 `client` 根包而造成循环依赖。
 
-## Linux 采集器
+## 采集器
 
 `collect.New(collect.Config{Iface: "eth0,-eth1", Version: "…"})` 返回采集实例。
 `Facts() shared.Facts` 读取主机描述；`Metrics() shared.Metrics` 读取指标并推进 CPU、
 网络差分基线。两方法串行化访问内部状态，Facts 不消耗差分样本；首次采样前不等待一秒。
-创建实例只校验配置，不要求本机 Linux `/proc` 可读。
+创建实例只校验配置，不读取系统。
+
+两个系统共用同一套质量规则、差分基线和 `boot_id` 构造，只有读数的来源和选网卡、选磁盘的规则不同。
+其他平台的采集字段完整返回 `unsupported`，版本仍可报告。
+
+### Linux
 
 实现支持 Linux amd64/arm64，直接读取 `/proc`、`/sys`，Linux `statfs` 返回的
 `Frsize/Blocks/Bfree` 对应协议要求的 statvfs 统计口径。不调用 shell、不访问外部地址服务。
-非 Linux 平台的采集字段完整返回 `unsupported`，版本仍可报告，供本地 WSS 演示使用。
 
 - CPU 只加前八个累计字段，idle 包含 iowait，guest 不重复加算。
 - 内存按 MemAvailable 计算，仅缺失时回退。
@@ -110,6 +114,28 @@ IPv4/IPv6 分别使用 `tcp4`/`tcp6` 的直接 HTTPS 连接，使用系统 CA，
 
 容器内可见数值不承诺是 cgroup 配额。虚拟化 `none` 只表示未发现已知标志，不是裸机证明。
 
+### macOS
+
+读取 sysctl、`getfsstat`/`statfs`、单调时钟和 `host_statistics64`，不启动 `vm_stat`、`netstat` 之类的命令，普通用户权限就够。
+`host_statistics64` 在 `golang.org/x/sys/unix` 里没有封装，按该包的方式直接调用系统库，所以仍不需要 cgo，能从 Linux 交叉编译，也没有新增依赖。
+
+| 字段 | 来源与口径 |
+|---|---|
+| 系统、内核、架构 | `macOS 15.6` 这样的版本号，内核版本和架构与 `uname -r`、`uname -m` 相同 |
+| 虚拟化 | 在虚拟机里为 `vm`，否则为 `none` |
+| CPU | 四种累计时间求差，`nice` 算忙。系统计数器只有 32 位，核数多的机器几周回绕一次，回绕的那次采样为 `warming_up` |
+| 内存 | 已用 = 应用内存 + 联动内存 + 压缩占用，即“活动监视器”的“已使用内存”。文件缓存和可清除内存不算，与 Linux 的 MemAvailable 口径对应 |
+| 磁盘 | 同一个 APFS 容器的各个宗卷共享空间，只算一次。不算 `/System/Volumes/` 下的固件和恢复分区、只读宗卷（磁盘映像）和网络盘。其他本地可写磁盘会计入 |
+| 网络 | 默认只算名称为 `en` 加数字的以太网类接口：有线、Wi-Fi、USB 和雷雳网卡。VPN、网桥、VLAN、虚拟机网络和隔空投送接口不算，需要时用 `iface` 指定 |
+| `boot_id` | 每次开机生成的 `kern.bootsessionuuid`，加接口集合摘要，规则同 Linux |
+| 运行时长 | 开机至今的时间，包含睡眠 |
+| TCP、UDP | 系统的套接字列表，不算已关闭的 TCP 和没有端口的 UDP，两族合计 |
+| 进程数 | 全部进程，含内核 |
+
+- 网卡累计值取自 `net.link.generic`。更常见的路由接口（`NET_RT_IFLIST2`）对没有 Apple 授权的程序只给低 32 位，还取整到 1 KiB，每 4 GiB 就归零一次，不能用来记账。
+- 套接字列表是否完整取决于由谁启动节点程序。macOS 27 上，由没有正式签名的程序启动时只得到空列表，也不报错。节点自己就有一条 TCP 连接，所以空列表按 `unavailable` 处理，不当作 0。
+- 所有字段在 macOS 上都有来源，没有固定为 `unsupported` 的字段。
+
 采集器不创建 goroutine。单文件最多 4 MiB，目录最多 131072 个条目，网卡、地址及挂载
 分别最多 4096 项；坏数据和超过上限的文件返回未知。只对已过滤的本地文件系统调用
 statfs，避免远程存储阻塞；本地内核 I/O 不保证硬超时。服务应由独立采样 goroutine 调用，
@@ -126,7 +152,8 @@ statfs，避免远程存储阻塞；本地内核 I/O 不保证硬超时。服务
 测试通过真实生产 `Metrics` 路径及其解析/拓扑函数消费全部 17 个采集 fixture。
 唯一数据源保留在 `tests/fixtures/collect/cases.json`，Overlay 测试时设置
 `FRP_MONITOR_COLLECT_FIXTURES` 为它的绝对路径，不复制第二份。补充测试覆盖错误恢复、
-缺失数据、范围/时钟/重启变化、地址优先级、饱和、并发及非 Linux 合法输出。
+缺失数据、范围/时钟/重启变化、地址优先级、饱和、并发及其他平台的合法输出。
+macOS 的解析和基线规则用自行构造的二进制样本测试，在任何系统上都能运行；在 Mac 上另有一项测试把真实读数与 `vm_stat`、`df`、`netstat -ib`、`ps` 等命令对照。
 
 生命周期在首次 FRP 登录前启动，每进程仅一个实例。
 按汇总机下发的间隔采样，经独立 WSS 主动上报；没有隧道或 FRP 登录失败也能采集。

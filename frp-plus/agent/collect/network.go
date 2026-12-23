@@ -49,6 +49,15 @@ func parseIface(spec string) (ifaceFilter, error) {
 	return out, nil
 }
 
+// chosen reports whether the configured selection settles the question for this
+// interface, and how. Without an answer the rules of the platform decide.
+func (f ifaceFilter) chosen(name string) (counted, settled bool) {
+	if f.exclude[name] {
+		return false, true
+	}
+	return f.only[name], len(f.only) > 0
+}
+
 var skippedInterfaces = strings.Fields("lo docker veth br- virbr tap tun wg tailscale cni flannel podman fwbr fwpr fwln ifb gretap erspan kube cali nerdctl lxc cilium zt")
 
 func skipIface(name string) bool {
@@ -71,11 +80,8 @@ func stackedIface(name string) bool {
 	return false
 }
 func (c *Collector) counts(name string) bool {
-	if c.filter.exclude[name] {
-		return false
-	}
-	if len(c.filter.only) > 0 {
-		return c.filter.only[name]
+	if counted, settled := c.filter.chosen(name); settled {
+		return counted
 	}
 	if skipIface(name) || stackedIface(name) {
 		return false
@@ -168,19 +174,25 @@ func epoch(boot string, values map[string]counters, resets uint64) string {
 	return fmt.Sprintf("%s/%016x", boot, hash.Sum64())
 }
 func (c *Collector) networkMetrics(m *shared.Metrics) {
+	var values map[string]counters
+	text, err := c.deps.read("/proc/net/dev")
+	if err == nil {
+		values, err = c.readNetwork(text)
+	}
+	var boot string
+	if err == nil {
+		boot, err = c.deps.read("/proc/sys/kernel/random/boot_id")
+	}
+	c.networkTotals(m, values, boot, err)
+}
+
+// networkTotals publishes the counters of one sample and the rates since the
+// previous one. err is any failure to read the values or the boot ID.
+func (c *Collector) networkTotals(m *shared.Metrics, values map[string]counters, boot string, err error) {
 	m.Iface = good(c.config.Iface)
 	bad := unavailable[uint64]()
 	m.NetRX, m.NetTX, m.NetRXTotal, m.NetTXTotal = bad, bad, bad, bad
 	m.BootID = unavailable[string]()
-	text, err := c.deps.read("/proc/net/dev")
-	if err != nil {
-		return
-	}
-	values, err := c.readNetwork(text)
-	if err != nil {
-		return
-	}
-	boot, err := c.deps.read("/proc/sys/kernel/random/boot_id")
 	boot = strings.TrimSpace(boot)
 	if err != nil || !validText(boot) || len(boot) > shared.MaxStringBytes-17 {
 		return

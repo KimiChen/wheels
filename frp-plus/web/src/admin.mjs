@@ -56,8 +56,8 @@ function syncRegions() {
 function renderInstall() {
   $("install-title").textContent = reinstall ? `重新安装节点 #${reinstall.id}` : "接入节点";
   $("install-intro").textContent = reinstall
-    ? `在要安装的 Linux 机器上执行，需要 root 或 sudo 权限。装好后仍是${reinstall.region}的「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
-    : "在要接入的 Linux 机器上执行安装命令，需要 root 或 sudo 权限。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
+    ? `在要安装的 Linux 机器或 Apple 芯片的 Mac 上执行，需要 root 或 sudo 权限。装好后仍是${reinstall.region}的「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
+    : "在要接入的 Linux 机器或 Apple 芯片的 Mac 上执行安装命令，需要 root 或 sudo 权限。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
   $("install-region-field").hidden = !!reinstall;
   if (reinstall) {
     const until = reinstall.expiresAt;

@@ -22,7 +22,7 @@ flowchart LR
 
 ## 线上部署状态
 
-本文描述本地源码。线上已在 2026-12-23 切换到本版：汇总机运行 `frp-plus-overview`（v16，历史开启），六个地域的主控运行官方 frps 0.72.1，每个地域有一个与主控同机的节点，全部向汇总机上报。上一版的程序、控制库、证书副本和主控上的 nginx 已清理，主控只运行 frps 和节点程序。进度见 [todo](todo.md) 第 19 节。更早的生产环境（v12）的记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。
+本文描述本地源码。线上已在 2026-12-23 切换到本版：汇总机运行 `frp-plus-overview`（v16，历史开启），六个地域的主控运行官方 frps 0.72.1，每个地域有一个与主控同机的节点，全部向汇总机上报。上一版的程序、控制库、证书副本和主控上的 nginx 已清理，主控只运行 frps 和节点程序。进度见 [todo](todo.md) 第 19 节。macOS 节点（第 20 节）还没有上线：汇总机换上新的发布包以后，安装命令才能在 Mac 上用。更早的生产环境（v12）的记录可在 `git show e88ebf5:frp-plus/README.md` 中查看。
 
 本版本不兼容任何历史版本，不支持原地升级，上线方式是[全新安装](#全新安装)。汇总机只打开空库或 v16 库，遇到其他版本的控制库会拒绝启动，不做迁移；其他版本的备份也不能恢复。
 
@@ -52,7 +52,7 @@ B="$PWD/dist/darwin-arm64"
 
 已有目录不覆盖。可用 `--directory data/demo` 新建安装，启动时换成该目录下的配置。
 初始化加 `--http` 可选择回环明文开发。
-macOS 可验证连接、隧道和页面，Linux 专属采集字段显示未知。
+macOS 上可以验证采集、连接、隧道和页面。
 
 `.env.example` 列出初始化和构建默认值，可复制为 ignored 的 `.env`。这些工具按
 默认值 → `.env` → 进程环境变量读取。生成运行配置后不会继续联动。
@@ -220,7 +220,7 @@ Max 对整周期累计收发取较大值。手工校准不改原始 RX/TX、今�
 
 ### 设备接入
 
-在汇总机的管理页“节点管理 → 接入节点”选择地域、生成安装命令，在设备上执行，需要 root 或 sudo 权限：
+在汇总机的管理页“节点管理 → 接入节点”选择地域、生成安装命令，在设备上执行，需要 root 或 sudo 权限。Linux 和 Apple 芯片的 Mac（macOS 15 起）用同一条命令，Mac 上用平时的用户执行：
 
 ```sh
 curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://status.example.invalid <安装密钥>
@@ -253,7 +253,9 @@ endpoint = "wss://status.example.invalid/agent/v1/ws"
 token = "<这个节点的令牌>"
 ```
 
-`loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集面向 Linux amd64 和 arm64。
+`loginFailExit = false` 允许 FRP 登录失败时监控继续上报。主机指标采集支持 Linux amd64、arm64 和 macOS，各字段的口径见 [Agent](agent/README.md#采集器)。
+
+Mac 上的 `frpc.toml` 另有两行 `log.*`，日志写在 `/opt/frp-plus-agent/logs/`，见[在 Mac 上](packaging/README.md#在-mac-上)。
 
 ### 广州地域
 
@@ -325,7 +327,7 @@ python3 scripts/frp.py package
 ```
 
 示例二进制路径适用于 Apple Silicon。其他机器使用本机目标路径。`package` 构建
-Linux amd64/arm64，并附源码身份、校验和、SQLite schema、初始化/备份工具和许可证。
+Linux amd64/arm64 的汇总机程序，以及 Linux amd64/arm64、macOS arm64 的节点程序，并附源码身份、校验和、SQLite schema、初始化/备份工具和许可证。
 与原版 FRP 的互通、真实采样和故障恢复方法见 [tests/README.md](tests/README.md)。
 
 生成物与依赖放 ignored 的 `.cache/`、`data/`、`dist/`。公开 Git 仅保存脱敏示例。

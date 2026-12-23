@@ -13,7 +13,7 @@ python3 -m unittest discover -s tests -p '*test*.py'
 node --test web/tests/*.test.mjs
 ```
 
-`scripts/frp.py test` 从锁定源码和 [三个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd 和 systemd 两步只能在 Linux 目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
+`scripts/frp.py test` 从锁定源码和 [三个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本的 Linux 和 macOS 两个分支各跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd、systemd 和 launchd 这几步只能在目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
 
 并发或生命周期有改动时，在准备目录运行以下检查。race 需要本机 C 工具链。
 
@@ -28,6 +28,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
 - 汇总机覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、每个地域的安装密钥与节点注册、重装密钥（保留原节点、单次使用、过期、并发）、令牌轮换、GitHub ID 允许列表和已退役 API。
 - 隧道覆盖相邻上报求差、计数重置、离线节点、地域合计、四层趋势的隔离、上下线记录的去重和两次上报之间的短暂中断。
 - 运维测试覆盖配置、备份、恢复到新目录和归档校验。
+- 在 Mac 上，采集测试另把真实读数与 `sysctl`、`vm_stat`、`df`、`netstat -ib`、`ps` 对照。连接数不在其中：由测试程序启动的 `netstat` 只得到空列表，要在终端里手工比较，原因见 [Agent](../agent/README.md#macos)。同样的原因，用 Python 脚本启动的节点在 macOS 上 TCP、UDP 显示为暂不可用。
 
 ## 真实二进制
 

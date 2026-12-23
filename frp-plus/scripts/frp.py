@@ -28,6 +28,9 @@ BINARIES = (
     ("frp-plus-overview", "./extension/frpmonitor/monitor/cmd/frp-plus-overview", ""),
 )
 BINARY_NAMES = tuple(name for name, _, _ in BINARIES)
+# The overview is released for Linux. Nodes can also be Macs with Apple silicon.
+OVERVIEW_TARGETS = ("linux/amd64", "linux/arm64")
+NODE_TARGETS = (*OVERVIEW_TARGETS, "darwin/arm64")
 CONFIG_KEYS = {"FRP_MONITOR_CACHE_DIR", "FRP_MONITOR_OUTPUT_DIR", "FRP_MONITOR_UPSTREAM_MIRROR"}
 # The top level of a package is the installation directory, so it holds only what
 # runs or is served there. Everything else goes to share/ under its path in this
@@ -333,7 +336,7 @@ class Pipeline:
             targets = [run(["go", "env", "GOHOSTOS"], cwd=self.source, env=env) + "/" +
                        run(["go", "env", "GOHOSTARCH"], cwd=self.source, env=env)]
         elif not targets:
-            targets = ["linux/amd64", "linux/arm64"]
+            targets = [*NODE_TARGETS]
         if any(not re.fullmatch(r"(linux|darwin)/(amd64|arm64)", target) for target in targets):
             raise PipelineError("Supported targets are Linux/macOS amd64/arm64")
         assets = self.web_assets()
@@ -387,9 +390,9 @@ class Pipeline:
         built = self.build()
         sources = [Path(directory) for directory in built["output_dirs"]]
         manifests = [json.loads((source / "BUILD.json").read_bytes()) for source in sources]
-        # The agent runs on the nodes, which can be of either architecture. So
-        # every package carries the agents of all targets in install/, the
-        # directory the reverse proxy serves to the install script.
+        # The agent runs on the nodes, which can be of any target. So every
+        # package carries the agents of all targets in install/, the directory
+        # the reverse proxy serves to the install script.
         install = {f"frp-plus-agent-{manifest['target'].replace('/', '-')}": (source / "frp-plus-agent").read_bytes()
                    for source, manifest in zip(sources, manifests)}
         install["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(install.items())).encode("utf-8")
@@ -406,6 +409,8 @@ class Pipeline:
         packages = []
         program = "frp-plus-overview"
         for source, manifest in zip(sources, manifests):
+            if manifest["target"] not in OVERVIEW_TARGETS:
+                continue
             share = {**licenses, "BUILD.json": (source / "BUILD.json").read_bytes(),
                      "README.txt": (README_HEAD.format(baseline=BASELINE) + OVERVIEW_README + README_TAIL).encode("utf-8")}
             share.update({name: (self.root / name).read_bytes() for name in (*COMMON_FILES, *OVERVIEW_FILES)})
@@ -426,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     build = subparsers.add_parser("build")
     group = build.add_mutually_exclusive_group()
     group.add_argument("--native", action="store_true", help="Build binaries for the current host for smoke tests")
-    group.add_argument("--target", action="append", help="Target OS/architecture (default: both Linux architectures)")
+    group.add_argument("--target", action="append", help="Target OS/architecture (default: all released targets)")
     args = parser.parse_args(argv)
     try:
         pipeline = Pipeline()
