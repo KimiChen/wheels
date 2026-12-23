@@ -18,11 +18,10 @@
 [补丁清单](patches/README.md) 记录上游改动。扩展源码映射到
 `extension/frpmonitor/{agent,monitor,shared,web}`。
 
-- `0001` 增加 Telemetry / Monitor 配置和独立版本输出，挂接两端 Service 生命周期。frpc 保留原生配置更新，提供只读状态快照和独立 WSS 上报。
+- `0001` 为 frpc 增加 `--plus-config`、独立版本输出和监控生命周期，提供只读状态快照和独立 WSS 上报，保留原生配置更新。
 - `0002` 引入 SQLite 和可选的内嵌 VictoriaMetrics，锁定 Go 依赖和校验值。
-- `0003` 在监控模式处理退出信号，关闭存储。
-- `0004` 从 frps 注册表和代理生命周期采集连接、字节及事件，保留原生 Dashboard、指标端点和 wire protocol。
-- `0005` 提供离线主控备份与恢复命令。
+- `0003` 在 frpc 的转发处调用隧道计数。
+- `0004` 登记 `shadowsocks` 插件的配置项和校验，让 UDP 隧道也能交给它处理，引入 blake3。
 
 扩展提供 Linux 和 macOS 主机采集、节点凭据、独立监听的网页和 API、GitHub OAuth
 管理入口及独立的只读地域汇总服务。
@@ -47,6 +46,17 @@
 持久化与流量事务为本项目实现，没有复制 monitor 数据库源码。
 `tests/fixtures/collect/cases.json` 的样本输入为本项目自行构造；参考函数、
 预期值单位与有意的质量语义差异见同目录 README。
+
+## Shadowsocks 插件
+
+`agent/shadowsocks` 实现 Shadowsocks 2022 服务端，报文格式和校验规则参考以下 MIT 项目，
+用 Go 重新编写，保守按移植附上它的许可：
+
+- https://github.com/shadowsocks/shadowsocks-rust
+  - Version: `v1.25.0`，`Copyright (c) 2017 Y. T. CHUNG`
+
+密钥派生使用 MIT 许可的 `lukechampine.com/blake3 v1.5.3`。UDP 重放窗口使用上游 frp 已依赖的
+`golang.zx2c4.com/wireguard`。前两者的许可原文在 `monitor/store/licenses/`，发布包保留为 `share/licenses/`。
 
 ## web-standard-kit
 

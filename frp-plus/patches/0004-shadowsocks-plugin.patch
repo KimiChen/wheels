@@ -1,0 +1,110 @@
+diff --git a/client/proxy/udp.go b/client/proxy/udp.go
+--- a/client/proxy/udp.go
++++ b/client/proxy/udp.go
+@@ -24,6 +24,7 @@ import (
+ 
+ 	"github.com/fatedier/golib/errors"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/agent/shadowsocks"
+ 	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ 	"github.com/fatedier/frp/pkg/msg"
+@@ -61,6 +62,9 @@ func NewUDPProxy(baseProxy *BaseProxy, cfg v1.ProxyConfigurer) Proxy {
+ }
+ 
+ func (pxy *UDPProxy) Run() (err error) {
++	if err = pxy.BaseProxy.Run(); err != nil {
++		return
++	}
+ 	pxy.localAddr, err = net.ResolveUDPAddr("udp", net.JoinHostPort(pxy.cfg.LocalIP, strconv.Itoa(pxy.cfg.LocalPort)))
+ 	if err != nil {
+ 		return
+@@ -172,6 +176,13 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+ 	go workConnReaderFn(payloadRW, readCh)
+ 	go heartbeatFn(sendCh)
+ 
++	// This plugin takes datagrams as they are, without a local service. All
++	// others only handle connections and are never called for this proxy type.
++	if p, ok := pxy.proxyPlugin.(*shadowsocks.Plugin); ok {
++		p.HandlePackets(readCh, sendCh, int(pxy.clientCfg.UDPPacketSize))
++		return
++	}
++
+ 	// Call Forwarder with proxy protocol version (empty string means no proxy protocol)
+ 	udp.Forwarder(pxy.localAddr, readCh, sendCh, int(pxy.clientCfg.UDPPacketSize), pxy.cfg.Transport.ProxyProtocolVersion)
+ }
+diff --git a/go.mod b/go.mod
+--- a/go.mod
++++ b/go.mod
+@@ -39,6 +39,7 @@ require (
+ 	k8s.io/apimachinery v0.37.2
+ 	k8s.io/client-go v0.37.2
+ 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab
++	lukechampine.com/blake3 v1.5.3
+ 	modernc.org/sqlite v1.59.0
+ )
+ 
+diff --git a/go.sum b/go.sum
+--- a/go.sum
++++ b/go.sum
+@@ -288,6 +288,8 @@ k8s.io/client-go v0.37.2 h1:sgFtyRZukGkOrsu+QgS7LYnbFFJ5ut3MchdBNduD//E=
+ k8s.io/client-go v0.37.2/go.mod h1:bo3LFC8YbCtKFPX21Yj8puMsoJLAv/+SvuOODma0s54=
+ k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab h1:pjQrNLaF//ytZtWwCAHtW+pqwSKjtWDqzA8+TCX37RI=
+ k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab/go.mod h1:DdQ0BJxlQtuMlKDqdg7X5IMMQCXIk2b3d1/4M9OhUYo=
++lukechampine.com/blake3 v1.5.3 h1:q4Ru9Zisjt/knP3KQYuk63VDPnREbSOA6cuL6UwrDlI=
++lukechampine.com/blake3 v1.5.3/go.mod h1:+mObCTICmKFFJzAZ+4qqw23+LrWOuO+Zfj3DQiNQFXs=
+ modernc.org/cc/v4 v4.29.2 h1:h6+9ciCnPKutf4I03CvheAvDLX7+IHlqR6Iy6J+cgd8=
+ modernc.org/cc/v4 v4.29.2/go.mod h1:OnovgIhbbMXMu1aISnJ0wvVD1KnW+cAUJkIrAWh+kVI=
+ modernc.org/ccgo/v4 v4.35.0 h1:F+TUsmw09QxLzmi3aeYYGxjAXarmZaKgj3mKQHNaA8w=
+diff --git a/pkg/config/v1/proxy_plugin_shadowsocks.go b/pkg/config/v1/proxy_plugin_shadowsocks.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/config/v1/proxy_plugin_shadowsocks.go
+@@ -0,0 +1,27 @@
++package v1
++
++import "reflect"
++
++// PluginShadowsocks exists only in frp-plus-agent. The original frpc refuses a
++// configuration with it.
++const PluginShadowsocks = "shadowsocks"
++
++func init() {
++	clientPluginOptionsTypeMap[PluginShadowsocks] = reflect.TypeFor[ShadowsocksPluginOptions]()
++}
++
++type ShadowsocksPluginOptions struct {
++	Type     string `json:"type,omitempty"`
++	Method   string `json:"method,omitempty"`
++	Password string `json:"password,omitempty"`
++}
++
++func (o *ShadowsocksPluginOptions) Complete() {}
++
++func (o *ShadowsocksPluginOptions) Clone() ClientPluginOptions {
++	if o == nil {
++		return nil
++	}
++	out := *o
++	return &out
++}
+diff --git a/pkg/config/v1/validation/plugin.go b/pkg/config/v1/validation/plugin.go
+--- a/pkg/config/v1/validation/plugin.go
++++ b/pkg/config/v1/validation/plugin.go
+@@ -17,6 +17,7 @@ package validation
+ import (
+ 	"errors"
+ 
++	"github.com/fatedier/frp/extension/frpmonitor/agent/shadowsocks"
+ 	v1 "github.com/fatedier/frp/pkg/config/v1"
+ )
+ 
+@@ -34,6 +35,8 @@ func ValidateClientPluginOptions(c v1.ClientPluginOptions) error {
+ 		return validateUnixDomainSocketPluginOptions(v)
+ 	case *v1.TLS2RawPluginOptions:
+ 		return validateTLS2RawPluginOptions(v)
++	case *v1.ShadowsocksPluginOptions:
++		return shadowsocks.Validate(v)
+ 	}
+ 	return nil
+ }

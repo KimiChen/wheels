@@ -2,3 +2,4 @@
 0001-agent-lifecycle.patch
 0002-storage-dependencies.patch
 0003-tunnel-counters.patch
+0004-shadowsocks-plugin.patch

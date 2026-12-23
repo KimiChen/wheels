@@ -18,7 +18,7 @@ flowchart LR
 
 两条连接互不依赖：汇总机停机不影响任何隧道，主控停机时节点照常上报，并报告自己没连上主控。汇总机从不连接主控。
 
-节点程序保留上游 frpc 的全部功能：Dashboard、wire v1/v2、文件、includes、原生 Store 与 reload。用原版 frpc 接入的设备照常使用隧道，但不会出现在汇总机上。
+节点程序保留上游 frpc 的全部功能：Dashboard、wire v1/v2、文件、includes、原生 Store 与 reload，另加一个 [`shadowsocks` 插件](agent/README.md#shadowsocks-插件)，让节点充当 Shadowsocks 2022 出口。用原版 frpc 接入的设备照常使用隧道，但不会出现在汇总机上。
 
 ## 线上部署状态
 
@@ -63,11 +63,11 @@ macOS 上可以验证采集、连接、隧道和页面。
 | 机器 | 配置 | 内容 |
 |---|---|---|
 | 主控 | `frps.toml` | 原生 frps 配置 |
-| 节点 | `frpc.toml`（`-c`） | 与官方 frpc 的写法完全相同，隧道加在这里，连接所属地域的主控 |
+| 节点 | `frpc.toml`（`-c`） | 与官方 frpc 的写法相同，隧道加在这里，连接所属地域的主控 |
 | 节点 | `frp-plus-agent.toml`（`--plus-config`） | 汇总机地址、节点令牌、网卡筛选和出口地址查询 |
 | 汇总机 | `frp-plus-overview.toml`（`-c`） | 监听、控制库、历史、时区、GitHub 登录和六个地域 |
 
-- 节点的两份配置各管一边。`frpc.toml` 可以直接交给同版本的官方 frpc 使用；专用设置写进原生配置，或反过来，都会被当作未知字段拒绝启动。不带 `--plus-config` 时没有监控，程序等同于原生 frpc。
+- 节点的两份配置各管一边。`frpc.toml` 可以直接交给同版本的官方 frpc 使用，除非用了 `shadowsocks` 插件；专用设置写进原生配置，或反过来，都会被当作未知字段拒绝启动。不带 `--plus-config` 时没有监控，程序等同于原生 frpc。
 - 密钥直接写在配置里，没有另外的密钥文件。`frp-plus-agent.toml` 和 `frp-plus-overview.toml` 的权限必须是 0600 或 0640，否则拒绝启动。
 - 配置都支持 TOML/YAML/JSON，运行时环境变量通过 FRP 模板显式引用。二进制不自动加载 `.env`。
 - 汇总机的配置和节点的专用配置修改后要重启。节点的 `frpc.toml` 沿用原生 reload。
@@ -297,6 +297,7 @@ Mac 上的 `frpc.toml` 另有两行 `log.*`，日志写在 `/opt/frp-plus-agent/
 | 出口地址查询服务 | 不可信 | Agent 的地址查询；汇总机收到地址帧时再校验一次 | 系统 CA，禁止重定向和代理；结果须为同族公网地址 | 记录下来的地址是公网地址 |
 | 管理员浏览器 | 登录后可信，请求来源不可信 | 管理 API 入口 | 会话、同源、CSRF；请求体严格解析，业务取值校验 | 输入合法。管理员不是攻击者 |
 | GitHub | 身份可信 | OAuth 回调 | state、PKCE、数字 ID 白名单 | 会话对应一个已授权的账户 |
+| Shadowsocks 客户端 | 持有隧道的密钥才受理 | 节点的 [`shadowsocks` 插件](agent/README.md#shadowsocks-插件) | 认证加密、时间戳、重放、报文格式 | 请求来自持有密钥的人，可以访问节点能到达的任何地址，包括节点本机和局域网 |
 | 反向代理 nginx | 可信 | 无 | 汇总机不读取转发头，没有来自反代的输入需要校验 | 公网部署时汇总机程序只监听回环，按来源限流由 nginx 完成 |
 | 本机文件系统：配置（含密钥）、控制库、历史目录、证书 | 可信，只有 root 和服务账户能读 | 进程启动时 | 专用配置和数据目录的权限，用来发现部署失误 | 运行期间不被他人改写。库里的数据都是本程序写入的 |
 | 运维者和运维脚本 | 可信 | 脚本参数、`verify` | 防误操作：格式、路径、备份校验和 | 参数表达的就是运维者的意图 |
@@ -342,6 +343,7 @@ python3 scripts/frp.py build --native
 python3 tests/build_original.py
 B=dist/darwin-arm64; O=.cache/original/bin/darwin-arm64
 python3 tests/smoke.py --agent $B/frp-plus-agent --server $O/frps
+python3 tests/shadowsocks_smoke.py --agent $B/frp-plus-agent --server $O/frps --client /path/to/sslocal
 python3 tests/monitor_smoke.py --agent $B/frp-plus-agent --frps $O/frps --overview $B/frp-plus-overview --history
 python3 tests/regions_smoke.py --agent $B/frp-plus-agent --frps $O/frps --overview $B/frp-plus-overview
 python3 scripts/frp.py package

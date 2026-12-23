@@ -27,3 +27,12 @@ go.mod 保持 sqlite 所要求的 `modernc.org/libc v1.75.7`。其他联动版�
 |---|---|---|
 | [go.yaml.in/yaml/v3](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.5) | `v3.0.5` | `go.yaml.in-yaml-v3/LICENSE`, `go.yaml.in-yaml-v3/NOTICE` |
 | [github.com/fatedier/yamux](https://pkg.go.dev/github.com/fatedier/yamux@v0.3.1) | `v0.3.1` | `fatedier-yamux/LICENSE` |
+
+## Shadowsocks 插件
+
+`agent/shadowsocks/` 的报文格式和校验规则参考 shadowsocks-rust，用 Go 重新编写，保守按移植附上它的 MIT 许可。
+
+| 来源 | 版本 | 文件 |
+|---|---|---|
+| [lukechampine.com/blake3](https://pkg.go.dev/lukechampine.com/blake3@v1.5.3) | `v1.5.3` | `lukechampine-blake3/LICENSE` |
+| [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust/tree/v1.25.0) | `v1.25.0` | `shadowsocks-rust/LICENSE` |

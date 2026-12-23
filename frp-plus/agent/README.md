@@ -1,7 +1,8 @@
 # Agent
 
 由 `collect/` 采样、`address/` 查询出口地址、`tunnels/` 统计隧道、`service/` 独立上报。上游补丁在 frpc 的转发处调用计数，并提供隧道列表。
-监控的配置单独放在 `frp-plus-agent.toml`，用 `--plus-config` 指定；原生的 `frpc.toml` 仍用 `-c` 指定，写法与官方 frpc 相同。不带 `--plus-config` 时不采集也不上报。
+`shadowsocks/` 是另加的 frpc 插件，与监控无关。
+监控的配置单独放在 `frp-plus-agent.toml`，用 `--plus-config` 指定；原生的 `frpc.toml` 仍用 `-c` 指定，写法与官方 frpc 相同，只多一种 [`shadowsocks` 插件](#shadowsocks-插件)。不带 `--plus-config` 时不采集也不上报。
 
 ```sh
 frp-plus-agent verify -c /private/frpc.toml --plus-config /private/frp-plus-agent.toml
@@ -34,6 +35,52 @@ enabled = true
 隧道通过原生 frpc 文件、includes、Dashboard 或原生 Store 维护，frp-plus 只读取它们的状态。原生 reload 只重新读取 `frpc.toml`，修改 `frp-plus-agent.toml` 后应重启。一台机器是一个节点，因此 `--plus-config` 不能和同时运行多个 frpc 的 `--config_dir` 一起使用。
 
 原生 Store 在它的文件旁边新建临时文件再改名，所在目录要对运行用户可写。`/opt/frp-plus-agent/` 归 root，启用 Store 时在里面单独建一个归 `frp-plus-agent` 的子目录，把 `store.path` 指到那里。
+
+## Shadowsocks 插件
+
+给隧道配上 `shadowsocks` 插件，它就是一个 Shadowsocks 2022（SIP022）服务端：外部客户端连主控的 `remotePort`，流量从节点出去。主控的官方 frps 只看到普通的 TCP 和 UDP 隧道，不用改程序。
+
+```toml
+[[proxies]]
+name = "ss-21018-tcp"
+type = "tcp"
+remotePort = 21018
+[proxies.plugin]
+type = "shadowsocks"
+method = "2022-blake3-aes-256-gcm"
+password = "<openssl rand -base64 32 的输出>"
+
+[[proxies]]
+name = "ss-21018-udp"
+type = "udp"
+remotePort = 21018
+[proxies.plugin]
+type = "shadowsocks"
+method = "2022-blake3-aes-256-gcm"
+password = "<同上>"
+```
+
+例子是香港节点 1，端口按[统一规则](../README.md#隧道端口)分配，末位 8 留给 Shadowsocks，TCP 和 UDP 共用。同一主控上的隧道不能重名，所以名称带端口。只要 TCP 就不写第二条。
+管理页“端口”一栏为它生成的配置是转发到本机 8388 端口上另外运行的 Shadowsocks 服务；用插件时把 `localPort` 一行换成上面的 `[proxies.plugin]`。
+
+| `method` | `password` |
+|---|---|
+| `2022-blake3-aes-128-gcm` | `openssl rand -base64 16` |
+| `2022-blake3-aes-256-gcm` | `openssl rand -base64 32` |
+| `2022-blake3-chacha20-poly1305` | `openssl rand -base64 32` |
+
+- **密钥就是全部权限。** 拿到密钥的人能访问节点能到达的一切，包括节点本机的回环端口和局域网，与自带的 `socks5` 插件相同。
+- 密钥缺失、长度不对或加密方式不支持时，程序拒绝启动，reload 也会被拒绝，原来的隧道继续运行。密钥不写日志、不上报；节点自己的 frpc Dashboard 会显示配置原文，它默认关闭。
+- 一条隧道一把密钥。要区分用户，就给每人开自己的隧道，汇总机随之分开统计。
+- 不支持旧的 AEAD 加密（如 `aes-256-gcm`）和多用户扩展（EIH）。
+- **时钟：** 客户端与节点的时钟相差超过 30 秒就连不上，这是协议的重放保护。主控的时钟没有影响。
+- **排错：** 请求不合法时节点不作任何回应，30 秒后断开，不让探测者看出原因。把 `log.level` 设为 `debug` 可以在节点日志里看到拒绝的原因。
+- **UDP 大小：** frp 默认只转发 1500 字节以内的数据报，扣除协议开销后，业务数据约 1400 字节，更大的会丢弃。需要更大时，把主控 `frps.toml` 和节点 `frpc.toml` 的 `udpPacketSize` 一起改成 4096。UDP 会话空闲 5 分钟后结束。
+- 换密钥后，已经建立的 TCP 连接用到断开为止，与自带的插件相同。
+- 隧道统计的是加密后的字节，比实际内容略多。
+- `sudp` 隧道不经过这个插件。官方 frpc 没有这个插件，会拒绝带它的配置。
+
+`stream.go` 处理 TCP，`packet.go` 处理 UDP，`key.go` 和 `address.go` 是两者共用的密钥与地址。报文格式和校验规则参考 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust/tree/v1.25.0)。有两处按 frp 调整：frp 会把数据重新切分，所以请求头允许分段到达；节点碰不到访问者的连接，无法直接重置它，所以拒绝的方式是沉默。用过的盐在整个进程里共用一份，frpc 重连或 reload 后仍然挡得住重放。
 
 ## 隧道统计
 
