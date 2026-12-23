@@ -5,7 +5,7 @@
 # number     地域编号，1–9，不能重复。隧道端口按它分配，例如 1 对应 21000–21999，定下后不要改
 # name       页面上的地域名。页面按本文件的顺序排列，编号与顺序一致时端口也按同样的次序
 # serverAddr 节点连接的 frps 地址，域名或 IP，不带端口
-# serverPort frps.toml 的 bindPort
+# serverPort frps.toml 的 bindPort，用本地域的第一个端口
 # token      frps.toml 的 auth.token，注册时发给该地域的节点
 
 [[regions]]
@@ -13,7 +13,7 @@ id = "gz"
 number = 1
 name = "大陆"
 serverAddr = "gz.example.invalid"
-serverPort = 9737
+serverPort = 21000
 token = "<广州 frps 的 auth.token>"
 
 [[regions]]
@@ -21,7 +21,7 @@ id = "hk"
 number = 2
 name = "香港"
 serverAddr = "hk.example.invalid"
-serverPort = 9737
+serverPort = 22000
 token = "<香港 frps 的 auth.token>"
 
 [[regions]]
@@ -29,7 +29,7 @@ id = "sin"
 number = 3
 name = "新加坡"
 serverAddr = "sin.example.invalid"
-serverPort = 9737
+serverPort = 23000
 token = "<新加坡 frps 的 auth.token>"
 
 [[regions]]
@@ -37,7 +37,7 @@ id = "tyo"
 number = 4
 name = "日本"
 serverAddr = "tyo.example.invalid"
-serverPort = 9737
+serverPort = 24000
 token = "<东京 frps 的 auth.token>"
 
 [[regions]]
@@ -45,7 +45,7 @@ id = "sea"
 number = 5
 name = "美国"
 serverAddr = "sea.example.invalid"
-serverPort = 9737
+serverPort = 25000
 token = "<西雅图 frps 的 auth.token>"
 
 [[regions]]
@@ -53,5 +53,5 @@ id = "fra"
 number = 6
 name = "欧洲"
 serverAddr = "fra.example.invalid"
-serverPort = 9737
+serverPort = 26000
 token = "<法兰克福 frps 的 auth.token>"

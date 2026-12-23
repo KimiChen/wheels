@@ -103,6 +103,27 @@ test("machines start from nothing, lose a line, and keep what was written by han
   assert.match(machineConfigs(manual, chosen({"沪台": []}))[0].text, /\[\[forwards\]\]\ntarget = "203\.0\.113\.5"\nports = \[8080\]\ncheck = 9737$/);
 });
 
+test("two lines through the same machine keep a check each", () => {
+  // The one to the US goes on from the machine of the frps in Tokyo.
+  const tokyo = {...regions[1], server_port: 22000}, sea = {...regions[2], server_port: 23000}, shared = [line("沪日", "tyo", "tyo.example.invalid", a, b), line("沪美", "sea", "sea.example.invalid", a, b, ["1", "tyo.example.invalid"])];
+  const state = (...machines) => ({regions: [tokyo, sea], lines: shared, nodes: [...targets, ...machines].filter((item, index, list) => list.findLastIndex(other => other.id === item.id) === index)});
+  const ports = new Map([["沪日", [22018]], ["沪美", [23028]]]);
+  const configs = machineConfigs(state(machine("11", "上海", [], []), machine("12", "日本 IX", [], [])), ports);
+  assert.deepEqual(configs.map(item => [item.name, item.text.split("\n\n").slice(1)]), [
+    ["上海", ['[[forwards]]\ntarget = "192.0.2.20"\nports = [22018]\ncheck = 22000', '[[forwards]]\ntarget = "192.0.2.20"\nports = [23028]\ncheck = 23000']],
+    ["日本 IX", ['[[forwards]]\ntarget = "tyo.example.invalid"\nports = [22000, 22018]\ncheck = 22000', '[[forwards]]\ntarget = "tyo.example.invalid"\nports = [23000, 23028]\ncheck = 23000']],
+    ["tokyo-1", ['[[forwards]]\ntarget = "sea.example.invalid"\nports = [23000, 23028]\ncheck = 23000']],
+  ]);
+  const at = (port, target) => ({...check(target), port}), end = "tyo.example.invalid", first = targets[0];
+  const running = state(machine("11", "上海", [forward(22018, b[1]), forward(23028, b[1])], [at(22000, b[1]), {...at(23000, b[1]), ...down}]),
+    machine("12", "日本 IX", [22000, 22018, 23000, 23028].map(port => forward(port, end)), [at(22000, end), at(23000, end)]),
+    change(first, {forwards: [23000, 23028].map(port => forward(port, "sea.example.invalid")), checks: [at(23000, "sea.example.invalid")]}));
+  assert.deepEqual(machineConfigs(running, ports), []);
+  const [japan, america] = shared.map(item => linePlan(item, running));
+  assert.deepEqual([japan.health.state, japan.ports.map(item => [item.port, item.problem])], ["success", [[22018, ""]]]);
+  assert.deepEqual([america.health.text, america.ports.map(item => [item.port, item.problem])], ["上海 到 日本 IX 不通", [[23028, ""]]]);
+});
+
 test("outages are listed from the latest, and one that has not ended is marked", () => {
   const at = 1790000000000, seen = outageList({generated_at_ms: at, outages: [{from_ms: at - 900000, to_ms: at - 600000}, {from_ms: at - 60000, to_ms: at - 5000}]});
   assert.deepEqual(seen, {total: 355000, list: [{from: at - 60000, to: at - 5000, open: true}, {from: at - 900000, to: at - 600000, open: false}]});

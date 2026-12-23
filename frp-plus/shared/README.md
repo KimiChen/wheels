@@ -127,7 +127,7 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 
 ```json
 "forwards":[{"port":24018,"target":"192.0.2.20","connections":1,"rx_bytes":2048,"tx_bytes":4096}],
-"checks":[{"target":"192.0.2.20","port":9737,"since_ms":1790000000000,"latency_ms":45}]
+"checks":[{"target":"192.0.2.20","port":24000,"since_ms":1790000000000,"latency_ms":45}]
 ```
 
 `target` 是配置里写的下一跳。`error` 是端口监听失败的原因，正常时省略。TCP 和 UDP 合计字节，`connections` 只算 TCP。它们不是隧道，汇总机不把它们计入隧道合计。

@@ -77,7 +77,7 @@ export function machineConfigs(snapshot, chosen) {
       if (!machines.has(hop.id)) machines.set(hop.id, {
         id: hop.id, name: hop.name, wanted: [],
         // What no line accounts for was written by hand and stays.
-        rest: new Map((frp?.forwards ?? []).map(item => [item.port, item])), checks: new Map((frp?.checks ?? []).map(item => [item.target, item.port])),
+        rest: new Map((frp?.forwards ?? []).map(item => [item.port, item])), checks: frp?.checks ?? [],
         now: [...(frp?.forwards ?? []).map(item => `${item.port} ${item.target}`), ...(frp?.checks ?? []).map(item => `check ${item.port} ${item.target}`)],
       });
       const machine = machines.get(hop.id);
@@ -87,15 +87,19 @@ export function machineConfigs(snapshot, chosen) {
     });
   }
   return [...machines.values()].flatMap(({id, name, wanted, rest, checks, now}) => {
-    const blocks = new Map();
-    for (const {target, ports, check} of [...wanted, ...[...rest.values()].map(item => ({target: item.target, ports: [item.port], check: checks.get(item.target)}))]) {
-      const block = blocks.get(target) ?? {ports: new Set()};
+    // Lines to different regions can share the next hop. Each looks for its own
+    // frps at the end, so each has a block.
+    const blocks = [];
+    const add = (target, ports, check) => {
+      let block = blocks.find(item => item.target === target && item.check === check);
+      if (!block) blocks.push(block = {target, check, ports: new Set()});
       for (const port of ports) block.ports.add(port);
-      block.check ??= check; blocks.set(target, block);
-    }
-    const next = [...blocks].flatMap(([target, block]) => [...[...block.ports].map(port => `${port} ${target}`), ...block.check ? [`check ${block.check} ${target}`] : []]);
+    };
+    for (const {target, ports, check} of wanted) add(target, ports, check);
+    for (const {target, port} of rest.values()) add(target, [port], blocks.find(item => item.target === target)?.check ?? checks.find(item => item.target === target)?.port);
+    const next = blocks.flatMap(({target, ports, check}) => [...[...ports].map(port => `${port} ${target}`), ...check ? [`check ${check} ${target}`] : []]);
     if (same(now, next)) return [];
-    const text = [...blocks].map(([target, block]) => `[[forwards]]\ntarget = "${target}"\nports = [${[...block.ports].sort((a, b) => a - b).join(", ")}]${block.check ? `\ncheck = ${block.check}` : ""}`);
+    const text = blocks.map(({target, ports, check}) => `[[forwards]]\ntarget = "${target}"\nports = [${[...ports].sort((a, b) => a - b).join(", ")}]${check ? `\ncheck = ${check}` : ""}`);
     return [{id, name, text: [`# ${name} 的全部转发，替换原来的 [[forwards]]`, ...text].join("\n\n")}];
   });
 }

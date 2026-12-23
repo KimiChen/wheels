@@ -44,7 +44,7 @@ systemctl daemon-reload
 systemctl enable --now frps.service
 ```
 
-配置从 [frps.example.toml](frps.example.toml) 开始，每个地域用 `openssl rand -hex 32` 生成自己的 token；`allowPorts` 改成该地域自己的一千个[隧道端口](../README.md#隧道端口)；服务单元取自 [frps.service.example](frps.service.example)。防火墙开放 `bindPort` 和 `allowPorts` 的范围，后者 TCP 和 UDP 都要放行。
+配置从 [frps.example.toml](frps.example.toml) 开始，每个地域用 `openssl rand -hex 32` 生成自己的 token；`allowPorts` 改成该地域自己的一千个[隧道端口](../README.md#隧道端口)，`bindPort` 是其中第一个；服务单元取自 [frps.service.example](frps.service.example)。防火墙开放 `allowPorts` 的范围，TCP 和 UDP 都要放行，控制端口也在里面。
 
 改 `allowPorts` 要重启 frps，该地域的隧道断开几秒后自动恢复。范围之外的隧道重启后会被拒绝，先把它们换到新端口再改。
 

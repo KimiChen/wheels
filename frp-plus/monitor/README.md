@@ -40,7 +40,7 @@ id = "hk" # 保存在每个节点上，定下后不要改
 number = 2 # 1–9，不能重复；管理页按它推算节点的隧道端口
 name = "香港"
 serverAddr = "hk.example.invalid" # 该地域 frps 的域名或 IP，不带端口
-serverPort = 9737
+serverPort = 22000
 token = "<该地域 frps 的 auth.token>"
 
 # 可选，转发线路。只用于显示和生成配置，本程序不连接这些机器。
