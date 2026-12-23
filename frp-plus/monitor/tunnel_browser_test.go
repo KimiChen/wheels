@@ -34,6 +34,12 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	cfg.GitHubClientID, cfg.GitHubClientSecret = "synthetic-client", "synthetic-oauth-secret"
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
 	cfg.GitHubAdminIDs = []int64{42}
+	// The connected node is the only hop of one line and the last of another,
+	// whose first hop is gone.
+	cfg.Lines = []shared.LineConfig{
+		{Name: "Short line", Region: "tyo", Hops: []shared.HopConfig{{Node: 1, Addr: "192.0.2.10"}}},
+		{Name: "Long line", Region: "hk", Hops: []shared.HopConfig{{Node: 2, Addr: "192.0.2.20"}, {Node: 1, Addr: "192.0.2.10"}}},
+	}
 	cfg.HistoryDataPath = filepath.Join(filepath.Dir(cfg.DatabaseFile), "history")
 	s, err := Start(context.Background(), cfg)
 	if err != nil {
@@ -88,7 +94,8 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 				{Name: "broken", Type: "tcp", State: shared.TunnelFailed, Error: "port already used", Connections: new(uint64)},
 				tunnel("browser-tcp", 2, 2840000+i*5000, 950000+i*1000),
 				{Name: "dns", Type: "udp", State: shared.TunnelRunning, RemoteAddr: ":21018", RXBytes: 10},
-			}}
+			}, Forwards: []shared.Forward{{Port: 6000, Target: "192.0.2.2", Connections: 2, RXBytes: 1048576 + i*500000, TXBytes: 2097152}},
+				Checks: []shared.LineCheck{{Target: "192.0.2.2", Port: 9738, SinceMS: now.Add(-10 * time.Minute).UnixMilli(), LatencyMS: 45}}}
 			for _, frame := range []struct {
 				method string
 				params any

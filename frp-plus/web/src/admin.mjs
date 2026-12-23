@@ -7,6 +7,7 @@ import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {createTunnelView} from "./admin-tunnels.mjs";
 import {frpState} from "./admin-tunnels-data.mjs";
 import {portPlan, range, tunnelConfig} from "./admin-ports.mjs";
+import {createLineView} from "./admin-lines.mjs";
 
 const $ = id => document.getElementById(id);
 const client = adminClient({onExpired: () => locked("管理会话已失效，请重新登录。")});
@@ -20,6 +21,7 @@ let settingsNeedsReload = false;
 let reinstall = null;
 const acknowledgedSettings = new Map();
 const tunnels = createTunnelView({request: client.request});
+const lines = createLineView($("line-list"), {copy: copyConfig});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -74,7 +76,7 @@ function locked(message = "请使用 GitHub 登录。", disabled = false) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   client.clear(); loggedIn = false; refreshing = false; clearTimeout(poll);
   snapshotEpoch++; snapshot = null; selectedID = null; pendingAction = null; renderedAt = 0;
-  tunnels.clear();
+  tunnels.clear(); lines.clear();
   $("admin-login").textContent = "GitHub";
   clearSecret(); clearInstall(); cards.clear(); $("node-list").replaceChildren(); $("node-details").replaceChildren();
   $("settings-form").reset(); settingsRevision = null; settingsDirty = false; $("node-search").value = "";
@@ -111,7 +113,7 @@ async function refreshNodes(force = false, timed = false) {
   try {
     const raw = await client.request("/api/admin/v1/nodes");
     if (!loggedIn || generation !== snapshotEpoch) return;
-    tunnels.update(raw);
+    tunnels.update(raw); lines.update(raw);
     // A timed read between two redraws only moves the tunnel figures. Node cards,
     // reminders and the calendar keep their ten-second pace.
     if (timed && Date.now() - renderedAt < 10000) return;
@@ -280,7 +282,7 @@ function showEditorPane(pane) {
 }
 function showView() {
   const view = location.hash.slice(1).split("/")[0];
-  const key = ["dashboard", "nodes", "tunnels"].includes(view) ? view : "dashboard";
+  const key = ["dashboard", "nodes", "tunnels", "lines"].includes(view) ? view : "dashboard";
   for (const panel of document.querySelectorAll("[data-admin-panel]")) panel.hidden = panel.dataset.adminPanel !== key;
   for (const link of document.querySelectorAll("[data-admin-view]")) {
     const selected = link.dataset.adminView === key;
@@ -472,10 +474,11 @@ $("install-copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText($("install-command").value); notice("安装命令已复制。"); }
   catch { $("install-command").focus(); $("install-command").select(); notice("浏览器不允许自动复制，请复制已选中的命令。", "error"); }
 });
-$("ports-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("ports-config").value); notice("配置已复制。"); }
-  catch { $("ports-config").focus(); $("ports-config").select(); notice("浏览器不允许自动复制，请复制已选中的配置。", "error"); }
-});
+async function copyConfig(field) {
+  try { await navigator.clipboard.writeText(field.value); notice("配置已复制。"); }
+  catch { field.focus(); field.select(); notice("浏览器不允许自动复制，请复制已选中的配置。", "error"); }
+}
+$("ports-copy").addEventListener("click", () => copyConfig($("ports-config")));
 $("install-dialog").addEventListener("close", clearInstall);
 $("reinstall").addEventListener("click", () => {
   const node = snapshot?.nodes.find(item => item.id === selectedID); if (!node || busy) return;

@@ -20,10 +20,12 @@ function firstPort(node, region) {
   const id = Number(node.id);
   return region?.number && id < REGION / NODE ? FIRST + region.number * REGION + id * NODE : null;
 }
+// The number of the region a port belongs to, null outside of the scheme.
+export const portRegion = port => port >= FIRST + REGION && port < FIRST + 10 * REGION ? Math.floor((port - FIRST) / REGION) : null;
 export const range = first => `${first}–${first + NODE - 1}`;
 
 // The port on the frps itself. Other types share a port or have none.
-function publicPort(tunnel) {
+export function publicPort(tunnel) {
   const match = ["tcp", "udp"].includes(tunnel.type) && /^:(\d+)$/.exec(tunnel.remote_addr ?? "");
   return match ? Number(match[1]) : null;
 }

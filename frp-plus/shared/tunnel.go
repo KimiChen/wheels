@@ -14,6 +14,9 @@ const (
 	// MaxTunnelName and MaxTunnelText are byte lengths.
 	MaxTunnelName = 256
 	MaxTunnelText = 512
+	// MaxForwards bounds the ports one machine forwards, for all its lines
+	// together.
+	MaxForwards = 128
 )
 
 // The states of a tunnel, as the frpc of its node sees it.
@@ -34,6 +37,39 @@ type FRPStatus struct {
 	// Omitted counts the tunnels that did not fit into the message.
 	Omitted int      `json:"omitted,omitempty"`
 	Tunnels []Tunnel `json:"tunnels"`
+	// Forwards are the ports this machine passes on as a hop of a line. They
+	// are no tunnels: what they carry is counted again where it arrives.
+	Forwards []Forward `json:"forwards,omitempty"`
+	// Checks holds one result for every next hop that is watched.
+	Checks []LineCheck `json:"checks,omitempty"`
+}
+
+// LineCheck tells whether the frps at the end of a line answers this machine
+// through its next hop.
+type LineCheck struct {
+	Target string `json:"target"`
+	// Port is the control port of that frps, on every hop.
+	Port int `json:"port"`
+	// SinceMS is when the line came up or went down, 0 before the first result.
+	SinceMS int64 `json:"since_ms"`
+	// LatencyMS is how long the frps took to answer. It means nothing while
+	// Error says why it did not.
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
+// Forward is one port, for TCP and UDP together.
+type Forward struct {
+	Port int `json:"port"`
+	// Target is the next hop as the machine's configuration names it.
+	Target string `json:"target"`
+	// Error is why the port cannot be opened, for either protocol.
+	Error string `json:"error,omitempty"`
+	// Connections counts TCP only.
+	Connections uint64 `json:"connections"`
+	// RXBytes arrived from the side of the visitor, TXBytes went back there.
+	RXBytes uint64 `json:"rx_bytes"`
+	TXBytes uint64 `json:"tx_bytes"`
 }
 
 // Tunnel is one proxy of the node's frpc.
@@ -95,6 +131,25 @@ func (s FRPStatus) Validate() error {
 			return errors.New("invalid tunnel")
 		}
 		seen[t.Name] = true
+	}
+	if len(s.Forwards) > MaxForwards {
+		return errors.New("too many forwards")
+	}
+	last := 0
+	for _, f := range s.Forwards {
+		// In ascending order, so no port appears twice.
+		if f.Port <= last || f.Port > 65535 || !ValidHost(f.Target) || !printable(f.Error, MaxTunnelText, true) {
+			return errors.New("invalid forward")
+		}
+		last = f.Port
+	}
+	if len(s.Checks) > MaxForwards {
+		return errors.New("too many line checks")
+	}
+	for _, c := range s.Checks {
+		if !ValidHost(c.Target) || c.Port < 1 || c.Port > 65535 || c.SinceMS < 0 || c.LatencyMS < 0 || !printable(c.Error, MaxTunnelText, true) {
+			return errors.New("invalid line check")
+		}
 	}
 	return nil
 }

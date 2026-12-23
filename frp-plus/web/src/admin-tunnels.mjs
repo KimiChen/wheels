@@ -11,6 +11,7 @@ import {
 } from "./admin-tunnels-data.mjs";
 import { createHistoryPanel } from "./admin-tunnels-history.mjs";
 import { portNote } from "./admin-ports.mjs";
+import { lineEntries } from "./admin-lines-data.mjs";
 import { dateTimeText, el, svg } from "./format.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -264,7 +265,7 @@ export function createTunnelView({ request }) {
       if (tunnel.error) card.append(el("p", tunnel.error, "fp-coverage"));
       const box = el("div", null, "fp-entries");
       box.append(el("strong", "访问入口"));
-      for (const address of entries(tunnel, region)) box.append(el("code", address));
+      for (const address of [...entries(tunnel, region), ...lineEntries(tunnel, node.region.id, snapshot)]) box.append(el("code", address));
       card.append(box, el("p", "入口由主控分配，外网能否访问取决于主控的防火墙。", "fp-caption"));
       replace(live, card);
       return;

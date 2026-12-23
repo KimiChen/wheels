@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fatedier/frp/extension/frpmonitor/agent/forward"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/gorilla/websocket"
@@ -115,5 +117,26 @@ func TestOversizedTunnelStatusIsCutToOneFrame(t *testing.T) {
 	}
 	if n := len(frame.FRP.Tunnels); n == 0 || n+frame.FRP.Omitted != shared.MaxTunnels {
 		t.Fatal(n, frame.FRP.Omitted)
+	}
+}
+
+func TestForwardsAreReportedBesideTheTunnels(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	taken := l.Addr().(*net.TCPAddr).Port
+	forward.Start(ctx, []shared.ForwardConfig{{Listen: "127.0.0.1", Target: "ix.example.invalid", Ports: []int{taken}}})
+	defer forward.Start(ctx, nil)
+	s := &Service{frpc: func() (any, []tunnels.Proxy) { return nil, nil }}
+	frame, err := shared.DecodeFrame(append(append([]byte(`{"jsonrpc":"2.0","method":"frp.status","params":`), s.sampleFRP(time.Now())...), '}'))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := frame.FRP; len(v.Tunnels) != 0 || len(v.Forwards) != 1 || v.Forwards[0].Port != taken || v.Forwards[0].Target != "ix.example.invalid" || v.Forwards[0].Error == "" {
+		t.Fatalf("%+v", v)
 	}
 }

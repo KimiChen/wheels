@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/pkg/config"
 )
 
@@ -46,15 +47,23 @@ githubClientID = "fixture-client"
 githubClientSecret = "fixture-secret"
 githubCallbackURL = "https://monitor.example.invalid/api/admin/v1/auth/github/callback"
 githubAdminIDs = [42]
-` + regionTOML,
+` + regionTOML + `
+[[lines]]
+name = "line"
+region = "hk"
+[[lines.hops]]
+node = 8
+addr = "192.0.2.10"
+`,
 		"frp-plus-overview.yaml": `databaseFile: control.sqlite
 historyDataPath: history
 githubClientID: fixture-client
 githubClientSecret: fixture-secret
 githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
 githubAdminIDs: [42]
+lines: [{name: line, region: hk, hops: [{node: 8, addr: 192.0.2.10}]}]
 ` + regionYAML,
-		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"regions":[{"id":"hk","name":"香港","number":1,"serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
+		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"lines":[{"name":"line","region":"hk","hops":[{"node":8,"addr":"192.0.2.10"}]}],"regions":[{"id":"hk","name":"香港","number":1,"serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := LoadMonitor(write(t, name, content))
@@ -62,7 +71,7 @@ githubAdminIDs: [42]
 				t.Fatal(err)
 			}
 			if c.DatabaseFile != "control.sqlite" || c.HistoryDataPath != "history" || c.GitHubClientSecret != "fixture-secret" ||
-				len(c.GitHubAdminIDs) != 1 || c.GitHubAdminIDs[0] != 42 || c.RetentionDays != 7 || c.BindAddr != "127.0.0.1" || len(c.Regions) != 1 || c.Regions[0].Token != "secret" || c.Regions[0].Name != "香港" {
+				len(c.GitHubAdminIDs) != 1 || c.GitHubAdminIDs[0] != 42 || c.RetentionDays != 7 || c.BindAddr != "127.0.0.1" || len(c.Regions) != 1 || c.Regions[0].Token != "secret" || c.Regions[0].Name != "香港" || len(c.Lines) != 1 || c.Lines[0].Hops[0] != (shared.HopConfig{Node: 8, Addr: "192.0.2.10"}) {
 				t.Fatal("loader lost monitoring fields or defaults")
 			}
 		})
@@ -75,8 +84,16 @@ token = "`+agentToken+`"
 iface = "eth0"
 [publicIP]
 enabled = false
+[[forwards]]
+target = "192.0.2.20"
+ports = [22018, 22078]
+check = 9737
+[[forwards]]
+listen = "127.0.0.1"
+target = "192.0.2.20"
+ports = [9737]
 `))
-	if err != nil || !c.Enabled || c.Token != agentToken || c.Iface != "eth0" || c.PublicIP == nil {
+	if err != nil || !c.Enabled || c.Token != agentToken || c.Iface != "eth0" || c.PublicIP == nil || len(c.Forwards) != 2 || c.Forwards[0].Ports[1] != 22078 || c.Forwards[0].Check != 9737 || c.Forwards[1].Listen != "127.0.0.1" {
 		t.Fatal("loader lost telemetry fields:", err)
 	}
 }

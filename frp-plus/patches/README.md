@@ -4,7 +4,7 @@
 
 | 补丁 | 职责 |
 |---|---|
-| `0001-agent-lifecycle.patch` | frpc 的 `--plus-config` 参数和监控生命周期，把登录会话和隧道列表交给监控读取。原生配置格式和 reload 不变 |
+| `0001-agent-lifecycle.patch` | frpc 的 `--plus-config` 参数和监控生命周期，把登录会话和隧道列表交给监控读取，启动专用配置里的端口转发。原生配置格式和 reload 不变 |
 | `0002-storage-dependencies.patch` | 汇总机程序用到的 SQLite 与内嵌 VictoriaMetrics 的 Go 模块和校验文件 |
 | `0003-tunnel-counters.patch` | 在 frpc 的 TCP 类、UDP 和 SUDP 转发处调用计数，共十几行，不改变转发本身 |
 | `0004-shadowsocks-plugin.patch` | 登记 `shadowsocks` 插件的配置项和校验，让 UDP 隧道也能交给它处理，加入 blake3 模块。插件本身在 `agent/shadowsocks/` |

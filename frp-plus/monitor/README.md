@@ -38,9 +38,19 @@ name = "香港"
 serverAddr = "hk.example.invalid" # 该地域 frps 的域名或 IP，不带端口
 serverPort = 9737
 token = "<该地域 frps 的 auth.token>"
+
+# 可选，转发线路。只用于显示和生成配置，本程序不连接这些机器。
+[[lines]]
+name = "专线"
+region = "hk" # 终点地域的 id
+addr = "" # 最后一跳连接主控用的地址，留空用该地域的 serverAddr
+[[lines.hops]] # 按访问的方向排列，1–8 跳
+node = 8 # 节点编号
+addr = "192.0.2.10" # 上一跳或客户端连它用的域名或 IP
 ```
 
 以上地址和身份仅为占位示例。`serverAddr`、`serverPort`、`token` 只在节点注册时发给节点，本程序不用它们连接。
+转发线路的用法见[根 README](../README.md#转发线路)。线路指向的节点不存在时照常启动，管理页会标出来。
 OAuth callback 必须是实际管理入口的 HTTPS URL，本机开发可显式使用字面量 loopback 的 HTTP 地址；路径固定为
 `/api/admin/v1/auth/github/callback`。代理应保留外部 Host。安全 Cookie 根据 TLS
 连接或配置的 HTTPS callback 设置，不信任客户端提供的转发头。

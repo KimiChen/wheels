@@ -46,22 +46,26 @@ new file mode 100644
 diff --git a/client/service.go b/client/service.go
 --- a/client/service.go
 +++ b/client/service.go
-@@ -29,6 +29,8 @@ import (
+@@ -29,6 +29,9 @@ import (
  	"github.com/samber/lo"
  
  	"github.com/fatedier/frp/client/proxy"
++	"github.com/fatedier/frp/extension/frpmonitor/agent/forward"
 +	agentmonitor "github.com/fatedier/frp/extension/frpmonitor/agent/service"
 +	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
  	"github.com/fatedier/frp/pkg/auth"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
-@@ -261,6 +263,34 @@ func (svr *Service) Run(ctx context.Context) error {
+@@ -261,6 +264,37 @@ func (svr *Service) Run(ctx context.Context) error {
  		return err
  	}
  
 +	// Monitoring starts before the first FRP login, and never owns the tunnel lifecycle.
 +	if svr.common.Telemetry.Enabled {
 +		tunnels.Enable()
++		// Not a part of monitoring, only configured in the same file. Neither
++		// depends on the other.
++		forward.Start(svr.ctx, svr.common.Telemetry.Forwards)
 +		done := make(chan struct{})
 +		go func() {
 +			defer close(done)

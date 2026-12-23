@@ -23,6 +23,47 @@ type AgentConfig struct {
 	Iface                 string          `json:"iface,omitempty"`
 	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
 	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
+	Forwards              []ForwardConfig `json:"forwards,omitempty"`
+}
+
+// ForwardConfig passes ports of this machine on to the next hop of a line. The
+// port number stays the same on every hop.
+type ForwardConfig struct {
+	// Listen is an address of this machine, empty for all of them.
+	Listen string `json:"listen,omitempty"`
+	Target string `json:"target,omitempty"`
+	Ports  []int  `json:"ports,omitempty"`
+	// Check is the control port of the frps at the end of the line. With it the
+	// line is watched from here; the hops that follow have to forward it.
+	Check int `json:"check,omitempty"`
+}
+
+func validateForwards(forwards []ForwardConfig) error {
+	seen := map[int]bool{}
+	for _, f := range forwards {
+		if f.Listen != "" && net.ParseIP(f.Listen) == nil {
+			return errors.New("listen of a forward must be an IP address of this machine")
+		}
+		if !ValidHost(f.Target) {
+			return errors.New("target of a forward must be a host name or an IP address without a port")
+		}
+		if f.Check < 0 || f.Check > 65535 {
+			return fmt.Errorf("check of the forward to %s must be a port", f.Target)
+		}
+		if len(f.Ports) == 0 {
+			return fmt.Errorf("the forward to %s has no ports", f.Target)
+		}
+		for _, port := range f.Ports {
+			if port < 1 || port > 65535 || seen[port] {
+				return fmt.Errorf("forwarded port %d is invalid or repeated", port)
+			}
+			seen[port] = true
+		}
+	}
+	if len(seen) > MaxForwards {
+		return fmt.Errorf("at most %d ports can be forwarded", MaxForwards)
+	}
+	return nil
 }
 
 // Complete has no defaults to fill. Both files are loaded by the same code,
@@ -35,6 +76,9 @@ func (c AgentConfig) Validate() error {
 	}
 	if !c.Enabled {
 		return nil
+	}
+	if err := validateForwards(c.Forwards); err != nil {
+		return err
 	}
 	// The decoder skips line breaks, which would end the header carrying the token.
 	raw, err := base64.RawURLEncoding.DecodeString(c.Token)
@@ -81,6 +125,7 @@ type MonitorConfig struct {
 	GitHubCallbackURL  string         `json:"githubCallbackURL,omitempty"`
 	GitHubAdminIDs     []int64        `json:"githubAdminIDs,omitempty"`
 	Regions            []RegionConfig `json:"regions,omitempty"`
+	Lines              []LineConfig   `json:"lines,omitempty"`
 }
 
 // RegionConfig describes the frps of one region. This program never connects
@@ -116,7 +161,7 @@ func (r RegionConfig) validate() error {
 	if !printable(r.Name, 128, false) || strings.TrimSpace(r.Name) != r.Name {
 		return fmt.Errorf("invalid name of region %s", r.ID)
 	}
-	if !hostName.MatchString(r.ServerAddr) && net.ParseIP(r.ServerAddr) == nil {
+	if !ValidHost(r.ServerAddr) {
 		return fmt.Errorf("serverAddr of region %s must be a host name or an IP address without a port", r.ID)
 	}
 	if r.ServerPort < 1 || r.ServerPort > 65535 {
@@ -128,6 +173,70 @@ func (r RegionConfig) validate() error {
 	}
 	return nil
 }
+
+// LineConfig describes a line: machines that pass tunnel ports of a region on,
+// one to the next and the last one to the frps. This program connects to none
+// of them. It shows what they report, and writes the forwards of each for an
+// administrator to copy.
+type LineConfig struct {
+	Name string `json:"name,omitempty"`
+	// Region is where the line ends.
+	Region string `json:"region,omitempty"`
+	// Addr is where the last hop finds the frps of the region, empty for its
+	// serverAddr.
+	Addr string `json:"addr,omitempty"`
+	// Hops are in the order of a visitor's request.
+	Hops []HopConfig `json:"hops,omitempty"`
+}
+
+// HopConfig is one machine of a line.
+type HopConfig struct {
+	// Node is its number on the admin page.
+	Node int64 `json:"node,omitempty"`
+	// Addr is where the hop before it, or the visitor, connects.
+	Addr string `json:"addr,omitempty"`
+}
+
+const (
+	maxLines = 16
+	maxHops  = 8
+)
+
+func (c MonitorConfig) validateLines(regions map[string]bool) error {
+	if len(c.Lines) > maxLines {
+		return fmt.Errorf("at most %d lines are possible", maxLines)
+	}
+	names := map[string]bool{}
+	for _, l := range c.Lines {
+		if !printable(l.Name, 128, false) || strings.TrimSpace(l.Name) != l.Name || names[l.Name] {
+			return errors.New("every line needs a name of its own")
+		}
+		names[l.Name] = true
+		if !regions[l.Region] {
+			return fmt.Errorf("line %s ends in an unknown region", l.Name)
+		}
+		if len(l.Hops) == 0 || len(l.Hops) > maxHops {
+			return fmt.Errorf("line %s needs 1..%d hops", l.Name, maxHops)
+		}
+		if l.Addr != "" && !ValidHost(l.Addr) {
+			return fmt.Errorf("addr of line %s must be a host name or an IP address without a port", l.Name)
+		}
+		nodes := map[int64]bool{}
+		for _, h := range l.Hops {
+			if h.Node < 1 || nodes[h.Node] {
+				return fmt.Errorf("a hop of line %s has an invalid or repeated node", l.Name)
+			}
+			nodes[h.Node] = true
+			if !ValidHost(h.Addr) {
+				return fmt.Errorf("addr of node %d in line %s must be a host name or an IP address without a port", h.Node, l.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidHost tells whether a text is a host name or an IP address, without a port.
+func ValidHost(host string) bool { return hostName.MatchString(host) || net.ParseIP(host) != nil }
 
 var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 
@@ -192,6 +301,9 @@ func (c MonitorConfig) Validate() error {
 			return fmt.Errorf("region %s repeats an id, a name or a number", r.ID)
 		}
 		ids[r.ID], names[r.Name], numbers[r.Number] = true, true, true
+	}
+	if err := c.validateLines(ids); err != nil {
+		return err
 	}
 	configured := c.GitHubClientID != "" || c.GitHubClientSecret != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {

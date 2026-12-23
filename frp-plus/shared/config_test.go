@@ -210,3 +210,98 @@ func TestAdminIDListBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLineConfiguration(t *testing.T) {
+	config := func(change func(*LineConfig)) MonitorConfig {
+		line := LineConfig{Name: "专线", Region: "hk", Hops: []HopConfig{{Node: 8, Addr: "192.0.2.10"}, {Node: 9, Addr: "ix.example.invalid"}}}
+		change(&line)
+		c := MonitorConfig{DatabaseFile: "control.sqlite", Regions: testRegions(), Lines: []LineConfig{line}}
+		_ = c.Complete()
+		return c
+	}
+	for _, addr := range []string{"", "192.0.2.30"} {
+		if err := config(func(l *LineConfig) { l.Addr = addr }).Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, change := range map[string]func(*LineConfig){
+		"no name":         func(l *LineConfig) { l.Name = "" },
+		"two-line name":   func(l *LineConfig) { l.Name = "a\nb" },
+		"unknown region":  func(l *LineConfig) { l.Region = "tyo" },
+		"no hop":          func(l *LineConfig) { l.Hops = nil },
+		"no node":         func(l *LineConfig) { l.Hops[0].Node = 0 },
+		"port at the end": func(l *LineConfig) { l.Addr = "192.0.2.30:9737" },
+		"node twice":      func(l *LineConfig) { l.Hops[0].Node = 9 },
+		"no address":      func(l *LineConfig) { l.Hops[1].Addr = "" },
+		"port in address": func(l *LineConfig) { l.Hops[1].Addr = "192.0.2.20:22018" },
+	} {
+		if config(change).Validate() == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	twice := config(func(*LineConfig) {})
+	if twice.Lines = append(twice.Lines, twice.Lines[0]); twice.Validate() == nil {
+		t.Error("accepted two lines of one name")
+	}
+}
+
+func TestForwardConfiguration(t *testing.T) {
+	many := make([]int, MaxForwards+1)
+	for i := range many {
+		many[i] = i + 1
+	}
+	for name, test := range map[string]struct {
+		forwards []ForwardConfig
+		ok       bool
+	}{
+		"none":           {nil, true},
+		"two hops":       {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{22018, 22078}}, {Listen: "127.0.0.1", Target: "ix.example.invalid", Ports: []int{9737}, Check: 9737}}, true},
+		"all it can":     {[]ForwardConfig{{Target: "2001:db8::1", Ports: many[1:]}}, true},
+		"too many":       {[]ForwardConfig{{Target: "192.0.2.20", Ports: many}}, false},
+		"no target":      {[]ForwardConfig{{Ports: []int{1}}}, false},
+		"port in target": {[]ForwardConfig{{Target: "192.0.2.20:1", Ports: []int{1}}}, false},
+		"no ports":       {[]ForwardConfig{{Target: "192.0.2.20"}}, false},
+		"port zero":      {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{0}}}, false},
+		"port twice":     {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{1}}, {Target: "192.0.2.21", Ports: []int{1}}}, false},
+		"check":          {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{1}, Check: 65536}}, false},
+		"name to listen": {[]ForwardConfig{{Listen: "localhost", Target: "192.0.2.20", Ports: []int{1}}}, false},
+	} {
+		c := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43), Forwards: test.forwards}
+		if err := c.Validate(); (err == nil) != test.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestForwardReport(t *testing.T) {
+	good := Forward{Port: 22018, Target: "192.0.2.20", Error: "listen tcp :22018: bind: address already in use"}
+	for name, test := range map[string]struct {
+		forwards []Forward
+		ok       bool
+	}{
+		"none":         {nil, true},
+		"ascending":    {[]Forward{{Port: 1, Target: "a"}, good}, true},
+		"twice":        {[]Forward{good, good}, false},
+		"port":         {[]Forward{{Port: 65536, Target: "a"}}, false},
+		"target":       {[]Forward{{Port: 1, Target: "a b"}}, false},
+		"control text": {[]Forward{{Port: 1, Target: "a", Error: "\x00"}}, false},
+		"too many":     {make([]Forward, MaxForwards+1), false},
+	} {
+		if err := (FRPStatus{Forwards: test.forwards}).Validate(); (err == nil) != test.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for check, ok := range map[LineCheck]bool{
+		{Target: "192.0.2.20", Port: 9737}:                                    true,
+		{Target: "ix.example.invalid", Port: 9737, SinceMS: 5, LatencyMS: 40}: true,
+		{Target: "192.0.2.20", Port: 9737, SinceMS: 5, Error: "refused"}:      true,
+		{Target: "", Port: 9737}:                                              false,
+		{Target: "192.0.2.20"}:                                                false,
+		{Target: "192.0.2.20", Port: 9737, LatencyMS: -1}:                     false,
+		{Target: "192.0.2.20", Port: 9737, Error: "\x00"}:                     false,
+	} {
+		if err := (FRPStatus{Checks: []LineCheck{check}}).Validate(); (err == nil) != ok {
+			t.Errorf("%+v: %v", check, err)
+		}
+	}
+}

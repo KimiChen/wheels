@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -199,12 +200,26 @@ type adminRegion struct {
 	EnrollmentAt *time.Time   `json:"enrollment_at"`
 	Totals       tunnelTotals `json:"totals"`
 }
+
+// adminLine is a line of the configuration. The state of its hops is in the
+// rows of their nodes.
+type adminLine struct {
+	Name   string     `json:"name"`
+	Region string     `json:"region"`
+	Addr   string     `json:"addr"`
+	Hops   []adminHop `json:"hops"`
+}
+type adminHop struct {
+	NodeID string `json:"node_id"`
+	Addr   string `json:"addr"`
+}
 type adminSnapshot struct {
 	GeneratedAt      time.Time     `json:"generated_at"`
 	IntervalSeconds  int           `json:"interval_seconds"`
 	Nodes            []adminNode   `json:"nodes"`
 	CredentialsState string        `json:"credentials_state"`
 	Regions          []adminRegion `json:"regions"`
+	Lines            []adminLine   `json:"lines"`
 	Totals           tunnelTotals  `json:"totals"`
 }
 
@@ -236,6 +251,17 @@ func (s *Service) adminSnapshot() adminSnapshot {
 		}
 		row.Totals = sum.totals()
 		out.Regions = append(out.Regions, row)
+	}
+	out.Lines = make([]adminLine, 0, len(s.cfg.Lines))
+	for _, l := range s.cfg.Lines {
+		line := adminLine{Name: l.Name, Region: l.Region, Addr: l.Addr}
+		if region, ok := s.regionConfig(l.Region); ok && line.Addr == "" {
+			line.Addr = region.ServerAddr
+		}
+		for _, h := range l.Hops {
+			line.Hops = append(line.Hops, adminHop{strconv.FormatInt(h.Node, 10), h.Addr})
+		}
+		out.Lines = append(out.Lines, line)
 	}
 	out.Nodes = make([]adminNode, 0, len(s.nodes))
 	for _, n := range s.nodes {

@@ -27,13 +27,18 @@ type tunnelRate struct{ rx, tx float64 }
 type tunnelState struct {
 	status *shared.FRPStatus
 	// base holds the counters at the report of baseAt. Both start over with
-	// every session: the agent may have restarted in between.
+	// every session: the agent may have restarted in between. Forwards are in
+	// it as well, under forwardKey.
 	base   map[string]tunnelBytes
 	baseAt time.Time
 	// rates covers the time between the last two compared reports, nil before
 	// the second one of a session.
 	rates map[string]tunnelRate
 }
+
+// forwardKey names a forwarded port beside the tunnels. No tunnel has such a
+// name: the protocol refuses control characters.
+func forwardKey(port int) string { return "\x00" + strconv.Itoa(port) }
 
 // sample compares the tunnels with the previous report. elapsed is the time the
 // new rates cover, 0 for the first report of a session; ok is false when this
@@ -49,13 +54,19 @@ func (t *tunnelState) sample(now time.Time) (elapsed time.Duration, ok bool) {
 	}
 	next := make(map[string]tunnelBytes, len(t.status.Tunnels))
 	rates := make(map[string]tunnelRate, len(t.status.Tunnels))
-	for _, v := range t.status.Tunnels {
-		old := t.base[v.Name]
-		if v.RXBytes < old.rx || v.TXBytes < old.tx {
+	compare := func(name string, rx, tx uint64) {
+		old := t.base[name]
+		if rx < old.rx || tx < old.tx {
 			old = tunnelBytes{}
 		}
-		next[v.Name] = tunnelBytes{v.RXBytes, v.TXBytes}
-		rates[v.Name] = tunnelRate{float64(v.RXBytes-old.rx) / elapsed.Seconds(), float64(v.TXBytes-old.tx) / elapsed.Seconds()}
+		next[name] = tunnelBytes{rx, tx}
+		rates[name] = tunnelRate{float64(rx-old.rx) / elapsed.Seconds(), float64(tx-old.tx) / elapsed.Seconds()}
+	}
+	for _, v := range t.status.Tunnels {
+		compare(v.Name, v.RXBytes, v.TXBytes)
+	}
+	for _, v := range t.status.Forwards {
+		compare(forwardKey(v.Port), v.RXBytes, v.TXBytes)
 	}
 	first := t.base == nil
 	t.base, t.baseAt = next, now
@@ -166,14 +177,39 @@ type adminTunnel struct {
 	TXRate      *float64 `json:"tx_bytes_per_second"`
 }
 
+// adminForward is a port the node passes on. It is in no total: a tunnel at the
+// end of the line counts the same bytes.
+type adminForward struct {
+	Port        int      `json:"port"`
+	Target      string   `json:"target"`
+	Error       string   `json:"error"`
+	Connections *string  `json:"connections"`
+	RXBytes     string   `json:"rx_bytes"`
+	TXBytes     string   `json:"tx_bytes"`
+	RXRate      *float64 `json:"rx_bytes_per_second"`
+	TXRate      *float64 `json:"tx_bytes_per_second"`
+}
+
+// adminCheck is the view of a node down one line. The latency is null while the
+// line is down.
+type adminCheck struct {
+	Target    string `json:"target"`
+	Port      int    `json:"port"`
+	SinceMS   int64  `json:"since_ms"`
+	LatencyMS *int64 `json:"latency_ms"`
+	Error     string `json:"error"`
+}
+
 // adminTunnels is null in the node's row until the node has told about its
 // frpc. While the node does not report, everything in it is the last known.
 type adminTunnels struct {
-	Live          bool          `json:"live"`
-	ConnectedAtMS int64         `json:"connected_at_ms"`
-	Omitted       int           `json:"omitted"`
-	Totals        tunnelTotals  `json:"totals"`
-	Tunnels       []adminTunnel `json:"tunnels"`
+	Live          bool           `json:"live"`
+	ConnectedAtMS int64          `json:"connected_at_ms"`
+	Omitted       int            `json:"omitted"`
+	Totals        tunnelTotals   `json:"totals"`
+	Tunnels       []adminTunnel  `json:"tunnels"`
+	Forwards      []adminForward `json:"forwards"`
+	Checks        []adminCheck   `json:"checks"`
 }
 
 func (t *tunnelState) admin(live bool) *adminTunnels {
@@ -182,7 +218,7 @@ func (t *tunnelState) admin(live bool) *adminTunnels {
 	}
 	var sum tunnelSum
 	sum.add(t, live)
-	out := &adminTunnels{Live: live, ConnectedAtMS: t.status.ConnectedAtMS, Omitted: t.status.Omitted, Totals: sum.totals(), Tunnels: make([]adminTunnel, 0, len(t.status.Tunnels))}
+	out := &adminTunnels{Live: live, ConnectedAtMS: t.status.ConnectedAtMS, Omitted: t.status.Omitted, Totals: sum.totals(), Tunnels: make([]adminTunnel, 0, len(t.status.Tunnels)), Forwards: make([]adminForward, 0, len(t.status.Forwards)), Checks: make([]adminCheck, 0, len(t.status.Checks))}
 	for _, v := range t.status.Tunnels {
 		row := adminTunnel{Name: v.Name, Type: v.Type, State: v.State, Error: v.Error, RemoteAddr: v.RemoteAddr,
 			RXBytes: strconv.FormatUint(v.RXBytes, 10), TXBytes: strconv.FormatUint(v.TXBytes, 10)}
@@ -195,6 +231,25 @@ func (t *tunnelState) admin(live bool) *adminTunnels {
 			row.RXRate, row.TXRate = &r.rx, &r.tx
 		}
 		out.Tunnels = append(out.Tunnels, row)
+	}
+	for _, v := range t.status.Forwards {
+		row := adminForward{Port: v.Port, Target: v.Target, Error: v.Error, RXBytes: strconv.FormatUint(v.RXBytes, 10), TXBytes: strconv.FormatUint(v.TXBytes, 10)}
+		if live {
+			n := strconv.FormatUint(v.Connections, 10)
+			row.Connections = &n
+		}
+		if live && t.rates != nil {
+			r := t.rates[forwardKey(v.Port)]
+			row.RXRate, row.TXRate = &r.rx, &r.tx
+		}
+		out.Forwards = append(out.Forwards, row)
+	}
+	for _, v := range t.status.Checks {
+		row := adminCheck{Target: v.Target, Port: v.Port, SinceMS: v.SinceMS, Error: v.Error}
+		if v.SinceMS != 0 && v.Error == "" {
+			row.LatencyMS = &v.LatencyMS
+		}
+		out.Checks = append(out.Checks, row)
 	}
 	return out
 }

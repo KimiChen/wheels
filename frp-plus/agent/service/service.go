@@ -15,6 +15,7 @@ import (
 
 	"github.com/fatedier/frp/extension/frpmonitor/agent/address"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/collect"
+	"github.com/fatedier/frp/extension/frpmonitor/agent/forward"
 	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 	"github.com/fatedier/frp/pkg/util/log"
@@ -188,6 +189,7 @@ func (s *Service) sampleFRP(now time.Time) json.RawMessage {
 		s.frpSession, s.frpSince = session, now
 	}
 	status := shared.FRPStatus{}
+	status.Forwards, status.Checks = forward.Report()
 	if session != nil {
 		status.ConnectedAtMS = s.frpSince.UnixMilli()
 	}
@@ -197,7 +199,7 @@ func (s *Service) sampleFRP(now time.Time) json.RawMessage {
 		if err != nil {
 			return nil
 		}
-		if len(data) <= maxFRPStatus {
+		if len(data) <= maxFRPStatus || len(status.Tunnels) == 0 {
 			return data
 		}
 		// Many long names and errors together can exceed one frame.

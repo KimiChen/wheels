@@ -70,6 +70,11 @@ func (c *Counter) Sent(n int) {
 	}
 }
 
+// Read returns the totals. Each value is current, together they are no snapshot.
+func (c *Counter) Read() (rx, tx, connections uint64) {
+	return c.rx.Load(), c.tx.Load(), uint64(max(c.connections.Load(), 0))
+}
+
 // Stream counts one connection from now until it is closed or finish is
 // called, whichever comes first, and every byte read from or written to it.
 // Both ends are needed: frpc closes only the inner connection when the local
@@ -140,10 +145,10 @@ func Report(proxies []Proxy) (list []shared.Tunnel, omitted int) {
 			t.State = state
 		}
 		if c := Of(p.Name, p.Type); c != nil {
-			t.RXBytes, t.TXBytes = c.rx.Load(), c.tx.Load()
+			var open uint64
+			t.RXBytes, t.TXBytes, open = c.Read()
 			// UDP and SUDP carry datagrams of many visitors over one connection.
 			if p.Type != "udp" && p.Type != "sudp" {
-				open := uint64(max(c.connections.Load(), 0))
 				t.Connections = &open
 			}
 		}

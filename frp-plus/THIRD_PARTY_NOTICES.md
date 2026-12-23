@@ -18,7 +18,7 @@
 [补丁清单](patches/README.md) 记录上游改动。扩展源码映射到
 `extension/frpmonitor/{agent,monitor,shared,web}`。
 
-- `0001` 为 frpc 增加 `--plus-config`、独立版本输出和监控生命周期，提供只读状态快照和独立 WSS 上报，保留原生配置更新。
+- `0001` 为 frpc 增加 `--plus-config`、独立版本输出、监控生命周期和端口转发的启动，提供只读状态快照和独立 WSS 上报，保留原生配置更新。
 - `0002` 引入 SQLite 和可选的内嵌 VictoriaMetrics，锁定 Go 依赖和校验值。
 - `0003` 在 frpc 的转发处调用隧道计数。
 - `0004` 登记 `shadowsocks` 插件的配置项和校验，让 UDP 隧道也能交给它处理，引入 blake3。
@@ -57,6 +57,11 @@
 
 密钥派生使用 MIT 许可的 `lukechampine.com/blake3 v1.5.3`。UDP 重放窗口使用上游 frp 已依赖的
 `golang.zx2c4.com/wireguard`。前两者的许可原文在 `monitor/store/licenses/`，发布包保留为 `share/licenses/`。
+
+## 端口转发
+
+`agent/forward` 的 UDP 会话方式参考 Docker 的 [docker-proxy](https://github.com/moby/moby/tree/master/cmd/docker-proxy)
+（Apache-2.0）：每个访问者一个到下一跳的套接字，空闲后关闭。代码独立编写，没有复制源码。
 
 ## web-standard-kit
 

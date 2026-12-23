@@ -123,6 +123,17 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 最多 256 条，名称不重复、最长 256 字节。Agent 在内容变化时发送，并且先于同一批的 `report`；没有收到新的就表示没有变化。
 不含 token、本地服务地址、访问者地址和 visitor。
 
+转发机另带 `forwards`，每个转发的端口一项，按端口升序，最多 128 项，以及 `checks`，每条受检查的线路一项。不转发的节点没有这两个字段：
+
+```json
+"forwards":[{"port":22018,"target":"192.0.2.20","connections":1,"rx_bytes":2048,"tx_bytes":4096}],
+"checks":[{"target":"192.0.2.20","port":9737,"since_ms":1790000000000,"latency_ms":45}]
+```
+
+`target` 是配置里写的下一跳。`error` 是端口监听失败的原因，正常时省略。TCP 和 UDP 合计字节，`connections` 只算 TCP。它们不是隧道，汇总机不把它们计入隧道合计。
+
+`checks` 是从这台机器经 `target` 看终点 frps 的结果。`since_ms` 是进入当前状态的时间，还没有结果时为 0；`error` 是握手失败的原因，正常时省略，此时 `latency_ms` 有效。
+
 ## JSON、大小限制与浏览器边界
 
 ### 公开数据

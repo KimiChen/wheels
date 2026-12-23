@@ -53,6 +53,8 @@ func TestTunnelsAreCounted(t *testing.T) {
 		return l.Addr().(*net.TCPAddr).Port
 	}
 	serverPort, port := free(), free()
+	// The counters outlive the test, so every run counts under names of its own.
+	name := func(kind string) string { return fmt.Sprintf("ss-%s-%d", kind, port) }
 	serverCfg := &v1.ServerConfig{BindAddr: "127.0.0.1", BindPort: serverPort, ProxyBindAddr: "127.0.0.1"}
 	if err := serverCfg.Complete(); err != nil {
 		t.Fatal(err)
@@ -69,7 +71,7 @@ func TestTunnelsAreCounted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "frpc.toml")
 	text := fmt.Sprintf("serverAddr = \"127.0.0.1\"\nserverPort = %d\nloginFailExit = false\n", serverPort)
 	for _, kind := range []string{"tcp", "udp"} {
-		text += fmt.Sprintf("[[proxies]]\nname = \"ss-%s\"\ntype = %q\nremotePort = %d\n[proxies.plugin]\ntype = \"shadowsocks\"\nmethod = %q\npassword = %q\n", kind, kind, port, method, password)
+		text += fmt.Sprintf("[[proxies]]\nname = %q\ntype = %q\nremotePort = %d\n[proxies.plugin]\ntype = \"shadowsocks\"\nmethod = %q\npassword = %q\n", name(kind), kind, port, method, password)
 	}
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -92,7 +94,7 @@ func TestTunnelsAreCounted(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	report := func() (tcp, udp shared.Tunnel) {
-		list, _ := tunnels.Report([]tunnels.Proxy{{Name: "ss-tcp", Type: "tcp"}, {Name: "ss-udp", Type: "udp"}})
+		list, _ := tunnels.Report([]tunnels.Proxy{{Name: name("tcp"), Type: "tcp"}, {Name: name("udp"), Type: "udp"}})
 		return list[0], list[1]
 	}
 	wait := func(what string, ok func() bool) {

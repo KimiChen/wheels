@@ -319,3 +319,59 @@ func TestTrafficOfAnOutageIsMadeUp(t *testing.T) {
 		t.Fatal(n.TrafficPeriodRXBytes, n.TrafficPeriodTXBytes)
 	}
 }
+
+// A forwarded port carries bytes that a tunnel at the end of the line counts
+// again, so it has figures of its own and is part of no total.
+func TestForwardsStayOutOfTheTotals(t *testing.T) {
+	cfg, token := p2Config(t)
+	cfg.Lines = []shared.LineConfig{{Name: "private-line", Region: "tyo", Hops: []shared.HopConfig{{Node: 1, Addr: "192.0.2.10"}, {Node: 7, Addr: "192.0.2.20"}}},
+		{Name: "private-end", Region: "tyo", Addr: "192.0.2.30", Hops: []shared.HopConfig{{Node: 1, Addr: "192.0.2.10"}}}}
+	s, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	c := dial(t, s, token)
+	// A tunnel may carry the number of a port as its name.
+	status := func(rx uint64) *shared.FRPStatus {
+		return &shared.FRPStatus{ConnectedAtMS: 5, Tunnels: []shared.Tunnel{tunnel("22018", 1, 10, 10)},
+			Forwards: []shared.Forward{{Port: 22018, Target: "192.0.2.20", Connections: 4, RXBytes: rx, TXBytes: 7}, {Port: 22078, Target: "192.0.2.20", Error: "address already in use"}},
+			Checks:   []shared.LineCheck{{Target: "192.0.2.20", Port: 9738, SinceMS: 3, LatencyMS: 45}, {Target: "192.0.2.21", Port: 9738}, {Target: "192.0.2.22", Port: 9738, SinceMS: 4, Error: "refused"}}}
+	}
+	report(t, s, c, status(1000))
+	time.Sleep(minTunnelInterval)
+	report(t, s, c, status(5000))
+	view := s.adminSnapshot()
+	frp := view.Nodes[0].FRP
+	if len(frp.Forwards) != 2 || len(frp.Tunnels) != 1 || *frp.Tunnels[0].RXRate != 0 {
+		t.Fatalf("%+v", frp)
+	}
+	if v := frp.Forwards[0]; v.Port != 22018 || v.Target != "192.0.2.20" || *v.Connections != "4" || v.RXBytes != "5000" || *v.RXRate <= 0 || *v.TXRate != 0 {
+		t.Fatalf("%+v", v)
+	}
+	if v := frp.Forwards[1]; v.Error != "address already in use" {
+		t.Fatalf("%+v", v)
+	}
+	// One line is up, one has no result yet, one is down.
+	if v := frp.Checks; len(v) != 3 || *v[0].LatencyMS != 45 || v[0].SinceMS != 3 || v[1].LatencyMS != nil || v[1].Error != "" || v[2].LatencyMS != nil || v[2].Error != "refused" {
+		t.Fatalf("%+v", v)
+	}
+	if view.Totals.Tunnels != 1 || view.Totals.RXBytes != "10" || *view.Totals.Connections != "1" || *view.Totals.RXRate != 0 {
+		t.Fatalf("%+v", view.Totals)
+	}
+	if len(view.Lines) != 2 || view.Lines[0].Region != "tyo" || view.Lines[0].Addr != "192.0.2.2" || view.Lines[1].Addr != "192.0.2.30" || !slices.Equal(view.Lines[0].Hops, []adminHop{{"1", "192.0.2.10"}, {"7", "192.0.2.20"}}) {
+		t.Fatalf("%+v", view.Lines)
+	}
+	public, _ := json.Marshal(s.snapshot(time.Now()))
+	for _, private := range []string{"22018", "192.0.2.", "private-line"} {
+		if strings.Contains(string(public), private) {
+			t.Fatalf("visitors can see %q", private)
+		}
+	}
+	// Without the node its last figures stay, but nothing speaks of now.
+	c.Close()
+	eventually(t, func() bool { return !s.adminSnapshot().Nodes[0].FRP.Live })
+	if v := s.adminSnapshot().Nodes[0].FRP.Forwards[0]; v.RXBytes != "5000" || v.Connections != nil || v.RXRate != nil {
+		t.Fatalf("%+v", v)
+	}
+}

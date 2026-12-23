@@ -52,6 +52,7 @@ try {
   assert.deepEqual(await nav.evaluateAll((a) => a.map((n) => n.dataset.adminView)), [
     "dashboard",
     "tunnels",
+    "lines",
     "nodes",
   ]);
   assert.match(await page.locator("#tunnel-dashboard").innerText(), /已连主控的节点\s+1 \/ 2/);
@@ -154,6 +155,41 @@ try {
   assert.match(await page.locator("#tunnel-live").innerText(), /节点离线，显示最后一次上报/);
   assert.match(await lines.first().innerText(), /4\.0 KiB[\s\S]*未知/);
   await layout();
+  report.stage = "lines";
+  await navigate("lines");
+  const line = (name) => page.locator("#line-list .fp-section", { hasText: name }),
+    short = line("Short line");
+  await short.waitFor();
+  await layout();
+  assert.match(await short.innerText(), /线路正常 · 45 ms[\s\S]*到主控 45 ms[\s\S]*192\.0\.2\.10:6000[\s\S]*Gone node · left-behind[\s\S]*2\.0 MiB[\s\S]*已转发[\s\S]*已持续 10 分/);
+  const long = line("Long line"),
+    configs = page.locator("#line-list textarea");
+  assert.match(await long.innerText(), /Gone node 离线[\s\S]*Gone node 没有转发；Tunnel browser fixture 转给了 192\.0\.2\.2，应为 hk\.example\.invalid/);
+  await short.locator("summary").click();
+  assert(await short.getByRole("checkbox", { name: /6000 · Gone node/ }).isChecked());
+  // Without that port the long line asks for nothing, and the short one works.
+  await long.locator("summary").click();
+  await long.getByRole("checkbox", { name: /6000/ }).uncheck();
+  const generate = page.getByRole("button", { name: "生成配置" }).last();
+  await generate.click();
+  await page.getByText("各台机器已经是这样").waitFor();
+  await long.getByRole("checkbox", { name: /21018 · Tunnel browser fixture · dns/ }).check();
+  assert.equal(await page.getByText("各台机器已经是这样").count(), 0);
+  await generate.click();
+  assert.deepEqual(await configs.evaluateAll((fields) => fields.map((field) => field.value)), [
+    '# Tunnel browser fixture 的全部转发，替换原来的 [[forwards]]\n\n[[forwards]]\ntarget = "192.0.2.2"\nports = [6000]\ncheck = 9738\n\n[[forwards]]\ntarget = "hk.example.invalid"\nports = [9737, 21018]\ncheck = 9737',
+    '# Gone node 的全部转发，替换原来的 [[forwards]]\n\n[[forwards]]\ntarget = "192.0.2.10"\nports = [21018]\ncheck = 9737',
+  ]);
+  await layout();
+  // The figures move on, what was chosen and generated stays.
+  const moving = await short.locator("tbody").innerText();
+  await page.waitForFunction((old) => document.querySelector("#line-list tbody").innerText !== old, moving);
+  assert.equal(await configs.count(), 2);
+  await page.evaluate(() => {
+    location.hash = "#tunnels/node/2/left-behind";
+  });
+  await visible("#tunnel-live .fp-entries code");
+  assert.deepEqual(await page.locator("#tunnel-live .fp-entries code").allTextContents(), ["tcp://192.0.2.2:6000", "tcp://192.0.2.10:6000（Short line）"]);
   await navigate("dashboard");
   await visible("#tunnel-dashboard svg");
   await layout();
