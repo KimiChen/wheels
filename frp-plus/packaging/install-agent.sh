@@ -172,9 +172,12 @@ native_configuration() {
     # end or change a TOML string are escaped.
     frp_token=$(field frp_token | sed 's/[\\"]/\\&/g')
     # The native frpc configuration. Tunnels are added here, as FRP documents them.
+    # frps wants every tunnel name once among all nodes. It gets the user in front
+    # of it, so each node can call its tunnels ssh or ss-tcp.
     cat >"$home/frpc.toml" <<EOF
 serverAddr = "$(field frp_addr)"
 serverPort = $(field frp_port)
+user = "$(field client_id)"
 clientID = "$(field client_id)"
 loginFailExit = false
 auth.method = "token"

@@ -42,7 +42,7 @@ enabled = true
 
 ```toml
 [[proxies]]
-name = "ss-22018-tcp"
+name = "ss-tcp"
 type = "tcp"
 remotePort = 22018
 [proxies.plugin]
@@ -52,7 +52,7 @@ password = "<openssl rand -base64 32 的输出>"
 ipVersion = 4
 
 [[proxies]]
-name = "ss-22018-udp"
+name = "ss-udp"
 type = "udp"
 remotePort = 22018
 [proxies.plugin]
@@ -62,7 +62,7 @@ password = "<同上>"
 ipVersion = 4
 ```
 
-例子是香港节点 1，端口按[统一规则](../README.md#隧道端口)分配，末位 8 留给 Shadowsocks，TCP 和 UDP 共用。同一主控上的隧道不能重名，所以名称带端口。只要 TCP 就不写第二条。`ipVersion = 4` 让 TCP 和 UDP 都从 IPv4 出去，见[选择出口](#选择出口)。
+例子是香港节点 1，端口按[统一规则](../README.md#隧道端口)分配，末位 8 留给 Shadowsocks，TCP 和 UDP 共用。同一主控上的隧道不能重名，`frpc.toml` 里的 `user` 把各节点分开，见[隧道端口](../README.md#隧道端口)。只要 TCP 就不写第二条。`ipVersion = 4` 让 TCP 和 UDP 都从 IPv4 出去，见[选择出口](#选择出口)。
 管理页“端口”一栏点末位 8 的空闲端口，会生成同样的两段配置，`password` 已经填好：用汇总机配置里的 `shadowsocksPassword`，各节点共用一把；没配置时由浏览器每次随机生成，不发给汇总机。要换成别的，按下表生成，两处一起改。共用一把密钥时，它泄露就等于所有节点都能被访问，更换要逐台改；想互相隔开就给每个节点换成自己的。节点程序要是带这个插件的版本，旧版本会拒绝这份配置，服务起不来；加好后先用 `frp-plus-agent verify` 检查，再重启服务。
 
 | `method` | `password` |

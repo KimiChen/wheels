@@ -25,25 +25,27 @@ test("tunnels are found by their port, TCP and UDP side by side", () => {
   assert.deepEqual(tunnels.map(item => portNote(item, node, hk) !== ""), [false, false, true, false, false]);
 });
 
-test("the lines name the tunnel after its port, because frps wants names of its own", () => {
-  assert.equal(tunnelConfig(21012), '[[proxies]]\nname = "ssh-21012"\ntype = "tcp"\nlocalPort = 22\nremotePort = 21012');
-  assert.match(tunnelConfig(21015), /localPort = 8080 {2}# 改成本机服务的端口/);
+const one = {id: "1"};
+test("the lines name the tunnel after its use, and the user keeps the nodes apart", () => {
+  assert.equal(tunnelConfig(one, 21012), '# frpc.toml 开头要有 user = "node-1"，没有就补上，否则会和别的节点重名\n[[proxies]]\nname = "ssh"\ntype = "tcp"\nlocalPort = 22\nremotePort = 21012');
+  // A node can have several of these.
+  assert.match(tunnelConfig(one, 21015), /name = "tunnel-21015"[\s\S]*localPort = 8080 {2}# 改成本机服务的端口/);
 });
 
 test("Shadowsocks is served by the node program, for TCP and UDP, with the configured key or a new one", () => {
-  const ss = tunnelConfig(21018);
-  assert.deepEqual(ss.match(/name = .*/g), ['name = "ss-21018-tcp"', 'name = "ss-21018-udp"']);
+  const ss = tunnelConfig(one, 21018);
+  assert.deepEqual(ss.match(/name = .*/g), ['name = "ss-tcp"', 'name = "ss-udp"']);
   assert.deepEqual(ss.match(/^type = .*/gm), ['type = "tcp"', 'type = "shadowsocks"', 'type = "udp"', 'type = "shadowsocks"']);
   assert.equal(ss.match(/^remotePort = 21018\n\[proxies\.plugin\]$/gm).length, 2);
   const keys = text => [...text.matchAll(/^password = "([A-Za-z0-9+/]{43}=)"\nipVersion = 4$/gm)].map(match => match[1]);
   const [first, second, ...more] = keys(ss);
   assert.equal(atob(first).length, 32);
   assert.deepEqual([second, more.length], [first, 0]);
-  assert.notEqual(keys(tunnelConfig(21018))[0], first);
+  assert.notEqual(keys(tunnelConfig(one, 21018))[0], first);
   assert.match(ss, /每次点都不同/);
-  const shared = tunnelConfig(21018, first);
+  const shared = tunnelConfig(one, 21018, first);
   assert.deepEqual(keys(shared), [first, first]);
   assert.match(shared, /取自汇总机的配置/);
   assert.doesNotMatch(ss, /localPort/);
-  assert.match(ss, /^# .*旧版本先重装.*\n# .*要更换就运行 openssl rand -base64 32.*\n\[\[proxies\]\]\n/);
+  assert.match(ss, /^# .*user = "node-1".*\n# .*旧版本先重装.*\n# .*要更换就运行 openssl rand -base64 32.*\n\[\[proxies\]\]\n/);
 });

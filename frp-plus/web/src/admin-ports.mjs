@@ -51,14 +51,18 @@ export function portNote(tunnel, node, region) {
 }
 
 // The lines for the node's frpc.toml. frps refuses a second tunnel of the same
-// name, whichever node it comes from, so the name carries the port.
+// name, whichever node it comes from. The user in that file, which the
+// installation writes, goes in front of every name on the way to the frps, so a
+// name only has to be unique on its node. The ports without a fixed use can be
+// several of a kind and keep their number.
 export const isShadowsocks = port => port % NODE === 8;
-export function tunnelConfig(port, key) {
-  if (isShadowsocks(port)) return shadowsocksConfig(port, key);
-  const use = uses[port % NODE] ?? {name: "tunnel", port: 8080};
+export function tunnelConfig(node, port, key) {
+  const head = `# frpc.toml 开头要有 user = "node-${node.id}"，没有就补上，否则会和别的节点重名\n`;
+  if (isShadowsocks(port)) return head + shadowsocksConfig(port, key);
+  const use = uses[port % NODE] ?? {name: `tunnel-${port}`, port: 8080};
   const hint = uses[port % NODE] ? "" : "  # 改成本机服务的端口";
-  return `[[proxies]]
-name = "${use.name}-${port}"
+  return `${head}[[proxies]]
+name = "${use.name}"
 type = "tcp"
 localPort = ${use.port}${hint}
 remotePort = ${port}`;
@@ -69,7 +73,7 @@ remotePort = ${port}`;
 // a new one every time and sends it nowhere: a fixed one in this file would be
 // known to everybody.
 // A program from before the plugin refuses the file as well, and then none of
-// the node's tunnels run: the first line says so.
+// the node's tunnels run: the comment says so.
 // Left to the system, TCP prefers IPv6 and UDP IPv4, and one site sees two
 // addresses. Every node has IPv4, so both use that one.
 function shadowsocksConfig(port, configured) {
@@ -77,7 +81,7 @@ function shadowsocksConfig(port, configured) {
   return `# 节点程序要带 shadowsocks 插件；旧版本先重装，否则服务起不来
 # ${configured ? "密钥取自汇总机的配置，各节点共用" : "密钥已随机生成，每次点都不同"}。要更换就运行 openssl rand -base64 32，两处 password 一起改
 ` + ["tcp", "udp"].map(type => `[[proxies]]
-name = "ss-${port}-${type}"
+name = "ss-${type}"
 type = "${type}"
 remotePort = ${port}
 [proxies.plugin]

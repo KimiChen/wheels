@@ -102,7 +102,7 @@ def run(agent, original_frps, overview, timeout):
             if (answer["frp_port"], answer["frp_token"]) != (str(control[region]), tokens[region]):
                 raise SmokeFailure("a registration does not lead to the frps of its region")
             native, plus = root / f"frpc-{region}.toml", write_plus(region)
-            write_private(native, f'serverAddr = "{answer["frp_addr"]}"\nserverPort = {answer["frp_port"]}\nclientID = "{answer["client_id"]}"\n'
+            write_private(native, f'serverAddr = "{answer["frp_addr"]}"\nserverPort = {answer["frp_port"]}\nuser = "{answer["client_id"]}"\nclientID = "{answer["client_id"]}"\n'
                           'loginFailExit = false\n' + local.render_auth(answer["frp_token"])
                           + f'[[proxies]]\nname = "private-echo"\ntype = "tcp"\nlocalPort = {echo_port}\nremotePort = {remote[region]}\n')
             verify(agent, native, "agent configuration", timeout, plus)

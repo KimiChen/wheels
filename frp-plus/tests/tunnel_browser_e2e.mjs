@@ -239,7 +239,7 @@ try {
   assert.equal(await page.locator("#ports-result").isVisible(), false);
   await ports.nth(2).getByRole("button").click();
   const config = await page.locator("#ports-config").inputValue();
-  assert.match(config, /name = "ssh-21012"[\s\S]*localPort = 22\nremotePort = 21012/);
+  assert.match(config, /user = "node-1"[\s\S]*name = "ssh"[\s\S]*localPort = 22\nremotePort = 21012/);
   await page.setViewportSize({ width: 390, height: 900 });
   await layout();
   await page.setViewportSize({ width: 1440, height: 1000 });

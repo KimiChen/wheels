@@ -154,7 +154,7 @@ class InstallTests(InstallCase):
         for path in (native, plus):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(tomllib.loads(native.read_text()), {
-            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
+            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'user': 'node-7', 'clientID': 'node-7', 'loginFailExit': False,
             'auth': {'method': 'token', 'token': FRP_TOKEN},
         })
         self.assertEqual(tomllib.loads(plus.read_text()), {
@@ -305,7 +305,7 @@ class MacInstallTests(InstallCase):
             self.assertEqual(path.stat().st_mode & 0o777, mode, path)
         self.assertEqual(self.program.read_bytes(), self.agent)
         self.assertEqual(tomllib.loads(native.read_text()), {
-            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'clientID': 'node-7', 'loginFailExit': False,
+            'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'user': 'node-7', 'clientID': 'node-7', 'loginFailExit': False,
             'auth': {'method': 'token', 'token': FRP_TOKEN},
             'log': {'to': str(logs / 'frp-plus-agent.log'), 'maxDays': 7},
         })

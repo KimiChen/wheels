@@ -354,7 +354,7 @@ async function showTunnelConfig(port) {
     catch (error) { if (loggedIn) notice(errorText(error), "error"); return; }
     if (selectedID !== id) return;
   }
-  field.value = tunnelConfig(port, key); field.rows = field.value.split("\n").length;
+  field.value = tunnelConfig({id}, port, key); field.rows = field.value.split("\n").length;
   $("ports-result").hidden = false; field.focus(); field.select();
 }
 function clearPorts() { $("ports-config").value = ""; $("ports-result").hidden = true; }
