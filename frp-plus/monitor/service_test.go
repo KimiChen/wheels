@@ -255,7 +255,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 		t.Fatal(err)
 	}
 	return shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, ReportIntervalSeconds: 1, RetentionDays: 7, Timezone: "Asia/Shanghai", DatabaseFile: path,
-		Regions: []shared.RegionConfig{{ID: "hk", Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "frp secret=with/signs"}, {ID: "tyo", Name: "东京", ServerAddr: "192.0.2.2", ServerPort: 9738, Token: "another-token"}}}
+		Regions: []shared.RegionConfig{{ID: "hk", Number: 1, Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "frp secret=with/signs"}, {ID: "tyo", Number: 2, Name: "东京", ServerAddr: "192.0.2.2", ServerPort: 9738, Token: "another-token"}}}
 }
 func TestControlDatabaseRequiredAndPrivate(t *testing.T) {
 	token := randomToken()

@@ -47,8 +47,8 @@ def run(agent, original_frps, overview, timeout):
         folder = local.initialize(root / "overview", config=local.settings(root, {"FRP_MONITOR_PORT": str(web_port)}))
         config, database = folder / "frp-plus-overview.toml", folder / "data/control.sqlite"
         text = config.read_text().split("\n[[regions]]")[0].replace("reportIntervalSeconds = 5", "reportIntervalSeconds = 1")
-        config.write_text(text + "".join(local.render_region({"id": region, "name": name, "serverAddr": LOOPBACK, "serverPort": control[region],
-                                                              "token": tokens[region]}) for region, name in NAMES.items()))
+        config.write_text(text + "".join(local.render_region({"id": region, "number": number, "name": name, "serverAddr": LOOPBACK, "serverPort": control[region],
+                                                              "token": tokens[region]}) for number, (region, name) in enumerate(NAMES.items(), 1)))
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("DELETE FROM nodes")
             for region, key in keys.items():

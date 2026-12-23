@@ -37,7 +37,7 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(set(frpc), {"serverAddr", "serverPort", "clientID", "loginFailExit", "auth"})
             self.assertEqual(frps["auth"], {"method": "token", "token": frpc["auth"]["token"]})
             self.assertEqual((credentials["id"], credentials["region"]), (1, "local"))
-            self.assertEqual(plus["regions"], [{"id": "local", "name": "本机", "serverAddr": "127.0.0.1", "serverPort": 9737, "token": frps["auth"]["token"]}])
+            self.assertEqual(plus["regions"], [{"id": "local", "number": 1, "name": "本机", "serverAddr": "127.0.0.1", "serverPort": 9737, "token": frps["auth"]["token"]}])
             self.assertEqual(plus["githubAdminIDs"], [])
             self.assertEqual(plus["historyDataPath"], "")
             self.assertTrue(agent["allowInsecureLoopback"])

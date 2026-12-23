@@ -6,7 +6,7 @@ import (
 )
 
 func testRegions() []RegionConfig {
-	return []RegionConfig{{ID: "hk", Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "secret"}}
+	return []RegionConfig{{ID: "hk", Number: 1, Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "secret"}}
 }
 
 func TestRegionConfiguration(t *testing.T) {
@@ -18,6 +18,8 @@ func TestRegionConfiguration(t *testing.T) {
 		"no region":        func(c *MonitorConfig) { c.Regions = nil },
 		"no id":            func(c *MonitorConfig) { c.Regions[0].ID = "" },
 		"upper-case id":    func(c *MonitorConfig) { c.Regions[0].ID = "HK" },
+		"no number":        func(c *MonitorConfig) { c.Regions[0].Number = 0 },
+		"two-digit number": func(c *MonitorConfig) { c.Regions[0].Number = 10 },
 		"no name":          func(c *MonitorConfig) { c.Regions[0].Name = "" },
 		"padded name":      func(c *MonitorConfig) { c.Regions[0].Name = " 香港" },
 		"port in address":  func(c *MonitorConfig) { c.Regions[0].ServerAddr = "hk.example.invalid:9737" },
@@ -26,8 +28,21 @@ func TestRegionConfiguration(t *testing.T) {
 		"no port":          func(c *MonitorConfig) { c.Regions[0].ServerPort = 0 },
 		"no token":         func(c *MonitorConfig) { c.Regions[0].Token = "" },
 		"two-line token":   func(c *MonitorConfig) { c.Regions[0].Token = "a\nb" },
-		"same id":          func(c *MonitorConfig) { r := c.Regions[0]; r.Name = "other"; c.Regions = append(c.Regions, r) },
-		"same name":        func(c *MonitorConfig) { r := c.Regions[0]; r.ID = "other"; c.Regions = append(c.Regions, r) },
+		"same id": func(c *MonitorConfig) {
+			r := c.Regions[0]
+			r.Name, r.Number = "other", 2
+			c.Regions = append(c.Regions, r)
+		},
+		"same name": func(c *MonitorConfig) {
+			r := c.Regions[0]
+			r.ID, r.Number = "other", 2
+			c.Regions = append(c.Regions, r)
+		},
+		"same number": func(c *MonitorConfig) {
+			r := c.Regions[0]
+			r.ID, r.Name = "other", "other"
+			c.Regions = append(c.Regions, r)
+		},
 		"unknown timezone": func(c *MonitorConfig) { c.Timezone = "Mars/Base" },
 		"machine timezone": func(c *MonitorConfig) { c.Timezone = "Local" },
 		"slow reports":     func(c *MonitorConfig) { c.ReportIntervalSeconds = 61 },

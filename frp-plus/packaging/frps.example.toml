@@ -6,3 +6,9 @@ bindPort = 9737
 # 同一个值写进汇总机上该地域的 token。
 auth.method = "token"
 auth.token = "<随机字符串>"
+
+# 隧道端口只开放本地域的一千个：20000 + 地域编号 × 1000，这里是香港（1）。防火墙开放同一段。
+# frps 不区分节点，用了别的节点的端口由汇总机的管理页标出。
+allowPorts = [{ start = 21000, end = 21999 }]
+# 每个节点 10 个端口。frps 按隧道计数，同一端口的 TCP 和 UDP 算两个。
+maxPortsPerClient = 20

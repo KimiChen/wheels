@@ -14,6 +14,7 @@ const agentToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 const regionTOML = `[[regions]]
 id = "hk"
 name = "香港"
+number = 1
 serverAddr = "hk.example.invalid"
 serverPort = 9737
 token = "secret"
@@ -22,6 +23,7 @@ token = "secret"
 const regionYAML = `regions:
 - id: hk
   name: 香港
+  number: 1
   serverAddr: hk.example.invalid
   serverPort: 9737
   token: secret
@@ -52,7 +54,7 @@ githubClientSecret: fixture-secret
 githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/callback
 githubAdminIDs: [42]
 ` + regionYAML,
-		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"regions":[{"id":"hk","name":"香港","serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
+		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"regions":[{"id":"hk","name":"香港","number":1,"serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := LoadMonitor(write(t, name, content))

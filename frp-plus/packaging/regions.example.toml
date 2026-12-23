@@ -2,6 +2,7 @@
 # 初始化后这些内容在 frp-plus-overview.toml 里，改动后重启 frp-plus-overview。
 #
 # id         保存在每个节点上，定下后不要改。1–32 位小写字母、数字或连字符
+# number     地域编号，1–9，不能重复。隧道端口按它分配，例如 1 对应 21000–21999，定下后不要改
 # name       页面上的地域名
 # serverAddr 节点连接的 frps 地址，域名或 IP，不带端口
 # serverPort frps.toml 的 bindPort
@@ -9,6 +10,7 @@
 
 [[regions]]
 id = "hk"
+number = 1
 name = "香港"
 serverAddr = "hk.example.invalid"
 serverPort = 9737
@@ -16,6 +18,7 @@ token = "<香港 frps 的 auth.token>"
 
 [[regions]]
 id = "tyo"
+number = 2
 name = "东京"
 serverAddr = "tyo.example.invalid"
 serverPort = 9737
@@ -23,6 +26,7 @@ token = "<东京 frps 的 auth.token>"
 
 [[regions]]
 id = "sea"
+number = 3
 name = "西雅图"
 serverAddr = "sea.example.invalid"
 serverPort = 9737
@@ -30,6 +34,7 @@ token = "<西雅图 frps 的 auth.token>"
 
 [[regions]]
 id = "sin"
+number = 4
 name = "新加坡"
 serverAddr = "sin.example.invalid"
 serverPort = 9737
@@ -37,6 +42,7 @@ token = "<新加坡 frps 的 auth.token>"
 
 [[regions]]
 id = "fra"
+number = 5
 name = "法兰克福"
 serverAddr = "fra.example.invalid"
 serverPort = 9737
@@ -44,6 +50,7 @@ token = "<法兰克福 frps 的 auth.token>"
 
 [[regions]]
 id = "gz"
+number = 6
 name = "广州"
 serverAddr = "gz.example.invalid"
 serverPort = 9737

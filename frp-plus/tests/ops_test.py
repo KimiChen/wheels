@@ -188,8 +188,8 @@ class OpsTests(unittest.TestCase):
         """A regions file as an operator writes it: private and with comments."""
         path = self.root / f'regions-{len(list(self.root.glob("regions-*")))}.toml'
         local.private(path, text if text is not None else (
-            '# hk\n[[regions]]\nid = "hk"\nname = "香港"\nserverAddr = "hk.example.invalid"\nserverPort = 9737\ntoken = "a \\"quoted\\" token"\n'
-            '[[regions]]\nid = "tyo"\nname = "东京"\nserverAddr = "192.0.2.2"\nserverPort = 9738\ntoken = "other"\n'))
+            '# hk\n[[regions]]\nid = "hk"\nnumber = 1\nname = "香港"\nserverAddr = "hk.example.invalid"\nserverPort = 9737\ntoken = "a \\"quoted\\" token"\n'
+            '[[regions]]\nid = "tyo"\nnumber = 2\nname = "东京"\nserverAddr = "192.0.2.2"\nserverPort = 9738\ntoken = "other"\n'))
         return str(path)
 
     def init(self, name, config=None, **options):
@@ -213,7 +213,7 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(monitor['historyDataPath'], '')
         self.assertEqual((monitor['githubAdminIDs'], monitor['githubClientSecret']), ([42], 'example-oauth-secret'))
         self.assertEqual([region['id'] for region in monitor['regions']], ['hk', 'tyo'])
-        self.assertEqual(monitor['regions'][0], {'id': 'hk', 'name': '香港', 'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'token': 'a "quoted" token'})
+        self.assertEqual(monitor['regions'][0], {'id': 'hk', 'number': 1, 'name': '香港', 'serverAddr': 'hk.example.invalid', 'serverPort': 9737, 'token': 'a "quoted" token'})
         with closing(sqlite3.connect(folder / 'data/control.sqlite')) as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM nodes').fetchone(), (0,))
         archive = ops.backup(folder, self.backups / 'github.tar.gz')

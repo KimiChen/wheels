@@ -191,6 +191,7 @@ type adminNode struct {
 // adminRegion is a region of the configuration without its FRP token.
 type adminRegion struct {
 	shared.Region
+	Number     int    `json:"number"`
 	ServerAddr string `json:"server_addr"`
 	ServerPort int    `json:"server_port"`
 	// EnrollmentAt is when the installation key was generated, nil while none
@@ -224,7 +225,7 @@ func (s *Service) adminSnapshot() adminSnapshot {
 	sums, all := s.regionSums(now)
 	out.Totals = all.totals()
 	for _, r := range s.cfg.Regions {
-		row := adminRegion{Region: s.region(r.ID), ServerAddr: r.ServerAddr, ServerPort: r.ServerPort}
+		row := adminRegion{Region: s.region(r.ID), Number: r.Number, ServerAddr: r.ServerAddr, ServerPort: r.ServerPort}
 		if key, ok := s.enrollment[r.ID]; ok {
 			at := time.UnixMilli(key.CreatedAtMS).UTC()
 			row.EnrollmentAt = &at

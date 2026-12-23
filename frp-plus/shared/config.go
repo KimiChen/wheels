@@ -87,15 +87,20 @@ type MonitorConfig struct {
 // to it: the values go to the machines that register as nodes of the region.
 type RegionConfig struct {
 	// ID is stored with every node of the region and must stay the same.
-	ID   string `json:"id,omitempty"`
-	Name string `json:"name,omitempty"`
+	ID string `json:"id,omitempty"`
+	// Number is the digit of the region in the public ports of its nodes:
+	// 21070 to 21079 belong to node 7 of region 1. The admin page derives the
+	// ports from it; nothing refuses a tunnel that uses another one.
+	Number int    `json:"number,omitempty"`
+	Name   string `json:"name,omitempty"`
 	// ServerAddr, ServerPort and Token are what a frpc.toml needs to sign in.
 	ServerAddr string `json:"serverAddr,omitempty"`
 	ServerPort int    `json:"serverPort,omitempty"`
 	Token      string `json:"token,omitempty"`
 }
 
-const maxRegions = 64
+// A region number is one digit.
+const maxRegions = 9
 
 var regionID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -104,6 +109,9 @@ func ValidRegionID(id string) bool { return regionID.MatchString(id) }
 func (r RegionConfig) validate() error {
 	if !ValidRegionID(r.ID) {
 		return errors.New("a region id has 1..32 lower-case letters, digits or hyphens")
+	}
+	if r.Number < 1 || r.Number > maxRegions {
+		return fmt.Errorf("number of region %s must be 1..%d", r.ID, maxRegions)
 	}
 	if !printable(r.Name, 128, false) || strings.TrimSpace(r.Name) != r.Name {
 		return fmt.Errorf("invalid name of region %s", r.ID)
@@ -175,15 +183,15 @@ func (c MonitorConfig) Validate() error {
 	if len(c.Regions) == 0 || len(c.Regions) > maxRegions {
 		return fmt.Errorf("1..%d regions are required", maxRegions)
 	}
-	ids, names := map[string]bool{}, map[string]bool{}
+	ids, names, numbers := map[string]bool{}, map[string]bool{}, map[int]bool{}
 	for _, r := range c.Regions {
 		if err := r.validate(); err != nil {
 			return err
 		}
-		if ids[r.ID] || names[r.Name] {
-			return fmt.Errorf("region %s repeats an id or a name", r.ID)
+		if ids[r.ID] || names[r.Name] || numbers[r.Number] {
+			return fmt.Errorf("region %s repeats an id, a name or a number", r.ID)
 		}
-		ids[r.ID], names[r.Name] = true, true
+		ids[r.ID], names[r.Name], numbers[r.Number] = true, true, true
 	}
 	configured := c.GitHubClientID != "" || c.GitHubClientSecret != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {

@@ -212,7 +212,7 @@ func TestClientAndMonitorEndToEndTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600)
-	mon, err := monitor.Start(context.Background(), shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, Timezone: "Asia/Shanghai", Regions: []shared.RegionConfig{{ID: "hk", Name: "Region", ServerAddr: "192.0.2.1", ServerPort: 7000, Token: "synthetic"}}, DatabaseFile: database, CertFile: certFile, KeyFile: keyFile, ReportIntervalSeconds: 1})
+	mon, err := monitor.Start(context.Background(), shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, Timezone: "Asia/Shanghai", Regions: []shared.RegionConfig{{ID: "hk", Number: 1, Name: "Region", ServerAddr: "192.0.2.1", ServerPort: 7000, Token: "synthetic"}}, DatabaseFile: database, CertFile: certFile, KeyFile: keyFile, ReportIntervalSeconds: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

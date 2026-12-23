@@ -28,7 +28,7 @@ KEYS = {"FRP_MONITOR_PORT", "FRP_SERVER_PORT", "FRP_MONITOR_INTERVAL_SECONDS", "
 # control database, certificates and history are in its data/ directory, which
 # only the service can open.
 CONFIG = "frp-plus-overview.toml"
-REGION_KEYS = {"id": str, "name": str, "serverAddr": str, "serverPort": int, "token": str}
+REGION_KEYS = {"id": str, "number": int, "name": str, "serverAddr": str, "serverPort": int, "token": str}
 DATA_FILES = ("control.sqlite", "local.crt", "local.key", "tls.crt", "tls.key")
 
 
@@ -262,7 +262,7 @@ def initialize(destination: Path, *, plain_http=False, config=None):
         auth = render_auth(frp_token)
         private(staging / "frps.toml", f'bindAddr = "127.0.0.1"\nbindPort = {c["FRP_SERVER_PORT"]}\nproxyBindAddr = "127.0.0.1"\n' + auth)
         private(staging / CONFIG, render_monitor(c, data, bind="127.0.0.1",
-            regions=[{"id": "local", "name": "本机", "serverAddr": "127.0.0.1", "serverPort": c["FRP_SERVER_PORT"], "token": frp_token}],
+            regions=[{"id": "local", "number": 1, "name": "本机", "serverAddr": "127.0.0.1", "serverPort": c["FRP_SERVER_PORT"], "token": frp_token}],
             cert_file="" if plain_http else "local.crt", key_file="" if plain_http else "local.key"))
         scheme = "ws" if plain_http else "wss"
         private(staging / "frpc.toml", f'serverAddr = "127.0.0.1"\nserverPort = {c["FRP_SERVER_PORT"]}\nclientID = "local-demo"\nloginFailExit = false\n' + auth)
