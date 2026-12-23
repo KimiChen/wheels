@@ -87,7 +87,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 			status := shared.FRPStatus{ConnectedAtMS: now.Add(-30 * time.Minute).UnixMilli(), Tunnels: []shared.Tunnel{
 				{Name: "broken", Type: "tcp", State: shared.TunnelFailed, Error: "port already used", Connections: new(uint64)},
 				tunnel("browser-tcp", 2, 2840000+i*5000, 950000+i*1000),
-				{Name: "dns", Type: "udp", State: shared.TunnelRunning, RemoteAddr: ":53", RXBytes: 10},
+				{Name: "dns", Type: "udp", State: shared.TunnelRunning, RemoteAddr: ":21018", RXBytes: 10},
 			}}
 			for _, frame := range []struct {
 				method string

@@ -6,6 +6,7 @@ import {directoryRow} from "./admin-directory.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {createTunnelView} from "./admin-tunnels.mjs";
 import {frpState} from "./admin-tunnels-data.mjs";
+import {portPlan, range, tunnelConfig} from "./admin-ports.mjs";
 
 const $ = id => document.getElementById(id);
 const client = adminClient({onExpired: () => locked("管理会话已失效，请重新登录。")});
@@ -255,11 +256,13 @@ function selectNode(id, pane = "settings") {
   $("node-panel").hidden = !node;
   if (!node) { closeNodeEditor(); return; }
   if (changed || !settingsDirty) loadSettings(node);
+  if (changed) clearPorts();
   renderDetail(); showEditorPane(pane); openDialog("node-panel");
 }
 function discardNodeEditor() {
   selectedID = null; pendingAction = null; settingsRevision = null; settingsDirty = false; settingsNeedsReload = false;
   $("settings-form").reset(); $("node-details").replaceChildren(); $("confirm-action").hidden = true;
+  clearPorts(); for (const id of ["ports-intro", "ports-table", "ports-outside"]) $(id).replaceChildren();
   for (const id of ["node-name-label", "node-id", "node-session", "settings-current", "settings-status", "confirm-copy"]) $(id).textContent = "";
   $("node-panel").hidden = true;
   for (const details of $("node-panel").querySelectorAll("details")) details.open = false;
@@ -310,7 +313,41 @@ function renderDetail() {
     ["系统累计接收", bytes(decimal(node.metrics.net_rx_total))],
     ["系统累计发送", bytes(decimal(node.metrics.net_tx_total))]
   ]));
+  renderPorts(node);
 }
+function renderPorts(node) {
+  const plan = portPlan(node, snapshot.regions.find(region => region.id === node.region.id));
+  $("ports-table").hidden = $("ports-outside").hidden = !plan;
+  if (!plan) {
+    $("ports-intro").textContent = "这个节点没有号段：编号超过 99，或配置里已没有它的地域。";
+    clearPorts(); return;
+  }
+  // What an frpc that has not reported uses is not known.
+  const known = node.frp ? node.frp.live ? "" : "节点离线，占用情况是最后一次上报的。" : "节点还没有上报隧道，占用情况未知。";
+  $("ports-intro").textContent = `${node.region.name}的节点 #${node.id} 使用 ${range(plan.first)}，每个端口 TCP 和 UDP 都可以用。${known}`;
+  const table = el("table", undefined, "wsk-table fa-table fa-ports-table"), head = el("tr"), body = el("tbody");
+  for (const title of ["端口", "用途", "隧道"]) { const cell = el("th", title); cell.scope = "col"; head.append(cell); }
+  for (const {port, use, tunnels: used} of plan.ports) {
+    const row = el("tr"), cell = el("td");
+    if (used.length) cell.textContent = used.map(tunnel => `${tunnel.name}（${tunnel.type.toUpperCase()}）`).join("、");
+    else {
+      const button = el("button", "生成配置", "wsk-button wsk-secondary fa-small-button");
+      button.type = "button"; button.disabled = busy; button.dataset.focusKey = String(port);
+      button.setAttribute("aria-label", `为端口 ${port} 生成配置`);
+      button.addEventListener("click", () => {
+        $("ports-config").value = tunnelConfig(port); $("ports-result").hidden = false;
+        $("ports-config").rows = $("ports-config").value.split("\n").length;
+        $("ports-config").focus(); $("ports-config").select();
+      });
+      cell.append(button);
+    }
+    row.append(el("td", port), el("td", use), cell); body.append(row);
+  }
+  const top = el("thead"); top.append(head); table.append(top, body);
+  replaceList($("ports-table"), [table]);
+  $("ports-outside").replaceChildren(...plan.outside.map(tunnel => el("li", `${tunnel.name}（${tunnel.type.toUpperCase()}）使用 ${tunnel.port}，不在本节点的号段内。`)));
+}
+function clearPorts() { $("ports-config").value = ""; $("ports-result").hidden = true; }
 function setBusy(value) {
   busy = value;
   for (const node of document.querySelectorAll("#workspace button, #workspace input, #workspace select, #workspace textarea, #github-login")) node.disabled = value;
@@ -434,6 +471,10 @@ $("install-copy").addEventListener("click", async () => {
   if (!$("install-command").value) return;
   try { await navigator.clipboard.writeText($("install-command").value); notice("安装命令已复制。"); }
   catch { $("install-command").focus(); $("install-command").select(); notice("浏览器不允许自动复制，请复制已选中的命令。", "error"); }
+});
+$("ports-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("ports-config").value); notice("配置已复制。"); }
+  catch { $("ports-config").focus(); $("ports-config").select(); notice("浏览器不允许自动复制，请复制已选中的配置。", "error"); }
 });
 $("install-dialog").addEventListener("close", clearInstall);
 $("reinstall").addEventListener("click", () => {

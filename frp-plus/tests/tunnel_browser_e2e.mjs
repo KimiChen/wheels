@@ -93,6 +93,9 @@ try {
   await page.getByRole("link", { name: "browser-tcp", exact: true }).waitFor();
   assert.equal(await lines.count(), 3);
   assert.match(await lines.filter({ hasText: "broken" }).innerText(), /失败[\s\S]*port already used/);
+  // Node 1 of region 1 owns 21010 to 21019.
+  assert.match(await lines.filter({ hasText: "browser-tcp" }).innerText(), /端口 6000 不在本节点的号段 21010–21019 内/);
+  assert.doesNotMatch(await lines.filter({ hasText: "dns" }).innerText(), /号段/);
   const search = page.locator("#tunnel-live input");
   await search.fill("browser");
   assert.equal(await lines.count(), 1);
@@ -163,6 +166,26 @@ try {
   assert(reads - settled <= 1);
   const rows = page.locator("#node-list tr:visible");
   assert.equal(await rows.count(), 2);
+  report.stage = "node_ports";
+  await page.getByRole("button", { name: "Tunnel browser fixture", exact: true }).click();
+  await page.locator('#editor-tools [data-editor-pane="ports"]').click();
+  const ports = page.locator("#ports-table tbody tr");
+  assert.equal(await ports.count(), 10);
+  assert.match(await ports.nth(8).innerText(), /21018\s+Shadowsocks\s+dns（UDP）/);
+  assert.match(await page.locator("#ports-outside").innerText(), /browser-tcp（TCP）使用 6000/);
+  assert.equal(await page.locator("#ports-result").isVisible(), false);
+  await ports.nth(2).getByRole("button").click();
+  const config = await page.locator("#ports-config").inputValue();
+  assert.match(config, /name = "ssh-21012"[\s\S]*localPort = 22\nremotePort = 21012/);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await layout();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  // The table follows the snapshot, the lines being copied stay.
+  await page.waitForResponse((r) => r.url().endsWith("/api/admin/v1/nodes") && r.ok(), { timeout: 15000 });
+  assert.equal(await page.locator("#ports-config").inputValue(), config);
+  await page.locator("#node-panel [data-close-dialog]").first().click();
+  await page.waitForFunction(() => document.querySelector("#ports-config").value === "");
+  report.stage = "node_create";
   await page.locator("#node-region").selectOption("tyo");
   assert.equal(await rows.count(), 1);
   assert.match(await rows.first().innerText(), /Gone node[\s\S]*东京/);

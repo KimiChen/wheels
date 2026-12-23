@@ -10,6 +10,7 @@ import {
   appendSample,
 } from "./admin-tunnels-data.mjs";
 import { createHistoryPanel } from "./admin-tunnels-history.mjs";
+import { portNote } from "./admin-ports.mjs";
 import { dateTimeText, el, svg } from "./format.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -150,7 +151,7 @@ const tunnelRow = (tunnel, node, region) => {
     status: "状态",
     duration: node.frp.live ? tunnelStates[tunnel.state] : "未知",
     totals: tunnel,
-    error: tunnel.error,
+    error: tunnel.error || portNote(tunnel, node, region),
   });
 };
 

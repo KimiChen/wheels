@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {portPlan, portNote, range, tunnelConfig} from "../src/admin-ports.mjs";
+
+const hk = {id: "hk", number: 1}, tcp = (name, port) => ({name, type: "tcp", remote_addr: `:${port}`});
+
+test("a node's ten ports follow from its region and its number", () => {
+  const plan = portPlan({id: "7", frp: null}, hk);
+  assert.equal(range(plan.first), "21070–21079");
+  assert.deepEqual(plan.ports.map(item => item.port), [21070, 21071, 21072, 21073, 21074, 21075, 21076, 21077, 21078, 21079]);
+  assert.equal(plan.ports[2].use, "SSH");
+  assert.equal(portPlan({id: "99", frp: null}, {number: 6}).first, 26990);
+  // Node 100 of region 1 would get the test ports of region 2.
+  assert.equal(portPlan({id: "100", frp: null}, hk), null);
+  assert.equal(portPlan({id: "7", frp: null}, undefined), null);
+});
+
+test("tunnels are found by their port, TCP and UDP side by side", () => {
+  const tunnels = [tcp("ss-tcp", 21018), {name: "ss-udp", type: "udp", remote_addr: ":21018"}, tcp("old", 29000),
+    {name: "web", type: "http", remote_addr: "a.example.invalid:80"}, {name: "failed", type: "tcp", remote_addr: ""}];
+  const node = {id: "1", frp: {tunnels}}, plan = portPlan(node, hk);
+  assert.deepEqual(plan.ports[8].tunnels.map(item => item.name), ["ss-tcp", "ss-udp"]);
+  assert.equal(plan.ports.filter(item => item.tunnels.length).length, 1);
+  assert.deepEqual(plan.outside.map(item => [item.name, item.port]), [["old", 29000]]);
+  assert.deepEqual(tunnels.map(item => portNote(item, node, hk) !== ""), [false, false, true, false, false]);
+});
+
+test("the lines name the tunnel after its port, because frps wants names of its own", () => {
+  assert.equal(tunnelConfig(21012), '[[proxies]]\nname = "ssh-21012"\ntype = "tcp"\nlocalPort = 22\nremotePort = 21012');
+  const ss = tunnelConfig(21018);
+  assert.deepEqual(ss.match(/name = .*/g), ['name = "ss-21018-tcp"', 'name = "ss-21018-udp"']);
+  assert.equal(ss.match(/remotePort = 21018/g).length, 2);
+  assert.match(tunnelConfig(21015), /localPort = 8080 {2}# 改成本机服务的端口/);
+});

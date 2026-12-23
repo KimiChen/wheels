@@ -68,6 +68,7 @@ var publicFiles = map[string]string{
 	"/src/admin-tunnels-history.mjs": "src/admin-tunnels-history.mjs",
 	"/src/admin-tunnels-data.mjs":    "src/admin-tunnels-data.mjs",
 	"/src/admin-tunnels.mjs":         "src/admin-tunnels.mjs",
+	"/src/admin-ports.mjs":           "src/admin-ports.mjs",
 	"/src/admin-overview.mjs":        "src/admin-overview.mjs",
 	"/src/admin-directory.mjs":       "src/admin-directory.mjs",
 	"/src/admin-editor.mjs":          "src/admin-editor.mjs",

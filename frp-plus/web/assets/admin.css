@@ -107,6 +107,11 @@
 .fa-detail-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-16) var(--space-24); margin: 0 0 var(--space-24); }
 .fa-detail-list dt { font-size: var(--type-xs); color: var(--muted-soft); margin-bottom: var(--space-6); }
 .fa-detail-list dd { margin: 0; font-size: var(--type-sm); color: var(--text); overflow-wrap: anywhere; line-height: 1.6; }
+.fa-table.fa-ports-table { min-width: 0; }
+.fa-ports-table :is(th,td) { padding-block: var(--space-6); }
+.fa-ports-table td:first-child, #ports-config { font-family: ui-monospace,monospace; }
+.fa-ports-outside { margin: var(--space-12) 0 0; padding: 0; list-style: none; color: var(--warning); font-size: var(--type-xs); line-height: 1.8; }
+#ports-result, #ports-result .fa-actions { margin-top: var(--space-16); }
 .fa-detail-note { padding: var(--space-12); background: var(--surface-soft); border-radius: var(--radius-sm); }
 .fa-overview-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: var(--space-16); margin-bottom: var(--space-16); }
 .fa-stat { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); text-align: left; padding: var(--space-20); font: inherit; color: var(--muted); cursor: pointer; }
