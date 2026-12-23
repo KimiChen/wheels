@@ -37,4 +37,5 @@ test("Shadowsocks is served by the node program, for TCP and UDP, with a key the
   assert.equal(ss.match(/^remotePort = 21018\n\[proxies\.plugin\]$/gm).length, 2);
   assert.equal(ss.match(/^password = "" {2}# /gm).length, 2);
   assert.doesNotMatch(ss, /localPort/);
+  assert.match(ss, /^# .*旧版本先重装.*\n\[\[proxies\]\]\n/);
 });

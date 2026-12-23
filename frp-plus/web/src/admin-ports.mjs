@@ -62,8 +62,10 @@ remotePort = ${port}`;
 // The node program serves Shadowsocks itself, there is no local port. The key
 // is made on the node and never passes through this page. The node refuses to
 // start while it is empty, so it cannot be forgotten.
+// A program from before the plugin refuses the file as well, and then none of
+// the node's tunnels run: the first line says so.
 function shadowsocksConfig(port) {
-  return ["tcp", "udp"].map(type => `[[proxies]]
+  return "# 节点程序要带 shadowsocks 插件；旧版本先重装，否则服务起不来\n" + ["tcp", "udp"].map(type => `[[proxies]]
 name = "ss-${port}-${type}"
 type = "${type}"
 remotePort = ${port}
