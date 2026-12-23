@@ -33,7 +33,7 @@ githubAdminIDs = [123456789] # 占位值，须替换
 # 每个地域一段，1–9 个，页面按这里的顺序排列。
 [[regions]]
 id = "hk" # 保存在每个节点上，定下后不要改
-number = 1 # 1–9，不能重复；管理页按它推算节点的隧道端口
+number = 2 # 1–9，不能重复；管理页按它推算节点的隧道端口
 name = "香港"
 serverAddr = "hk.example.invalid" # 该地域 frps 的域名或 IP，不带端口
 serverPort = 9737

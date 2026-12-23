@@ -126,7 +126,7 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 转发机另带 `forwards`，每个转发的端口一项，按端口升序，最多 128 项，以及 `checks`，每条受检查的线路一项。不转发的节点没有这两个字段：
 
 ```json
-"forwards":[{"port":22018,"target":"192.0.2.20","connections":1,"rx_bytes":2048,"tx_bytes":4096}],
+"forwards":[{"port":24018,"target":"192.0.2.20","connections":1,"rx_bytes":2048,"tx_bytes":4096}],
 "checks":[{"target":"192.0.2.20","port":9737,"since_ms":1790000000000,"latency_ms":45}]
 ```
 

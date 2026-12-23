@@ -42,18 +42,18 @@ enabled = true
 
 ```toml
 [[proxies]]
-name = "ss-21018-tcp"
+name = "ss-22018-tcp"
 type = "tcp"
-remotePort = 21018
+remotePort = 22018
 [proxies.plugin]
 type = "shadowsocks"
 method = "2022-blake3-aes-256-gcm"
 password = "<openssl rand -base64 32 的输出>"
 
 [[proxies]]
-name = "ss-21018-udp"
+name = "ss-22018-udp"
 type = "udp"
-remotePort = 21018
+remotePort = 22018
 [proxies.plugin]
 type = "shadowsocks"
 method = "2022-blake3-aes-256-gcm"
@@ -108,7 +108,7 @@ ipVersion = 4        # 4 或 6，只用这一种
 ```toml
 [[forwards]]
 target = "192.0.2.20"      # 下一跳，域名或 IP，不带端口
-ports = [22018, 22078]     # TCP 和 UDP 都转，端口号不变
+ports = [24018, 24078]     # TCP 和 UDP 都转，端口号不变
 check = 9737               # 可选，终点 frps 的控制端口，用来检查线路
 # listen = "192.0.2.10"    # 可选，只在这个地址上监听，不写就是全部地址
 ```
