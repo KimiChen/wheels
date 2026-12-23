@@ -29,6 +29,11 @@ func TestKeyHasTheExactLengthOfItsMethod(t *testing.T) {
 			}
 		}
 	}
+	for version, ok := range map[int]bool{0: true, 4: true, 6: true, 5: false, -4: false} {
+		if err := Validate(&v1.ShadowsocksPluginOptions{Method: "2022-blake3-aes-128-gcm", Password: Password(16), IPVersion: version}); (err == nil) != ok {
+			t.Errorf("ipVersion %d: %v", version, err)
+		}
+	}
 	for _, method := range []string{"", "aes-256-gcm", "chacha20-ietf-poly1305", "none", "2022-blake3-chacha8-poly1305"} {
 		if Validate(&v1.ShadowsocksPluginOptions{Method: method, Password: Password(32)}) == nil {
 			t.Errorf("method %q accepted", method)

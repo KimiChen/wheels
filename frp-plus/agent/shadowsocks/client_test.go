@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -44,7 +45,14 @@ func (c *Client) now() []byte {
 	return binary.BigEndian.AppendUint64(nil, uint64(time.Now().Add(c.Skew).Unix()))
 }
 
-func target(address string) []byte { return appendAddress(nil, netip.MustParseAddrPort(address)) }
+func target(address string) []byte {
+	if a, err := netip.ParseAddrPort(address); err == nil {
+		return appendAddress(nil, a)
+	}
+	host, port, _ := net.SplitHostPort(address)
+	number, _ := strconv.Atoi(port)
+	return binary.BigEndian.AppendUint16(append([]byte{3, byte(len(host))}, host...), uint16(number))
+}
 
 // header starts a request. rest is the variable header behind the address.
 func (c *Client) header(kind byte, address, rest []byte) (request []byte, s *stream) {

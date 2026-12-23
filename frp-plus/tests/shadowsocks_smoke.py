@@ -100,6 +100,56 @@ def datagrams_match(client: int, host: str, port: int) -> bool:
     return True
 
 
+def egress_options() -> dict[str, tuple[str, bool]]:
+    """Options of the plugin, and whether the IPv4 targets of this test can be reached with them."""
+    device = "lo0" if sys.platform == "darwin" else "lo"
+    return {"": ("", True), "IPv4 of the loopback device": (f'interface = "{device}"\nipVersion = 4\n', True),
+            "IPv6 only": ("ipVersion = 6\n", False), "a missing device": ('interface = "missing0"\n', False)}
+
+
+def run_egress(agent: Path, server: Path, client: Path, timeout: float) -> None:
+    """One tunnel for each way out. All share a node, a client each looks at one."""
+    method = "2022-blake3-aes-128-gcm"
+    with tempfile.TemporaryDirectory(prefix="frp-plus-egress-") as temporary, ExitStack() as stack:
+        directory = Path(temporary).resolve()
+        directory.chmod(0o700)
+        options = egress_options()
+        reservations = [stack.enter_context(reserve_port()) for _ in range(1 + 2 * len(options))]
+        control, *ports = [s.getsockname()[1] for s in reservations]
+        tcp_target = stack.enter_context(echo_server())
+        udp_target = stack.enter_context(local_server(socketserver.UDPServer, UDPEcho))
+        key = new_key(method)
+        text, clients = f'serverAddr = "{LOOPBACK}"\nserverPort = {control}\nloginFailExit = false\n', []
+        for index, (name, (extra, reachable)) in enumerate(options.items()):
+            remote, local = ports[2 * index:2 * index + 2]
+            for kind in ("tcp", "udp"):
+                text += (f'\n[[proxies]]\nname = "ss-{index}-{kind}"\ntype = "{kind}"\nremotePort = {remote}\n[proxies.plugin]\n'
+                         f'type = "shadowsocks"\nmethod = "{method}"\npassword = "{key}"\n{extra}')
+            write_private(directory / f"client-{index}.json", json.dumps({
+                "server": LOOPBACK, "server_port": remote, "method": method, "password": key,
+                "local_address": LOOPBACK, "local_port": local, "mode": "tcp_and_udp"}))
+            clients.append((name, local, reachable))
+        write_private(directory / "frps.toml", f'bindAddr = "{LOOPBACK}"\nproxyBindAddr = "{LOOPBACK}"\nbindPort = {control}\n')
+        write_private(directory / "frpc.toml", text)
+        verify(agent, directory / "frpc.toml", "agent configuration", timeout)
+        for reserved in reservations:
+            reserved.close()
+        service = stack.enter_context(child("frps", [str(server), "-c", str(directory / "frps.toml")], directory))
+        wait_for("FRP control listener", lambda: port_open(control), (service,), timeout)
+        node = stack.enter_context(child("agent", [str(agent), "-c", str(directory / "frpc.toml")], directory))
+        processes = (service, node, *[stack.enter_context(child("sslocal", [str(client), "-c", str(directory / f"client-{i}.json")], directory))
+                                      for i in range(len(clients))])
+        for name, local, reachable in clients:
+            if reachable:
+                wait_for(f"TCP through {name or 'the system'}", lambda: stream_matches(local, LOOPBACK, tcp_target), processes, timeout)
+                wait_for(f"UDP through {name or 'the system'}", lambda: datagrams_match(local, LOOPBACK, udp_target), processes, timeout)
+        # By now all tunnels are up, they came from one file.
+        for name, local, reachable in clients:
+            if not reachable and (stream_matches(local, LOOPBACK, tcp_target) or datagrams_match(local, LOOPBACK, udp_target)):
+                raise SmokeFailure(f"a tunnel with {name} took another way out")
+        print("PASS ways out: system, IPv4 of a device, IPv6 only, a device that is not there", flush=True)
+
+
 def run(agent: Path, server: Path, client: Path, method: str, wire: str, timeout: float) -> None:
     with tempfile.TemporaryDirectory(prefix="frp-plus-shadowsocks-") as temporary, ExitStack() as stack:
         directory = Path(temporary).resolve()
@@ -183,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SmokeFailure("--server must be the original frps")
     # The runs share nothing and mostly wait.
     with ThreadPoolExecutor(3) as pool:
-        for result in [pool.submit(run, *binaries, method, wire, args.timeout) for wire in ("v1", "v2") for method in METHODS]:
+        runs = [pool.submit(run, *binaries, method, wire, args.timeout) for wire in ("v1", "v2") for method in METHODS]
+        for result in [pool.submit(run_egress, *binaries, args.timeout), *runs]:
             result.result()
     return 0
 

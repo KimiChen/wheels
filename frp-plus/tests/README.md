@@ -13,7 +13,7 @@ python3 -m unittest discover -s tests -p '*test*.py'
 node --test web/tests/*.test.mjs
 ```
 
-`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。`agent/shadowsocks` 的测试覆盖两个方向的 TCP 和 UDP、每一种不合法的请求、重放、时钟偏差、会话换地址和隧道计数。`agent/forward` 的测试让两跳各占一个回环地址，覆盖 TCP、UDP、端口被占用后重试、下一跳暂时不在、会话上限，以及隔着一跳检查终点。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本的 Linux 和 macOS 两个分支各跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd、systemd 和 launchd 这几步只能在目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
+`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。`agent/shadowsocks` 的测试覆盖两个方向的 TCP 和 UDP、每一种不合法的请求、重放、时钟偏差、会话换地址、按网卡和 IP 版本选择出口，以及隧道计数。`agent/forward` 的测试让两跳各占一个回环地址，覆盖 TCP、UDP、端口被占用后重试、下一跳暂时不在、会话上限，以及隔着一跳检查终点。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本的 Linux 和 macOS 两个分支各跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd、systemd 和 launchd 这几步只能在目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
 
 并发或生命周期有改动时，在准备目录运行以下检查。race 需要本机 C 工具链。
 
@@ -49,7 +49,7 @@ python3 tests/regions_smoke.py --agent "$B/frp-plus-agent" --frps "$O/frps" --ov
 
 - `smoke.py` 验证原生 Dashboard、wire v1/v2、空代理登录、真实 TCP 回显和重连。
 - `line_smoke.py` 让真实的节点程序经过转发线路连原版 frps：TCP、UDP、线路检查、主控停掉和恢复。各跳端口号相同，每跳要占一个回环地址，所以 Linux 上跑两跳，macOS 上只有一跳。
-- `shadowsocks_smoke.py` 用真实的 Shadowsocks 客户端验证插件：三种加密、wire v1/v2，按地址和按名称访问的 TCP 与 UDP，错误的密钥，reload 换密钥，以及日志里没有密钥。客户端是 [shadowsocks-rust 发布包](https://github.com/shadowsocks/shadowsocks-rust/releases)里的 `sslocal`，下载后核对同名 `.sha256` 文件；v1.25.0 已实测。
+- `shadowsocks_smoke.py` 用真实的 Shadowsocks 客户端验证插件：三种加密、wire v1/v2，按地址和按名称访问的 TCP 与 UDP，错误的密钥，reload 换密钥，日志里没有密钥，以及按网卡和 IP 版本选择出口、网卡不存在时不改走别处。客户端是 [shadowsocks-rust 发布包](https://github.com/shadowsocks/shadowsocks-rust/releases)里的 `sslocal`，下载后核对同名 `.sha256` 文件；v1.25.0 已实测。
 - `monitor_smoke.py` 验证独立凭据、TLS、公开接口、frpc 断开主控的上报、汇总机停机时隧道不断、历史关闭和降级、精确账本及重启。
 - `regions_smoke.py` 启动三个 frps、一个汇总机程序和三个节点，按地域密钥注册，核对地域归属、单区 frps 故障只影响该区、汇总机重启期间全部隧道可用和节点自动恢复。
 

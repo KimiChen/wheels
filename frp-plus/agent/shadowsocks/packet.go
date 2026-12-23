@@ -30,9 +30,10 @@ const (
 
 // tunnel is a UDP tunnel for the lifetime of its work connection.
 type tunnel struct {
-	key  *key
-	out  chan<- msg.Message
-	size int
+	key    *key
+	egress egress
+	out    chan<- msg.Message
+	size   int
 
 	mu       sync.Mutex
 	sessions map[uint64]*session
@@ -59,7 +60,7 @@ type datagram struct {
 // HandlePackets serves a UDP tunnel until in is closed. Datagrams for the frps
 // of more than size bytes are dropped, frp has no room for them.
 func (p *Plugin) HandlePackets(in <-chan *msg.UDPPacket, out chan<- msg.Message, size int) {
-	t := &tunnel{key: p.key, out: out, size: size, sessions: map[uint64]*session{}}
+	t := &tunnel{key: p.key, egress: p.egress, out: out, size: size, sessions: map[uint64]*session{}}
 	for m := range in {
 		t.receive(m)
 	}
@@ -129,28 +130,28 @@ func (t *tunnel) receive(m *msg.UDPPacket) {
 }
 
 func (t *tunnel) open(s *session) bool {
-	conn, err := net.ListenUDP("udp", nil)
+	conn, err := t.egress.listen()
 	if err != nil {
 		return false
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
 	s.conn, s.queue = conn, make(chan datagram, 64)
 	t.sessions[s.id] = s
-	go s.forward()
+	go s.forward(t.egress.network("udp"))
 	go t.answer(s)
 	return true
 }
 
 // forward sends the datagrams of the client. It has its own goroutine because
 // looking up a name can take long, and must only delay its own session.
-func (s *session) forward() {
+func (s *session) forward(network string) {
 	var (
 		target string
 		addr   *net.UDPAddr
 	)
 	for d := range s.queue {
 		if d.target != target {
-			a, err := net.ResolveUDPAddr("udp", d.target)
+			a, err := net.ResolveUDPAddr(network, d.target)
 			if err != nil {
 				continue
 			}

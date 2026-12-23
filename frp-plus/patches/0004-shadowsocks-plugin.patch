@@ -60,7 +60,7 @@ diff --git a/pkg/config/v1/proxy_plugin_shadowsocks.go b/pkg/config/v1/proxy_plu
 new file mode 100644
 --- /dev/null
 +++ b/pkg/config/v1/proxy_plugin_shadowsocks.go
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,32 @@
 +package v1
 +
 +import "reflect"
@@ -77,6 +77,11 @@ new file mode 100644
 +	Type     string `json:"type,omitempty"`
 +	Method   string `json:"method,omitempty"`
 +	Password string `json:"password,omitempty"`
++	// Interface is the network device the traffic leaves from, empty for the
++	// choice of the system.
++	Interface string `json:"interface,omitempty"`
++	// IPVersion is 4 or 6 to use only that one, 0 for both.
++	IPVersion int `json:"ipVersion,omitempty"`
 +}
 +
 +func (o *ShadowsocksPluginOptions) Complete() {}

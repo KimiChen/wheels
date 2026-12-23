@@ -6,14 +6,15 @@ package shadowsocks
 
 import (
 	"context"
+	"errors"
 	"io"
-	"net"
 	"time"
 
 	libio "github.com/fatedier/golib/io"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	plugin "github.com/fatedier/frp/pkg/plugin/client"
+	"github.com/fatedier/frp/pkg/util/log"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
 	"github.com/fatedier/frp/pkg/util/xlog"
 )
@@ -28,20 +29,33 @@ func init() {
 }
 
 // Plugin serves one tunnel.
-type Plugin struct{ key *key }
+type Plugin struct {
+	key    *key
+	egress egress
+}
 
-func New(_ plugin.PluginContext, options v1.ClientPluginOptions) (plugin.Plugin, error) {
+func New(c plugin.PluginContext, options v1.ClientPluginOptions) (plugin.Plugin, error) {
 	o := options.(*v1.ShadowsocksPluginOptions)
 	k, err := newKey(o.Method, o.Password)
 	if err != nil {
 		return nil, err
 	}
-	return &Plugin{key: k}, nil
+	p := &Plugin{key: k, egress: egress{o.Interface, o.IPVersion}}
+	// The device may come later, so this is no reason to refuse the tunnel.
+	if conn, err := p.egress.listen(); err != nil {
+		log.Warnf("shadowsocks tunnel [%s] has no way out yet: %v", c.Name, err)
+	} else {
+		conn.Close()
+	}
+	return p, nil
 }
 
 // Validate is called while the configuration is read, so a wrong key stops
 // frpc from starting instead of failing one tunnel later.
 func Validate(o *v1.ShadowsocksPluginOptions) error {
+	if o.IPVersion != 0 && o.IPVersion != 4 && o.IPVersion != 6 {
+		return errors.New("ipVersion must be 4 or 6")
+	}
 	_, err := newKey(o.Method, o.Password)
 	return err
 }
@@ -66,7 +80,7 @@ func (p *Plugin) Handle(ctx context.Context, info *plugin.ConnectionInfo) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	remote, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", target)
+	remote, err := p.egress.dial(ctx, target)
 	if err != nil {
 		xl.Debugf("shadowsocks connect to [%s] error: %v", target, err)
 		return
