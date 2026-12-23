@@ -130,9 +130,20 @@ Facts 和 Metrics 的每个字段都是 `Field[T]`：
 "checks":[{"target":"192.0.2.20","port":24000,"since_ms":1790000000000,"latency_ms":45}]
 ```
 
-`target` 是配置里写的下一跳。`error` 是端口监听失败的原因，正常时省略。TCP 和 UDP 合计字节，`connections` 只算 TCP。它们不是隧道，汇总机不把它们计入隧道合计。
+`target` 是[转发列表](#转发列表)里的下一跳。`error` 是端口监听失败的原因，正常时省略。TCP 和 UDP 合计字节，`connections` 只算 TCP。它们不是隧道，汇总机不把它们计入隧道合计。
 
 `checks` 是从这台机器经 `target` 看终点 frps 的结果。`since_ms` 是进入当前状态的时间，还没有结果时为 0；`error` 是握手失败的原因，正常时省略，此时 `latency_ms` 有效。
+
+## 转发列表
+
+汇总机发给机器的数据只有这一种：`hello` 的应答里带一份，之后有变化时再发一帧。每次都是完整的列表，替换上一份：
+
+```json
+{"jsonrpc":"2.0","id":"hello","result":{"report_interval":5,"forwards":[{"target":"192.0.2.20","ports":[24018],"check":24000}]}}
+{"jsonrpc":"2.0","method":"forwards","params":[{"target":"192.0.2.20","ports":[24018,24078],"check":24000}]}
+```
+
+`target` 是下一跳，`ports` 是转给它的端口，`check` 是终点 frps 的控制端口，用来检查线路；线路还没有端口时 `ports` 为空，照样检查。端口和 `check` 都必须在 21000–29999，端口不能重复，合计最多 128 个，否则机器整份拒绝并保留原来的。不在任何线路上的机器收到空列表。机器的配置里没有 `[forwarding]` 时不照做。
 
 ## JSON、大小限制与浏览器边界
 

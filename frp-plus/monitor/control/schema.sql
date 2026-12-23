@@ -49,9 +49,16 @@ CREATE TABLE node_events (
  occurred_at_ms INTEGER NOT NULL
 );
 CREATE INDEX node_events_node ON node_events(node_id,kind,event_id DESC);
+-- The ports passed on for each line. The lines themselves, with their machines
+-- and addresses, are in the configuration file and known here by name only.
+CREATE TABLE forwards (
+ line TEXT NOT NULL,
+ port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+ PRIMARY KEY (line,port)
+) WITHOUT ROWID;
 -- Database identity; must match the restore check in scripts/ops.py
 -- and the startup check in monitor/control/store.go. Every change to the
 -- tables above takes a new user_version: the version is the only thing that
 -- tells a database of this build from one whose columns mean something else.
 PRAGMA application_id=1179798836;
-PRAGMA user_version=16;
+PRAGMA user_version=17;

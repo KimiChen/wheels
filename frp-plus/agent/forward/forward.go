@@ -1,15 +1,21 @@
 // Package forward makes this machine a hop of a line. What arrives at one of
 // its ports, over TCP or UDP, goes on to the same port of the next hop, and the
-// answers go back. The payload is neither read nor changed.
+// answers go back. The payload is neither read nor changed. The monitor says
+// which ports and where to.
 package forward
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,45 +51,143 @@ var (
 	checkTimeout  = 5 * time.Second
 )
 
+// forwarder is what this machine passes on at the moment. The monitor sends the
+// whole list, and only the difference is touched.
 type forwarder struct {
-	ports  []*port
-	checks []*check
+	ctx    context.Context
+	config shared.ForwardingConfig
+
+	mu sync.Mutex
+	// list is the encoded shared.ForwardList in effect, as the file keeps it.
+	list   []byte
+	hops   map[string]*nextHop
+	ports  map[int]*port
+	checks map[watched]*check
 }
 
-// A process is one machine, so there is one of it. It is nil until Start.
+// watched is the end of a line as this machine sees it: the next hop and the
+// control port of the frps behind it.
+type watched struct {
+	target string
+	port   int
+}
+
+// A process is one machine, so there is one of it. It is nil until Start, and
+// for good on a machine whose configuration allows no forwarding.
 var active atomic.Pointer[forwarder]
 
-// Start opens the ports and returns. One that cannot be opened is reported with
-// the reason and tried again, the others work without it.
-func Start(ctx context.Context, configs []shared.ForwardConfig) {
-	f := &forwarder{}
-	for _, c := range configs {
-		next := &nextHop{host: c.Target, tried: make(chan struct{})}
-		next.start(ctx)
-		if c.Check != 0 {
-			line := &check{next: next, result: shared.LineCheck{Target: c.Target, Port: c.Check}}
-			f.checks = append(f.checks, line)
-			go line.run(ctx)
-		}
-		for _, number := range c.Ports {
-			p := &port{number: number, next: next, failures: map[string]string{}}
-			address := net.JoinHostPort(c.Listen, strconv.Itoa(number))
-			p.open(ctx, "tcp", func() error { return p.listenTCP(ctx, address) })
-			p.open(ctx, "udp", func() error { return p.listenUDP(ctx, address) })
-			f.ports = append(f.ports, p)
-		}
+// Start goes on with the list this machine had last, so the lines do not wait
+// for the monitor.
+func Start(ctx context.Context, config *shared.ForwardingConfig) {
+	if config == nil {
+		return
 	}
-	slices.SortFunc(f.ports, func(a, b *port) int { return a.number - b.number })
+	f := &forwarder{ctx: ctx, config: *config, hops: map[string]*nextHop{}, ports: map[int]*port{}, checks: map[watched]*check{}}
 	active.Store(f)
+	data, err := os.ReadFile(f.config.File)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var list shared.ForwardList
+	if err == nil {
+		err = json.Unmarshal(data, &list)
+	}
+	if err != nil {
+		log.Warnf("frp-plus waits for the monitor, the forwards of the last run are lost: %v", err)
+		return
+	}
+	f.change(list)
 }
 
-// Report tells what every port has carried since the program started, and how
-// the lines were at their last check.
+// Apply makes this machine pass on what the list says and nothing else. It
+// tells whether that was a change.
+func Apply(list shared.ForwardList) bool {
+	f := active.Load()
+	if f == nil {
+		if len(list) != 0 {
+			log.Warnf("frp-plus forwards nothing: the monitor asks for it, but the configuration has no [forwarding]")
+		}
+		return false
+	}
+	if !f.change(list) {
+		return false
+	}
+	// Written beside it and renamed, so there is always a whole file.
+	file := f.config.File
+	err := os.WriteFile(file+".new", f.list, 0o600)
+	if err == nil {
+		err = os.Rename(file+".new", file)
+	}
+	if err != nil {
+		log.Warnf("frp-plus cannot keep its forwards, after a restart they wait for the monitor: %v", err)
+	}
+	return true
+}
+
+// change opens what is new on the list and closes what is not on it any more,
+// connections included. A port that stays keeps its connections and counters.
+func (f *forwarder) change(list shared.ForwardList) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, _ := json.Marshal(list)
+	if bytes.Equal(data, f.list) {
+		return false
+	}
+	f.list = data
+	ports, checks, hops := map[int]string{}, map[watched]bool{}, map[string]bool{}
+	for _, c := range list {
+		hops[c.Target], checks[watched{c.Target, c.Check}] = true, true
+		for _, number := range c.Ports {
+			ports[number] = c.Target
+		}
+	}
+	for number, p := range f.ports {
+		if ports[number] != p.next.host {
+			p.close()
+			delete(f.ports, number)
+		}
+	}
+	for key, c := range f.checks {
+		if !checks[key] {
+			c.cancel()
+			delete(f.checks, key)
+		}
+	}
+	for host, h := range f.hops {
+		if !hops[host] {
+			h.cancel()
+			delete(f.hops, host)
+		}
+	}
+	for host := range hops {
+		if f.hops[host] == nil {
+			f.hops[host] = newHop(f.ctx, host)
+		}
+	}
+	for key := range checks {
+		if f.checks[key] == nil {
+			f.checks[key] = newCheck(f.ctx, f.hops[key.target], key.port)
+		}
+	}
+	for number, target := range ports {
+		if f.ports[number] == nil {
+			f.ports[number] = newPort(f.ctx, f.config.Listen, number, f.hops[target])
+		}
+	}
+	log.Infof("frp-plus forwards %d port(s)", len(f.ports))
+	return true
+}
+
+// Report tells what every port has carried since it was opened, and how the
+// lines were at their last check. The order is always the same: a status that
+// stands still is not sent again.
 func Report() (forwards []shared.Forward, checks []shared.LineCheck) {
 	f := active.Load()
 	if f == nil {
 		return nil, nil
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, p := range f.ports {
 		v := shared.Forward{Port: p.number, Target: p.next.host, Error: p.failure()}
 		v.RXBytes, v.TXBytes, v.Connections = p.counter.Read()
@@ -92,6 +196,10 @@ func Report() (forwards []shared.Forward, checks []shared.LineCheck) {
 	for _, c := range f.checks {
 		checks = append(checks, c.last())
 	}
+	slices.SortFunc(forwards, func(a, b shared.Forward) int { return a.Port - b.Port })
+	slices.SortFunc(checks, func(a, b shared.LineCheck) int {
+		return cmp.Or(cmp.Compare(a.Target, b.Target), a.Port-b.Port)
+	})
 	return forwards, checks
 }
 
@@ -100,8 +208,16 @@ func Report() (forwards []shared.Forward, checks []shared.LineCheck) {
 // answers a TLS handshake on its control port, before any sign-in.
 type check struct {
 	next   *nextHop
+	cancel context.CancelFunc
 	mu     sync.Mutex
 	result shared.LineCheck
+}
+
+func newCheck(ctx context.Context, next *nextHop, port int) *check {
+	ctx, cancel := context.WithCancel(ctx)
+	c := &check{next: next, cancel: cancel, result: shared.LineCheck{Target: next.host, Port: port}}
+	go c.run(ctx)
+	return c
 }
 
 func (c *check) last() shared.LineCheck {
@@ -176,9 +292,17 @@ func (c *check) handshake(ctx context.Context) (time.Duration, error) {
 // visitor nor an open line waits for the DNS.
 type nextHop struct {
 	host    string
+	cancel  context.CancelFunc
 	address atomic.Pointer[netip.Addr]
 	// tried is closed when the first lookup has ended, well or not.
 	tried chan struct{}
+}
+
+func newHop(ctx context.Context, host string) *nextHop {
+	ctx, cancel := context.WithCancel(ctx)
+	h := &nextHop{host: host, cancel: cancel, tried: make(chan struct{})}
+	h.start(ctx)
+	return h
 }
 
 func (h *nextHop) start(ctx context.Context) {
@@ -229,22 +353,53 @@ func (h *nextHop) dial(network string, port int) (net.Conn, error) {
 }
 
 type port struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
 	number  int
 	next    *nextHop
 	counter tunnels.Counter
 
-	mu       sync.Mutex
-	failures map[string]string // by network
+	mu        sync.Mutex
+	listeners []io.Closer
+	failures  map[string]string // by network
+}
+
+// newPort returns with the port open. If it cannot be opened, that is reported
+// with the reason and tried again; the others work without it.
+func newPort(ctx context.Context, listen string, number int, next *nextHop) *port {
+	p := &port{number: number, next: next, failures: map[string]string{}}
+	p.ctx, p.cancel = context.WithCancel(ctx)
+	// The end of the program closes it as well.
+	context.AfterFunc(p.ctx, p.close)
+	address := net.JoinHostPort(listen, strconv.Itoa(number))
+	p.open("tcp", address, p.listenTCP)
+	p.open("udp", address, p.listenUDP)
+	return p
+}
+
+// close returns with the port free, so it can be opened again at once towards
+// another machine.
+func (p *port) close() {
+	p.cancel()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range p.listeners {
+		l.Close()
+	}
 }
 
 // open listens on one network and keeps trying: whatever holds the port may be
 // about to end.
-func (p *port) open(ctx context.Context, network string, listen func() error) {
+func (p *port) open(network, address string, listen func(string) (io.Closer, error)) {
 	try := func() bool {
-		err := listen()
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		if p.ctx.Err() != nil {
+			return true
+		}
+		l, err := listen(address)
 		if err == nil {
+			p.listeners = append(p.listeners, l)
 			delete(p.failures, network)
 			return true
 		}
@@ -260,7 +415,7 @@ func (p *port) open(ctx context.Context, network string, listen func() error) {
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-p.ctx.Done():
 				return
 			case <-time.After(retryInterval):
 			}
@@ -283,12 +438,11 @@ func (p *port) failure() string {
 	return shared.Printable(strings.Join(all, "; "), shared.MaxTunnelText)
 }
 
-func (p *port) listenTCP(ctx context.Context, address string) error {
+func (p *port) listenTCP(address string) (io.Closer, error) {
 	l, err := net.Listen("tcp", address)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	context.AfterFunc(ctx, func() { l.Close() })
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -303,10 +457,12 @@ func (p *port) listenTCP(ctx context.Context, address string) error {
 			go p.pass(conn)
 		}
 	}()
-	return nil
+	return l, nil
 }
 
 func (p *port) pass(conn net.Conn) {
+	// A closed port ends its connections, and with them this function.
+	defer context.AfterFunc(p.ctx, func() { conn.Close() })()
 	visitor, finish := p.counter.Stream(conn)
 	defer finish()
 	next, err := p.next.dial("tcp", p.number)
@@ -318,14 +474,13 @@ func (p *port) pass(conn net.Conn) {
 	libio.Join(next, visitor)
 }
 
-func (p *port) listenUDP(ctx context.Context, address string) error {
+func (p *port) listenUDP(address string) (io.Closer, error) {
 	conn, err := net.ListenPacket("udp", address)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	context.AfterFunc(ctx, func() { conn.Close() })
 	go p.relay(conn.(*net.UDPConn))
-	return nil
+	return conn, nil
 }
 
 // relay gives every visitor a socket of its own towards the next hop, so the

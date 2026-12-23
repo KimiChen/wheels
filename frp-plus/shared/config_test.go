@@ -234,6 +234,7 @@ func TestLineConfiguration(t *testing.T) {
 		line := LineConfig{Name: "专线", Region: "hk", Hops: []HopConfig{{Node: 8, Addr: "192.0.2.10"}, {Node: 9, Addr: "ix.example.invalid"}}}
 		change(&line)
 		c := MonitorConfig{DatabaseFile: "control.sqlite", Regions: testRegions(), Lines: []LineConfig{line}}
+		c.Regions[0].ServerPort = 21000
 		_ = c.Complete()
 		return c
 	}
@@ -261,32 +262,79 @@ func TestLineConfiguration(t *testing.T) {
 	if twice.Lines = append(twice.Lines, twice.Lines[0]); twice.Validate() == nil {
 		t.Error("accepted two lines of one name")
 	}
+	outside := config(func(*LineConfig) {})
+	if outside.Regions[0].ServerPort = 9737; outside.Validate() == nil {
+		t.Error("accepted a control port the hops may not pass on")
+	}
+	// Behind the first hop a region has one way on. At the first hop the ports
+	// decide, one by one.
+	second := func(change func(*LineConfig)) error {
+		c := config(func(*LineConfig) {})
+		c.Lines = append(c.Lines, config(func(l *LineConfig) { l.Name = "备用"; change(l) }).Lines[0])
+		return c.Validate()
+	}
+	if err := second(func(l *LineConfig) { l.Hops[0] = HopConfig{Node: 10, Addr: "192.0.2.11"} }); err != nil {
+		t.Error("refused two entries to one machine:", err)
+	}
+	if err := second(func(l *LineConfig) { l.Hops[1] = HopConfig{Node: 11, Addr: "192.0.2.21"} }); err != nil {
+		t.Error("refused two ways from one entry:", err)
+	}
+	if second(func(l *LineConfig) { l.Addr = "192.0.2.30" }) == nil {
+		t.Error("accepted a machine that passes one region on to two places")
+	}
 }
 
-func TestForwardConfiguration(t *testing.T) {
-	many := make([]int, MaxForwards+1)
-	for i := range many {
-		many[i] = i + 1
-	}
+func TestForwardingConfiguration(t *testing.T) {
 	for name, test := range map[string]struct {
-		forwards []ForwardConfig
-		ok       bool
+		config *ForwardingConfig
+		ok     bool
 	}{
 		"none":           {nil, true},
-		"two hops":       {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{22018, 22078}}, {Listen: "127.0.0.1", Target: "ix.example.invalid", Ports: []int{9737}, Check: 9737}}, true},
-		"all it can":     {[]ForwardConfig{{Target: "2001:db8::1", Ports: many[1:]}}, true},
-		"too many":       {[]ForwardConfig{{Target: "192.0.2.20", Ports: many}}, false},
-		"no target":      {[]ForwardConfig{{Ports: []int{1}}}, false},
-		"port in target": {[]ForwardConfig{{Target: "192.0.2.20:1", Ports: []int{1}}}, false},
-		"no ports":       {[]ForwardConfig{{Target: "192.0.2.20"}}, false},
-		"port zero":      {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{0}}}, false},
-		"port twice":     {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{1}}, {Target: "192.0.2.21", Ports: []int{1}}}, false},
-		"check":          {[]ForwardConfig{{Target: "192.0.2.20", Ports: []int{1}, Check: 65536}}, false},
-		"name to listen": {[]ForwardConfig{{Listen: "localhost", Target: "192.0.2.20", Ports: []int{1}}}, false},
+		"file":           {&ForwardingConfig{File: "/private/state/forwards.json"}, true},
+		"listen":         {&ForwardingConfig{File: "/private/state/forwards.json", Listen: "2001:db8::1"}, true},
+		"no file":        {&ForwardingConfig{}, false},
+		"name to listen": {&ForwardingConfig{File: "/private/state/forwards.json", Listen: "localhost"}, false},
 	} {
-		c := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43), Forwards: test.forwards}
+		c := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43), Forwarding: test.config}
 		if err := c.Validate(); (err == nil) != test.ok {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// What a monitor sends decides which ports a machine opens to everybody.
+func TestForwardList(t *testing.T) {
+	many := make([]int, MaxForwards+1)
+	for i := range many {
+		many[i] = 24000 + i
+	}
+	for name, test := range map[string]struct {
+		list ForwardList
+		ok   bool
+	}{
+		"none":              {nil, true},
+		"two hops":          {ForwardList{{Target: "192.0.2.20", Ports: []int{22018, 22078}, Check: 22000}, {Target: "ix.example.invalid", Ports: []int{24000, 24018}, Check: 24000}}, true},
+		"only watched":      {ForwardList{{Target: "192.0.2.20", Check: 29000}}, true},
+		"all it can":        {ForwardList{{Target: "2001:db8::1", Ports: many[1:], Check: 24000}}, true},
+		"too many":          {ForwardList{{Target: "192.0.2.20", Ports: many, Check: 24000}}, false},
+		"no target":         {ForwardList{{Ports: []int{24018}, Check: 24000}}, false},
+		"port in target":    {ForwardList{{Target: "192.0.2.20:1", Ports: []int{24018}, Check: 24000}}, false},
+		"port of a service": {ForwardList{{Target: "192.0.2.20", Ports: []int{22}, Check: 24000}}, false},
+		"port of no region": {ForwardList{{Target: "192.0.2.20", Ports: []int{30000}, Check: 24000}}, false},
+		"port twice":        {ForwardList{{Target: "192.0.2.20", Ports: []int{24018}, Check: 24000}, {Target: "192.0.2.21", Ports: []int{24018}, Check: 24000}}, false},
+		"check":             {ForwardList{{Target: "192.0.2.20", Ports: []int{24018}, Check: 443}}, false},
+	} {
+		if err := test.list.Validate(); (err == nil) != test.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	list, err := DecodeForwards([]byte(`{"jsonrpc":"2.0","method":"forwards","params":[{"target":"192.0.2.20","ports":[24018],"check":24000}]}`))
+	if err != nil || len(list) != 1 || list[0].Target != "192.0.2.20" || list[0].Ports[0] != 24018 || list[0].Check != 24000 {
+		t.Fatal(list, err)
+	}
+	for _, data := range []string{`{"jsonrpc":"2.0","method":"report","params":[]}`, `{"method":"forwards","params":[]}`, `{"jsonrpc":"2.0","method":"forwards","params":[{"listen":"0.0.0.0"}]}`, `[]`} {
+		if _, err := DecodeForwards([]byte(data)); err == nil {
+			t.Error("accepted", data)
 		}
 	}
 }

@@ -289,13 +289,7 @@ func (s *Service) recordTunnels(n *node, now time.Time, elapsed time.Duration) {
 // the number of another region.
 func (s *Service) recordLine(n *node, now time.Time, elapsed time.Duration, l shared.LineConfig, hop int) {
 	region, _ := s.regionConfig(l.Region)
-	next := l.Addr
-	if next == "" {
-		next = region.ServerAddr
-	}
-	if hop+1 < len(l.Hops) {
-		next = l.Hops[hop+1].Addr
-	}
+	next := l.Next(hop, region)
 	sample, found := store.TunnelSample{At: now, Elapsed: elapsed}, false
 	for _, f := range n.tunnels.status.Forwards {
 		if number := shared.PortRegion(f.Port); f.Target != next || f.Port == region.ServerPort || number != 0 && number != region.Number {

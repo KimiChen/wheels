@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -835,9 +836,9 @@ func TestInstallationKeysAreSingleAndReplacedPerRegion(t *testing.T) {
 // wrote may open; anything else is refused without being changed.
 func TestOpenRefusesDatabasesFromOtherReleases(t *testing.T) {
 	for name, prepare := range map[string]string{
-		"older schema":   schema + "PRAGMA user_version=15;",
-		"newer schema":   schema + "PRAGMA user_version=17;",
-		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=16;",
+		"older schema":   schema + "PRAGMA user_version=16;",
+		"newer schema":   schema + "PRAGMA user_version=18;",
+		"another app":    "CREATE TABLE notes(id INTEGER PRIMARY KEY); PRAGMA application_id=7; PRAGMA user_version=17;",
 		"unmarked table": "CREATE TABLE notes(id INTEGER PRIMARY KEY);",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -893,4 +894,31 @@ func privateDatabasePath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "control.sqlite")
+}
+
+func TestForwardsAreKeptByLine(t *testing.T) {
+	f := setup(t, time.Now(), time.UTC)
+	ctx := context.Background()
+	read := func(want map[string][]int) {
+		t.Helper()
+		if got, err := f.s.Forwards(ctx); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatal(got, err)
+		}
+	}
+	read(map[string][]int{})
+	for _, change := range []struct {
+		line  string
+		ports []int
+		on    bool
+	}{{"沪日", []int{24078, 24018}, true}, {"沪美", []int{25038}, true}, {"沪日", []int{24018}, true}, {"沪美", []int{25038}, false}, {"沪美", []int{25038}, false}} {
+		if err := f.s.ChangeForwards(ctx, change.line, change.ports, change.on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(map[string][]int{"沪日": {24018, 24078}})
+	// All or none.
+	if err := f.s.ChangeForwards(ctx, "沪日", []int{24019, 0}, true); err == nil {
+		t.Fatal("port zero was accepted")
+	}
+	read(map[string][]int{"沪日": {24018, 24078}})
 }

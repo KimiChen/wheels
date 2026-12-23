@@ -1,7 +1,7 @@
 # 汇总机
 
 `frp-plus-overview` 是唯一有状态的程序：接入节点、接收上报、记账、保存可选历史，提供公开页和管理页。
-它不连接任何 frps，也不参与转发。测试与实机验收方法见 [测试说明](../tests/README.md)。
+它不连接任何 frps，转发的数据也不经过它，只告诉线路上的机器转哪些端口。测试与实机验收方法见 [测试说明](../tests/README.md)。
 构建时映射到固定 FRP 源码的 `extension/frpmonitor/monitor`，只用到上游的配置加载器和日志，不依赖 `client`、`server` 根包。
 入口为 `Start(ctx, shared.MonitorConfig)`、`Service.Address()`、`Service.Done()`、`Service.Err()` 和 `Service.Close()`，程序在 [cmd/frp-plus-overview](cmd/frp-plus-overview/main.go)。
 
@@ -43,7 +43,7 @@ serverAddr = "hk.example.invalid" # 该地域 frps 的域名或 IP，不带端�
 serverPort = 22000
 token = "<该地域 frps 的 auth.token>"
 
-# 可选，转发线路。只用于显示和生成配置，本程序不连接这些机器。
+# 可选，转发线路：经过哪些机器，用什么地址。转哪些端口在管理页上选。
 [[lines]]
 name = "专线"
 region = "hk" # 终点地域的 id
@@ -54,7 +54,7 @@ addr = "192.0.2.10" # 上一跳或客户端连它用的域名或 IP
 ```
 
 以上地址和身份仅为占位示例。`serverAddr`、`serverPort`、`token` 只在节点注册时发给节点，本程序不用它们连接。
-转发线路的用法见[根 README](../README.md#转发线路)。线路指向的节点不存在时照常启动，管理页会标出来。
+转发线路的用法见[根 README](../README.md#转发线路)。线路指向的节点不存在时照常启动，管理页会标出来。终点地域的 `serverPort` 必须在该地域编号的端口段里。
 OAuth callback 必须是实际管理入口的 HTTPS URL，本机开发可显式使用字面量 loopback 的 HTTP 地址；路径固定为
 `/api/admin/v1/auth/github/callback`。代理应保留外部 Host。安全 Cookie 根据 TLS
 连接或配置的 HTTPS callback 设置，不信任客户端提供的转发头。
@@ -82,13 +82,14 @@ githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
 
 ## SQLite 控制库与节点凭据
 
-新建控制库使用 [schema v16](control/schema.sql)。表结构每改一次，版本号就加一。程序只打开空库或 v16 库，其他版本的库拒绝启动且不改动文件，没有迁移。
+新建控制库使用 [schema v17](control/schema.sql)。表结构每改一次，版本号就加一。程序只打开空库或 v17 库，其他版本的库拒绝启动且不改动文件，没有迁移。
 
 | 表 | 内容 |
 |---|---|
 | `nodes` | 地域、主机资料、公开策略、费用、套餐、今日及周期用量、计数器基线、令牌摘要和修订号 |
 | `enrollment` | 每个地域和转发机各至多一把安装密钥的摘要和生成时间 |
 | `node_events` | 节点上下线，以及节点的 frpc 连上、断开主控。随节点一起删除 |
+| `forwards` | 每条线路转发的端口。线路本身在配置文件里，这里只存名称 |
 
 节点 ID 是 SQLite 自增整数，全局唯一，API 返回十进制字符串。删除后不复用，最多 1,024 个节点。
 
@@ -240,8 +241,10 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at`（转发机的在顶层 `relay_enrollment_at`）是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
+| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at`（转发机的在顶层 `relay_enrollment_at`）是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token。`lines` 是配置里的线路，`forwards` 是选中的端口 `{line, port}`，配置里已没有的线路排在最后 |
 | `GET /api/admin/v1/shadowsocks` | 配置里的 `shadowsocksPassword`：`{password}`，没配置时为空 |
+| `POST /api/admin/v1/forwards` | `{line, ports}`，在线路上转发这些端口，要么全加要么全不加。端口须属于终点地域且不是控制端口，否则 400；有机器已把端口转给别处，或超过 128 个，返回 409 |
+| `DELETE /api/admin/v1/forwards` | `{line, ports}`，停止转发 |
 | `POST /api/admin/v1/enrollment` | `{region}`，生成该地域的安装密钥，`relay` 是转发机的，并替换旧的，返回一次性明文 `{token}` |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |

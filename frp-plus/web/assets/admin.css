@@ -270,7 +270,7 @@
   .fa-detail-list { gap: var(--space-14); }
   .fa-login { margin: var(--space-48) auto 80px; }
 }
-@media (forced-colors: active) { .fa-navigation a[aria-current], .fa-editor-tabs button[aria-pressed="true"] { outline: 1px solid Highlight; } }
+@media (forced-colors: active) { .fa-navigation a[aria-current], .fa-editor-tabs button[aria-pressed="true"], .fp-option[aria-pressed="true"] { outline: 1px solid Highlight; } }
 
 /* Live frps registry, instance history and registration events. */
 .fa-onboard { margin-bottom: var(--space-16); padding: var(--space-16); font-size: var(--type-sm); }
@@ -306,14 +306,24 @@
 .fp-chain li { position: relative; display: grid; gap: var(--space-4); flex: 1 1 11rem; min-width: 0; padding: var(--space-12) var(--space-16); background: var(--surface-soft); border-radius: var(--radius-sm); }
 .fp-chain li:not(:last-child)::after { content: "→"; position: absolute; right: calc(var(--space-12) / -2); top: 50%; translate: 50% -50%; color: var(--muted-soft); }
 .fp-chain code { font-size: var(--type-xs); overflow-wrap: anywhere; }
-.fp-line-table { min-width: 720px; font-size: var(--type-sm); margin-bottom: 0; }
+.fp-line-table { min-width: 920px; font-size: var(--type-sm); margin-bottom: 0; }
 .fp-line-table small { display: block; }
 .fp-section > div > .wsk-table-wrap { margin-bottom: var(--space-12); }
-.fp-choices { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,18rem),1fr)); gap: var(--space-8) var(--space-16); margin: var(--space-16) 0; }
-.fp-configs:not(:empty) { display: grid; gap: var(--space-16); margin-top: var(--space-16); }
-.fp-configs .wsk-button { margin-top: var(--space-8); }
-#line-list > section > .fa-actions { margin-top: var(--space-12); }
-.fp-config { font-family: ui-monospace,monospace; }
+.fp-line-table :is(td,code) { overflow-wrap: normal; }
+.fp-line-table :is(code,button,.fp-caption), .fp-line-table td:nth-child(n+4):nth-child(-n+6) { white-space: nowrap; }
+.fp-line-table td:nth-child(7) { min-width: 5.5rem; }
+.fp-section > h2 + div { margin-top: var(--space-12); }
+.fp-steps { display: grid; gap: var(--space-12); margin: var(--space-16) 0; }
+.fp-step { display: grid; grid-template-columns: 3rem minmax(0,1fr); gap: var(--space-12); align-items: center; }
+.fp-step > span { color: var(--muted); }
+.fp-options { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8) var(--space-12); min-height: 34px; }
+.fp-options small { margin-left: var(--space-6); color: var(--muted-soft); font-size: var(--type-xs); font-weight: 400; }
+.fp-option { min-height: 34px; padding: var(--space-4) var(--space-12); font-size: var(--type-sm); }
+.fp-option[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.fp-option-off { color: var(--muted-soft); }
+.fp-steps-foot { margin: 0; }
+.fp-steps-foot:empty { display: none; }
+.fp-steps-foot p { margin: 0 0 var(--space-8); }
 .fp-section .fa-panel-heading { flex-wrap: wrap; }
 .fp-section :is(input,select) { max-width: min(100%,20rem); }
 #install-region-field { margin-bottom: var(--space-12); }

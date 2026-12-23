@@ -111,6 +111,8 @@ def run(agent, original_frps, overview, timeout):
         if set(enroll("relay")) != {"id", "token"}:
             raise SmokeFailure("a relay was told about an frps")
         plus = write_plus("relay")
+        with plus.open("a") as output:
+            output.write(f'[forwarding]\nfile = {json.dumps(str(root / "forwards.json"))}\n')
         verify(agent, None, "relay configuration", timeout, plus)
         agents["relay"] = stack.enter_context(child("relay", [str(agent), "relay", *arguments(None, plus)], root))
 

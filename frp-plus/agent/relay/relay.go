@@ -5,6 +5,7 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"os/signal"
 	"syscall"
 
@@ -31,6 +32,9 @@ func Command() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cfg.Forwarding == nil {
+				return fmt.Errorf("%s: a relay needs [forwarding]", path)
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			// The service manager keeps the log; escape codes would only clutter it.
@@ -46,7 +50,7 @@ func Command() *cobra.Command {
 
 // run forwards until ctx ends. The lines do not depend on the monitor.
 func run(ctx context.Context, cfg shared.AgentConfig) {
-	forward.Start(ctx, cfg.Forwards)
+	forward.Start(ctx, cfg.Forwarding)
 	telemetry, err := service.Start(ctx, cfg, func() (any, []tunnels.Proxy) { return nil, nil })
 	if err != nil {
 		log.Warnf("frp-plus telemetry initialization failed: %v", err)

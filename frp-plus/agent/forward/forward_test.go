@@ -6,7 +6,8 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
-	"net/netip"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -47,13 +48,28 @@ func at(host string, port int) string { return net.JoinHostPort(host, strconv.It
 // hop is one machine of the line.
 func hop(t *testing.T, ctx context.Context, listen, target string, number int) *port {
 	t.Helper()
-	next := &nextHop{host: target}
-	ip := netip.MustParseAddr(target)
-	next.address.Store(&ip)
-	p := &port{number: number, next: next, failures: map[string]string{}}
-	p.open(ctx, "tcp", func() error { return p.listenTCP(ctx, at(listen, number)) })
-	p.open(ctx, "udp", func() error { return p.listenUDP(ctx, at(listen, number)) })
-	return p
+	return newPort(ctx, listen, number, newHop(ctx, target))
+}
+
+// begin starts this machine with a file that is not there yet, and gives it a
+// first list.
+func begin(t *testing.T, ctx context.Context, list shared.ForwardList) (file string) {
+	t.Helper()
+	file = filepath.Join(t.TempDir(), "forwards.json")
+	Start(ctx, &shared.ForwardingConfig{File: file, Listen: hops[0]})
+	if !Apply(list) {
+		t.Fatal("the first list is no change")
+	}
+	return file
+}
+
+func reachable(address string) bool {
+	c, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 func echo(t *testing.T, address string) {
@@ -219,9 +235,9 @@ func TestTakenPortIsReportedAndOpenedLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Start(ctx, []shared.ForwardConfig{{Listen: hops[0], Target: hops[1], Ports: []int{max(taken, free), min(taken, free)}}})
+	begin(t, ctx, shared.ForwardList{{Target: hops[1], Ports: []int{max(taken, free), min(taken, free)}, Check: 1}})
 	list, checks := Report()
-	if len(checks) != 0 || len(list) != 2 || list[0].Port != min(taken, free) || list[0].Target != hops[1] {
+	if len(checks) != 1 || len(list) != 2 || list[0].Port != min(taken, free) || list[0].Target != hops[1] {
 		t.Fatal(list)
 	}
 	if err := (shared.FRPStatus{Forwards: list}).Validate(); err != nil {
@@ -238,6 +254,93 @@ func TestTakenPortIsReportedAndOpenedLater(t *testing.T) {
 		t.Fatal(err)
 	} else {
 		c.Close()
+	}
+}
+
+func TestListIsChangedWithoutDisturbingTheRest(t *testing.T) {
+	stays, goes, comes, control := freePort(t), freePort(t), freePort(t), freePort(t)
+	for _, number := range []int{stays, goes, comes} {
+		echo(t, at(hops[1], number))
+	}
+	before := shared.ForwardList{{Target: hops[1], Ports: []int{stays, goes}, Check: control}}
+	file := begin(t, t.Context(), before)
+	if Apply(before) {
+		t.Fatal("the same list again is a change")
+	}
+	kept, cut, visitor := dial(t, "tcp", at(hops[0], stays)), dial(t, "tcp", at(hops[0], goes)), dial(t, "udp", at(hops[0], goes))
+	talk := func(c net.Conn) error {
+		if _, err := c.Write([]byte("x")); err != nil {
+			return err
+		}
+		_, err := io.ReadFull(c, make([]byte, 1))
+		return err
+	}
+	if talk(kept) != nil || talk(cut) != nil {
+		t.Fatal("the ports do not work")
+	}
+	ask(t, visitor, "x")
+
+	after := shared.ForwardList{{Target: hops[1], Ports: []int{stays, comes}, Check: control}}
+	if !Apply(after) || !reachable(at(hops[0], comes)) || reachable(at(hops[0], goes)) {
+		t.Fatal("the ports do not follow the list")
+	}
+	if err := talk(kept); err != nil {
+		t.Fatal("a port that stays lost its connection:", err)
+	}
+	if talk(cut) == nil {
+		t.Fatal("a connection outlives its port")
+	}
+	_, _ = visitor.Write([]byte("x"))
+	_ = visitor.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, err := visitor.Read(make([]byte, 100)); err == nil {
+		t.Fatal("a UDP visitor outlives the port")
+	}
+	list, _ := Report()
+	for _, v := range list {
+		if want := map[int]uint64{stays: 2}[v.Port]; v.RXBytes != want || v.Port == goes || v.Error != "" {
+			t.Fatalf("%+v", v)
+		}
+	}
+
+	// The next hop has moved: the same port at once leads to the new one.
+	if Apply(shared.ForwardList{{Target: "missing.invalid", Ports: []int{stays}, Check: control}}); talk(kept) == nil {
+		t.Fatal("a connection to the old next hop goes on")
+	}
+	if list, checks := Report(); len(list) != 1 || list[0].Target != "missing.invalid" || list[0].Error != "" || len(checks) != 1 || checks[0].Target != "missing.invalid" {
+		t.Fatal(list, checks)
+	}
+
+	// The program starts again and does not wait for the monitor.
+	Apply(after)
+	first := active.Load()
+	for _, p := range first.ports {
+		p.close()
+	}
+	Start(t.Context(), &shared.ForwardingConfig{File: file, Listen: hops[0]})
+	if list, _ := Report(); len(list) != 2 || !reachable(at(hops[0], stays)) || Apply(after) {
+		t.Fatal("the last list is lost", list)
+	}
+	Apply(nil)
+	if list, checks := Report(); len(list)+len(checks) != 0 || reachable(at(hops[0], stays)) {
+		t.Fatal("an empty list leaves something open", list, checks)
+	}
+}
+
+func TestMachineForwardsOnlyIfItsConfigurationSaysSo(t *testing.T) {
+	active.Store(nil)
+	Start(t.Context(), nil)
+	number := freePort(t)
+	if Apply(shared.ForwardList{{Target: hops[1], Ports: []int{number}}}) || reachable(at(hops[0], number)) {
+		t.Fatal("the monitor opened a port on a machine that does not forward")
+	}
+	// A damaged file costs the last list, not the start.
+	file := filepath.Join(t.TempDir(), "forwards.json")
+	if err := os.WriteFile(file, []byte("["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Start(t.Context(), &shared.ForwardingConfig{File: file, Listen: hops[0]})
+	if list, _ := Report(); len(list) != 0 || !Apply(shared.ForwardList{{Target: hops[1], Ports: []int{number}}}) || !reachable(at(hops[0], number)) {
+		t.Fatal(list)
 	}
 }
 
@@ -288,7 +391,7 @@ func TestCheckReachesTheEndOfTheLine(t *testing.T) {
 	defer cancel()
 	control, public := freePort(t), freePort(t)
 	hop(t, ctx, hops[1], hops[2], control)
-	Start(ctx, []shared.ForwardConfig{{Listen: hops[0], Target: hops[1], Ports: []int{public}, Check: control}})
+	begin(t, ctx, shared.ForwardList{{Target: hops[1], Ports: []int{public}, Check: control}})
 	result := func() shared.LineCheck {
 		_, checks := Report()
 		if len(checks) != 1 || checks[0].Target != hops[1] || checks[0].Port != control {
@@ -334,7 +437,7 @@ func TestCheckReachesTheEndOfTheLine(t *testing.T) {
 func TestLineToANameStartsWithoutAnOutage(t *testing.T) {
 	control := freePort(t)
 	frps(t, at("127.0.0.1", control))
-	Start(t.Context(), []shared.ForwardConfig{{Listen: hops[0], Target: "localhost", Ports: []int{freePort(t)}, Check: control}})
+	begin(t, t.Context(), shared.ForwardList{{Target: "localhost", Check: control}})
 	var first shared.LineCheck
 	for first.SinceMS == 0 {
 		_, checks := Report()

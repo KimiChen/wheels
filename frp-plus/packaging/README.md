@@ -143,7 +143,7 @@ curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://st
 1. 检查 Linux、root 权限、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
 2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
 3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。目录和程序归 root，运行用户不能替换自己的程序。
-4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。用[转发机](../README.md#转发线路)的密钥时，汇总机只发回编号和令牌，脚本不写 `frpc.toml`，服务以 `relay` 方式运行，其余步骤相同。汇总机新建属于该地域的节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`），以及该地域 frps 的地址、端口和 token。
+4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。用[转发机](../README.md#转发线路)的密钥时，汇总机只发回编号和令牌，脚本不写 `frpc.toml`，在专用配置里加上 `[forwarding]` 并建立归运行用户的 `state/`，服务以 `relay` 方式运行，其余步骤相同。汇总机新建属于该地域的节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`），以及该地域 frps 的地址、端口和 token。
 5. 在同一目录写入原生配置 `frpc.toml` 和专用配置 `frp-plus-agent.toml`（0600，归运行用户），两份令牌就在这两个文件里；写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
 
 第 4 步之前失败不会留下节点，修正后重新执行即可。
@@ -221,7 +221,7 @@ systemctl status frp-plus-overview.service
 
 备份含敏感材料，输出目录的权限必须是 0700，否则工具拒绝写入；存放时校验 SHA256。先保留旧程序、`share/BUILD.json`、服务单元、私有配置、证书及全部外部依赖。
 
-`ops.py backup` 收录汇总机的配置、`data/` 里的证书和一份一致的控制库快照，程序运行时也能做。配置里有全部地域的 FRP token 和 GitHub Client Secret。它不含历史目录，趋势曲线不在备份里。`ops.py restore` 把备份还原到指定目录，目录里可以已经有发布包的程序，但不能已有配置或 `data/`。配置里的路径随目录改写，还原时核对每个文件的摘要、控制库的完整性和版本（只接受 v16）。还原后按 [systemd](#systemd) 一节设置属主和权限。
+`ops.py backup` 收录汇总机的配置、`data/` 里的证书和一份一致的控制库快照，程序运行时也能做。配置里有全部地域的 FRP token 和 GitHub Client Secret。它不含历史目录，趋势曲线不在备份里。`ops.py restore` 把备份还原到指定目录，目录里可以已经有发布包的程序，但不能已有配置或 `data/`。配置里的路径随目录改写，还原时核对每个文件的摘要、控制库的完整性和版本（只接受 v17）。还原后按 [systemd](#systemd) 一节设置属主和权限。
 
 ```sh
 python3 share/scripts/ops.py backup --directory /opt/frp-plus \

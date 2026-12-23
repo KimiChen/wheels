@@ -43,7 +43,7 @@ class OpsTests(unittest.TestCase):
         # belong to other machines and are not part of the backup.
         self.assertEqual({path.name for path in target.iterdir()}, {'frp-plus-overview.toml', 'data'})
         with closing(sqlite3.connect(target / 'data/control.sqlite')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (16,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (17,))
             self.assertEqual(db.execute('SELECT region,kind,online FROM nodes JOIN node_events ON node_id=nodes.id').fetchall(), [('local', 'frp', 1)])
 
     def test_a_directory_without_configuration_is_not_backed_up(self):
@@ -320,7 +320,7 @@ class OpsTests(unittest.TestCase):
         db.close()
 
     def test_restore_rejects_databases_from_other_releases(self):
-        for version, application in ((15, 1179798836), (17, 1179798836), (16, 123)):
+        for version, application in ((16, 1179798836), (18, 1179798836), (17, 123)):
             with self.subTest(version=version, application=application):
                 with closing(sqlite3.connect(self.runtime / 'data/control.sqlite')) as database:
                     database.executescript(f'PRAGMA user_version={version}; PRAGMA application_id={application};')

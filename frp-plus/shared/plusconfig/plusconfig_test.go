@@ -17,7 +17,7 @@ id = "hk"
 name = "香港"
 number = 1
 serverAddr = "hk.example.invalid"
-serverPort = 9737
+serverPort = 21000
 token = "secret"
 `
 
@@ -26,7 +26,7 @@ const regionYAML = `regions:
   name: 香港
   number: 1
   serverAddr: hk.example.invalid
-  serverPort: 9737
+  serverPort: 21000
   token: secret
 `
 
@@ -63,7 +63,7 @@ githubCallbackURL: https://monitor.example.invalid/api/admin/v1/auth/github/call
 githubAdminIDs: [42]
 lines: [{name: line, region: hk, hops: [{node: 8, addr: 192.0.2.10}]}]
 ` + regionYAML,
-		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"lines":[{"name":"line","region":"hk","hops":[{"node":8,"addr":"192.0.2.10"}]}],"regions":[{"id":"hk","name":"香港","number":1,"serverAddr":"hk.example.invalid","serverPort":9737,"token":"secret"}]}`,
+		"frp-plus-overview.json": `{"databaseFile":"control.sqlite","historyDataPath":"history","githubClientID":"fixture-client","githubClientSecret":"fixture-secret","githubCallbackURL":"https://monitor.example.invalid/api/admin/v1/auth/github/callback","githubAdminIDs":[42],"lines":[{"name":"line","region":"hk","hops":[{"node":8,"addr":"192.0.2.10"}]}],"regions":[{"id":"hk","name":"香港","number":1,"serverAddr":"hk.example.invalid","serverPort":21000,"token":"secret"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := LoadMonitor(write(t, name, content))
@@ -84,16 +84,11 @@ token = "`+agentToken+`"
 iface = "eth0"
 [publicIP]
 enabled = false
-[[forwards]]
-target = "192.0.2.20"
-ports = [22018, 22078]
-check = 9737
-[[forwards]]
+[forwarding]
+file = "/private/state/forwards.json"
 listen = "127.0.0.1"
-target = "192.0.2.20"
-ports = [9737]
 `))
-	if err != nil || !c.Enabled || c.Token != agentToken || c.Iface != "eth0" || c.PublicIP == nil || len(c.Forwards) != 2 || c.Forwards[0].Ports[1] != 22078 || c.Forwards[0].Check != 9737 || c.Forwards[1].Listen != "127.0.0.1" {
+	if err != nil || !c.Enabled || c.Token != agentToken || c.Iface != "eth0" || c.PublicIP == nil || c.Forwarding == nil || *c.Forwarding != (shared.ForwardingConfig{File: "/private/state/forwards.json", Listen: "127.0.0.1"}) {
 		t.Fatal("loader lost telemetry fields:", err)
 	}
 }

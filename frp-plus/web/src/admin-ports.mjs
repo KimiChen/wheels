@@ -22,6 +22,8 @@ function firstPort(node, region) {
 }
 // The number of the region a port belongs to, null outside of the scheme.
 export const portRegion = port => port >= FIRST + REGION && port < FIRST + 10 * REGION ? Math.floor((port - FIRST) / REGION) : null;
+// What a port is meant for, undefined where that is free.
+export const portUse = port => uses[port % NODE]?.label;
 export const range = first => `${first}–${first + NODE - 1}`;
 
 // The port on the frps itself. Other types share a port or have none.
@@ -36,7 +38,7 @@ export function portPlan(node, region) {
   const used = (node.frp?.tunnels ?? []).map(tunnel => ({name: tunnel.name, type: tunnel.type, port: publicPort(tunnel)})).filter(tunnel => tunnel.port !== null);
   return {
     first,
-    ports: Array.from({length: NODE}, (_, digit) => ({port: first + digit, use: uses[digit]?.label ?? "自由使用", tunnels: used.filter(tunnel => tunnel.port === first + digit)})),
+    ports: Array.from({length: NODE}, (_, digit) => ({port: first + digit, use: portUse(digit) ?? "自由使用", tunnels: used.filter(tunnel => tunnel.port === first + digit)})),
     outside: used.filter(tunnel => tunnel.port < first || tunnel.port >= first + NODE),
   };
 }

@@ -45,6 +45,13 @@ func fixture(t *testing.T, name string) *shared.Frame {
 }
 func dial(t *testing.T, s *Service, token string) *websocket.Conn {
 	t.Helper()
+	c, _ := greet(t, s, token)
+	return c
+}
+
+// greet opens a session and returns the answer to hello as well.
+func greet(t *testing.T, s *Service, token string) (*websocket.Conn, shared.HelloResult) {
+	t.Helper()
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+token)
 	c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Address()+"/agent/v1/ws", header)
@@ -62,7 +69,7 @@ func dial(t *testing.T, s *Service, token string) *websocket.Conn {
 	if err = c.ReadJSON(&result); err != nil || result.ID != "hello-1" || result.Result.ReportInterval != 1 {
 		t.Fatalf("hello: %v %+v", err, result)
 	}
-	return c
+	return c, result.Result
 }
 
 // publicNodes counts the nodes visitors are currently served.
@@ -255,7 +262,7 @@ func testControlConfig(t *testing.T, name, token string) shared.MonitorConfig {
 		t.Fatal(err)
 	}
 	return shared.MonitorConfig{BindAddr: "127.0.0.1", BindPort: port, ReportIntervalSeconds: 1, RetentionDays: 7, Timezone: "Asia/Shanghai", DatabaseFile: path,
-		Regions: []shared.RegionConfig{{ID: "hk", Number: 1, Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 9737, Token: "frp secret=with/signs"}, {ID: "tyo", Number: 2, Name: "东京", ServerAddr: "192.0.2.2", ServerPort: 9738, Token: "another-token"}}}
+		Regions: []shared.RegionConfig{{ID: "hk", Number: 1, Name: "香港", ServerAddr: "hk.example.invalid", ServerPort: 21000, Token: "frp secret=with/signs"}, {ID: "tyo", Number: 2, Name: "东京", ServerAddr: "192.0.2.2", ServerPort: 22000, Token: "another-token"}}}
 }
 func TestControlDatabaseRequiredAndPrivate(t *testing.T) {
 	token := randomToken()

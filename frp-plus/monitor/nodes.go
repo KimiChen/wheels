@@ -57,7 +57,11 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.applyNodes(nodes, enrollment)
+	forwards, err := s.control.Forwards(ctx)
+	if err != nil {
+		return err
+	}
+	s.applyNodes(nodes, enrollment, forwards)
 	return nil
 }
 
@@ -66,9 +70,9 @@ func (s *Service) refreshNodes(ctx context.Context) error {
 // whose token is unchanged keeps what its agent last reported. A rotated or
 // removed token starts the node over and closes every socket the old one
 // authorized, pending hellos included.
-func (s *Service) applyNodes(nodes []*control.Node, enrollment map[string]control.Enrollment) {
+func (s *Service) applyNodes(nodes []*control.Node, enrollment map[string]control.Enrollment, forwards map[string][]int) {
 	s.mu.Lock()
-	s.enrollment = enrollment
+	s.enrollment, s.forwards = enrollment, forwards
 	next := make(map[string]*node, len(nodes))
 	for _, config := range nodes {
 		n := s.nodes[config.ID]
@@ -88,6 +92,13 @@ func (s *Service) applyNodes(nodes []*control.Node, enrollment map[string]contro
 		}
 	}
 	s.nodes = next
+	for _, n := range next {
+		// The writer compares, most changes are none for it.
+		select {
+		case n.changed <- struct{}{}:
+		default:
+		}
+	}
 	s.mu.Unlock()
 	s.credentialError.Store(false)
 	// Remove stale cached public rows immediately when authorization is revoked.
@@ -179,6 +190,6 @@ func (s *Service) refreshCommitted() {
 }
 
 func (s *Service) invalidateCredentials() {
-	s.applyNodes(nil, nil)
+	s.applyNodes(nil, nil, nil)
 	s.credentialError.Store(true)
 }

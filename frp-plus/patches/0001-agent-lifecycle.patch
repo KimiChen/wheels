@@ -65,7 +65,7 @@ diff --git a/client/service.go b/client/service.go
 +		tunnels.Enable()
 +		// Not a part of monitoring, only configured in the same file. Neither
 +		// depends on the other.
-+		forward.Start(svr.ctx, svr.common.Telemetry.Forwards)
++		forward.Start(svr.ctx, svr.common.Telemetry.Forwarding)
 +		done := make(chan struct{})
 +		go func() {
 +			defer close(done)

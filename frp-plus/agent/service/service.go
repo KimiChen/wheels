@@ -83,6 +83,7 @@ type Service struct {
 	interval        atomic.Int64
 	notify          chan struct{}
 	intervalChanged chan struct{}
+	forwarded       chan struct{}
 	wg              sync.WaitGroup
 	closeOnce       sync.Once
 	ready           chan struct{}
@@ -112,7 +113,7 @@ func start(ctx context.Context, cfg shared.AgentConfig, c sampler, frpc FRPC, wo
 		return nil, errors.New("telemetry CA unavailable")
 	}
 	child, cancel := context.WithCancel(ctx)
-	s := &Service{ctx: child, cancel: cancel, cfg: cfg, collector: c, frpc: frpc, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
+	s := &Service{ctx: child, cancel: cancel, cfg: cfg, collector: c, frpc: frpc, notify: make(chan struct{}, 1), intervalChanged: make(chan struct{}, 1), forwarded: make(chan struct{}, 1), ready: make(chan struct{}), done: make(chan struct{}), dialer: websocket.Dialer{HandshakeTimeout: 5 * time.Second, TLSClientConfig: tlsCfg, ReadBufferSize: 4096, WriteBufferSize: 4096}}
 	s.addresses = address.New(cfg.PublicIP)
 	if len(workers) != 0 && workers[0] != nil {
 		s.addresses = workers[0]
@@ -229,10 +230,28 @@ func (s *Service) sampleLoop() {
 		case <-timer.C:
 			s.sample()
 		case <-s.intervalChanged:
+		case <-s.forwarded:
+			s.sample()
 		}
 		// A reset timer delivers no tick of its earlier schedule, so a changed
 		// interval needs no stop and drain first.
 		timer.Reset(time.Duration(s.interval.Load()) * time.Second)
+	}
+}
+
+// forward follows a list of the monitor. The outcome is reported at once: an
+// administrator is waiting for it.
+func (s *Service) forward(list shared.ForwardList) {
+	if err := list.Validate(); err != nil {
+		log.Warnf("frp-plus keeps its forwards, the monitor sent a list that is not allowed: %v", err)
+		return
+	}
+	if !forward.Apply(list) {
+		return
+	}
+	select {
+	case s.forwarded <- struct{}{}:
+	default:
 	}
 }
 func (s *Service) current() observation { s.mu.Lock(); defer s.mu.Unlock(); return s.latest }
@@ -339,6 +358,7 @@ func (s *Service) connect() (bool, bool) {
 		default:
 		}
 	}
+	s.forward(answer.Result.Forwards)
 	established := time.Now()
 	stable := func() bool { return time.Since(established) >= minStableSession }
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
@@ -347,10 +367,19 @@ func (s *Service) connect() (bool, bool) {
 	go func() {
 		defer close(readDone)
 		defer c.Close()
-		// A monitor sends only pings after the handshake. This read answers
-		// them and returns on a data frame or a closed connection; both end
-		// the session.
-		_, _, _ = c.ReadMessage()
+		// Besides pings, which this read answers, a monitor sends only a new
+		// list of forwards. Anything else ends the session.
+		for {
+			_, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			list, err := shared.DecodeForwards(data)
+			if err != nil {
+				return
+			}
+			s.forward(list)
+		}
 	}()
 	defer func() { c.Close(); <-readDone }()
 	var lastGeneration uint64

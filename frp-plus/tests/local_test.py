@@ -26,7 +26,7 @@ class LocalTests(unittest.TestCase):
             with closing(sqlite3.connect(folder / "data/control.sqlite")) as database:
                 database.row_factory = sqlite3.Row
                 credentials = dict(database.execute("SELECT * FROM nodes").fetchone())
-                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 16)
+                self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 17)
                 self.assertEqual(database.execute("SELECT count(*) FROM node_events").fetchone()[0], 0)
             self.assertEqual({path.name for path in folder.iterdir()}, {*files, "data"})
             self.assertEqual([path.name for path in (folder / "data").iterdir()], ["control.sqlite"])

@@ -13,7 +13,7 @@ python3 -m unittest discover -s tests -p '*test*.py'
 node --test web/tests/*.test.mjs
 ```
 
-`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。`agent/shadowsocks` 的测试覆盖两个方向的 TCP 和 UDP、每一种不合法的请求、重放、时钟偏差、会话换地址、按网卡和 IP 版本选择出口，以及隧道计数。`agent/forward` 的测试让两跳各占一个回环地址，覆盖 TCP、UDP、端口被占用后重试、下一跳暂时不在、会话上限，以及隔着一跳检查终点。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本的 Linux 和 macOS 两个分支各跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd、systemd 和 launchd 这几步只能在目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
+`scripts/frp.py test` 从锁定源码和 [四个补丁](../patches/series) 组装工作树。测试覆盖原生配置、传输、代理和监控扩展，其中 `agent/tunnels` 的转发测试在同一进程里启动 frps 和打过补丁的 frpc，用真实的 TCP、加密压缩、UDP、HTTP、插件和 STCP 流量核对每条隧道的字节数和连接数，再让 frps 停掉重启。`agent/shadowsocks` 的测试覆盖两个方向的 TCP 和 UDP、每一种不合法的请求、重放、时钟偏差、会话换地址、按网卡和 IP 版本选择出口，以及隧道计数。`agent/forward` 的测试让两跳各占一个回环地址，覆盖 TCP、UDP、端口被占用后重试、下一跳暂时不在、会话上限，隔着一跳检查终点，以及列表变化时只动有变化的端口、重启后沿用上一份列表。需要本地 nginx 和 OpenSSL 才能运行隔离 HTTPS 反代测试。`install_test.py` 用 PATH 上的替身命令和临时目录把节点安装脚本的 Linux 和 macOS 两个分支各跑一遍，下载、校验和、注册请求和写出的文件都是真实执行；设置了 `FRP_TUNNEL_E2E_AGENT` 时用真实的 Agent 校验脚本生成的配置。useradd、systemd 和 launchd 这几步只能在目标机上验证。未提供真实二进制路径的用例会跳过，请检查测试报告。
 
 并发或生命周期有改动时，在准备目录运行以下检查。race 需要本机 C 工具链。
 
@@ -25,7 +25,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
   ./client/... ./extension/frpmonitor/...
 ```
 
-- 汇总机覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、每个地域的安装密钥与节点注册、不属于地域的转发机、重装密钥（保留原节点、单次使用、过期、并发）、令牌轮换、GitHub ID 允许列表和已退役 API。
+- 汇总机覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、每个地域的安装密钥与节点注册、不属于地域的转发机、线路端口的校验与下发、重装密钥（保留原节点、单次使用、过期、并发）、令牌轮换、GitHub ID 允许列表和已退役 API。
 - 隧道覆盖相邻上报求差、计数重置、离线节点、地域合计、四层趋势的隔离、上下线记录的去重和两次上报之间的短暂中断。
 - 运维测试覆盖配置、备份、恢复到新目录和归档校验。
 - 在 Mac 上，采集测试另把真实读数与 `sysctl`、`vm_stat`、`df`、`netstat -ib`、`ps` 对照。连接数不在其中：由测试程序启动的 `netstat` 只得到空列表，要在终端里手工比较，原因见 [Agent](../agent/README.md#macos)。同样的原因，用 Python 脚本启动的节点在 macOS 上 TCP、UDP 显示为暂不可用。
@@ -38,7 +38,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
 python3 tests/build_original.py
 O="$PWD/.cache/original/bin/darwin-arm64"
 python3 tests/smoke.py --agent "$B/frp-plus-agent" --server "$O/frps"
-python3 tests/line_smoke.py --agent "$B/frp-plus-agent" --server "$O/frps"
+python3 tests/line_smoke.py --agent "$B/frp-plus-agent" --server "$O/frps" --overview "$B/frp-plus-overview"
 python3 tests/shadowsocks_smoke.py --agent "$B/frp-plus-agent" --server "$O/frps" --client /path/to/sslocal
 python3 tests/monitor_smoke.py --agent "$B/frp-plus-agent" --frps "$O/frps" --overview "$B/frp-plus-overview"
 python3 tests/monitor_smoke.py --agent "$B/frp-plus-agent" --frps "$O/frps" --overview "$B/frp-plus-overview" --history
@@ -48,7 +48,7 @@ python3 tests/regions_smoke.py --agent "$B/frp-plus-agent" --frps "$O/frps" --ov
 几条命令互不依赖，可以同时跑。
 
 - `smoke.py` 验证原生 Dashboard、wire v1/v2、空代理登录、真实 TCP 回显和重连。
-- `line_smoke.py` 让真实的节点程序经过转发机（`relay`）组成的线路连原版 frps：TCP、UDP、线路检查、主控停掉和恢复。各跳端口号相同，每跳要占一个回环地址，所以 Linux 上跑两跳，macOS 上只有一跳。
+- `line_smoke.py` 让真实的节点程序经过转发机（`relay`）组成的线路连原版 frps，端口由真实的汇总机下发：TCP、UDP、线路检查、汇总机停机时重启转发机、主控停掉和恢复。端口预先写在控制库里；管理页上的增减在 `monitor/forwards_test.go` 里用节点程序的代码验证，因为只有那里能登录管理员。各跳端口号相同，每跳要占一个回环地址，所以 Linux 上跑两跳，macOS 上只有一跳。
 - `shadowsocks_smoke.py` 用真实的 Shadowsocks 客户端验证插件：三种加密、wire v1/v2，按地址和按名称访问的 TCP 与 UDP，错误的密钥，reload 换密钥，日志里没有密钥，以及按网卡和 IP 版本选择出口、网卡不存在时不改走别处。客户端是 [shadowsocks-rust 发布包](https://github.com/shadowsocks/shadowsocks-rust/releases)里的 `sslocal`，下载后核对同名 `.sha256` 文件；v1.25.0 已实测。
 - `monitor_smoke.py` 验证独立凭据、TLS、公开接口、frpc 断开主控的上报、汇总机停机时隧道不断、历史关闭和降级、精确账本及重启。
 - `regions_smoke.py` 启动三个 frps、一个汇总机程序和三个节点，按地域密钥注册，再加一台不连主控的转发机，核对地域归属、单区 frps 故障只影响该区、汇总机重启期间全部隧道可用和节点自动恢复。
@@ -66,7 +66,7 @@ export BROWSER_EXECUTABLE=/path/to/chromium
 go -C .cache/upstream/worktree test -count=1 -v -run 'Test(Tunnel|Network)BrowserEndToEnd' ./extension/frpmonitor/monitor
 ```
 
-用例检查公开页的地域筛选、管理页三个菜单、从地域到单条隧道的下钻、四层趋势与时段切换、已经没有的隧道名称、离线节点、上下线记录、按地域生成安装命令与凭它注册节点、重装命令接替原节点、节点资料与一次性令牌、公共地址隐藏、草稿焦点、移动布局和退出清理。
+用例检查公开页的地域筛选、管理页三个菜单、从地域到单条隧道的下钻、四层趋势与时段切换、已经没有的隧道名称、离线节点、上下线记录、添加和删除转发、按地域生成安装命令与凭它注册节点、重装命令接替原节点、节点资料与一次性令牌、公共地址隐藏、草稿焦点、移动布局和退出清理。
 
 ## 原版 FRP 互通
 

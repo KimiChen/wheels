@@ -76,6 +76,13 @@ export function el(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
+// Redraws a list without taking the focus or the scroll position away.
+export function replaceList(box, children) {
+  const focusKey = box.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  const scrollTop = box.scrollTop;
+  box.replaceChildren(...children); box.scrollTop = scrollTop;
+  if (focusKey) [...box.querySelectorAll("[data-focus-key]")].find(button => button.dataset.focusKey === focusKey)?.focus({preventScroll: true});
+}
 export function svg(tag, attributes = {}) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [name, setting] of Object.entries(attributes)) node.setAttribute(name, setting);

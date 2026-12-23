@@ -1,27 +1,27 @@
-import {publicPort, portRegion} from "./admin-ports.mjs";
+import {isShadowsocks, portRegion, portUse, publicPort} from "./admin-ports.mjs";
 
 // A line is a row of machines, the hops, that pass tunnel ports of one region
-// on, the last one to the frps. The order comes from the configuration of this
-// server, the rest is what the machines report. A port has the same number on
-// every hop, and one machine can be a hop of several lines.
+// on, the last one to the frps. The hops come from the configuration of this
+// server and the ports were chosen on this page; the machines report what they
+// make of it. A port has the same number on every hop, and one machine can be a
+// hop of several lines.
 export function linePlan(line, snapshot) {
   const region = snapshot.regions.find(item => item.id === line.region), tunnels = tunnelsByPort(region, snapshot);
   const hops = line.hops.map((hop, index) => {
     const node = snapshot.nodes.find(item => item.id === hop.node_id), frp = node?.frp;
     const next = line.hops[index + 1]?.addr ?? line.addr;
-    // A machine passes ports of other lines on as well. A port belongs to the
-    // region its number says, or else to the line that shares its way.
-    const mine = item => item.port !== region.server_port && (tunnels.has(item.port) || (portRegion(item.port) ?? (item.target === next ? region.number : null)) === region.number);
     return {
       id: hop.node_id, addr: hop.addr, next, known: !!node, live: frp?.live === true, name: node?.name ?? `#${hop.node_id}`,
-      forwards: new Map((frp?.forwards ?? []).filter(mine).map(item => [item.port, item])),
+      forwards: new Map((frp?.forwards ?? []).map(item => [item.port, item])),
       check: (frp?.checks ?? []).find(item => item.target === next && item.port === region.server_port),
     };
   });
-  const ports = [...new Set(hops.flatMap(hop => [...hop.forwards.keys()]))].sort((a, b) => a - b).map(port => ({
-    port, tunnels: tunnels.get(port) ?? [], first: hops[0].forwards.get(port),
-    problem: hops.map(hop => problem(hop, port)).filter(Boolean).join("；"),
-  }));
+  const ports = snapshot.forwards.filter(item => item.line === line.name).map(({port}) => {
+    const first = hops[0].forwards.get(port);
+    // Another line can have the port on the same machine. Its figures are no
+    // figures of this one.
+    return {port, tunnels: tunnels.get(port) ?? [], first: first?.target === hops[0].next ? first : undefined, problem: hops.map(hop => problem(hop, port)).filter(Boolean).join("；")};
+  });
   return {name: line.name, region, end: line.addr, hops, ports, tunnels, health: health(hops, region)};
 }
 
@@ -31,15 +31,17 @@ function tunnelsByPort(region, snapshot) {
     if (node.region.id !== region.id) continue;
     for (const tunnel of node.frp?.tunnels ?? []) {
       const port = publicPort(tunnel);
-      if (port !== null) found.set(port, [...found.get(port) ?? [], {node: node.name, name: tunnel.name}]);
+      if (port !== null) found.set(port, [...found.get(port) ?? [], {id: node.id, node: node.name, name: tunnel.name}]);
     }
   }
   return found;
 }
 
 function problem(hop, port) {
+  if (!hop.known) return `没有节点 ${hop.name}`;
+  if (!hop.live) return `${hop.name} 离线`;
   const forward = hop.forwards.get(port);
-  if (!forward) return `${hop.name} 没有转发`;
+  if (!forward) return `${hop.name} 还没有转发`;
   if (forward.error) return `${hop.name}：${forward.error}`;
   return forward.target === hop.next ? "" : `${hop.name} 转给了 ${forward.target}，应为 ${hop.next}`;
 }
@@ -57,53 +59,39 @@ function health(hops, region) {
   return {state: "danger", since: first.since_ms, text: at === hops.length - 1 ? `${hops[at].name} 连不上${region.name}主控` : `${hops[at].name} 到 ${hops[at + 1].name} 不通`};
 }
 
-// What can be put on the line: every public port of the region, and what is on
-// it already even if no tunnel uses it now.
-export function linePorts(plan) {
-  const on = new Set(plan.ports.map(item => item.port));
-  return [...new Set([...on, ...plan.tunnels.keys()])].sort((a, b) => a - b)
-    .map(port => ({port, on: on.has(port), tunnels: plan.tunnels.get(port) ?? []}));
+// The steps to a new forward, in the order of the way: entry, exchange, frps,
+// node, ports. Every step offers what the one before leaves, and one that leaves
+// a single choice is taken. An option without a value cannot be chosen, its note
+// says why.
+export function picker(snapshot, picked = {}) {
+  const plans = snapshot.lines.map(line => linePlan(line, snapshot)), steps = [];
+  const step = (key, title, options) => {
+    const free = options.filter(option => option.value !== null);
+    const value = free.length === 1 ? free[0].value : free.some(option => option.value === picked[key]) ? picked[key] : null;
+    steps.push({key, title, options, value});
+    return value;
+  };
+  const once = options => options.filter((option, index) => options.findIndex(other => other.value === option.value) === index);
+  const entry = step("entry", "入口", once(plans.map(({hops: [hop]}) => ({value: hop.id, text: hop.name}))));
+  const behind = plans.filter(plan => plan.hops[0].id === entry), second = plan => plan.hops[1]?.id ?? "direct";
+  const exchange = step("exchange", "IX", once(behind.map(plan => ({value: second(plan), text: plan.hops[1]?.name ?? "直达主控"}))));
+  const ends = behind.filter(plan => second(plan) === exchange);
+  const line = step("line", "主控", ends.map(plan => ({value: plan.name, text: plan.region.name,
+    note: [...plan.hops.slice(2).map(hop => `经 ${hop.name}`), ...ends.filter(other => other.region.id === plan.region.id).length > 1 ? [plan.name] : []].join("，")})));
+  const plan = ends.find(item => item.name === line);
+  const nodes = plan ? snapshot.nodes.filter(node => node.region.id === plan.region.id) : [];
+  const offer = id => [...plan.tunnels].filter(([port, tunnels]) => portRegion(port) === plan.region.number && port !== plan.region.server_port && tunnels.some(tunnel => tunnel.id === id)).sort(([a], [b]) => a - b);
+  const node = step("node", "节点", nodes.map(item => offer(item.id).length ? {value: item.id, text: item.name} : {value: null, text: item.name, note: "没有可转发的隧道"}));
+  // One port of the entry leads one way.
+  const taken = port => snapshot.forwards.find(item => item.port === port && plans.some(other => other.name === item.line && other.hops[0].id === entry))?.line ?? null;
+  const ports = node === null ? [] : offer(node).map(([port, tunnels]) => ({port, taken: taken(port),
+    text: `${portUse(port) ?? tunnels.filter(tunnel => tunnel.id === node).map(tunnel => tunnel.name).join("、")} ${port}`}));
+  return {steps, plan, node: nodes.find(item => item.id === node), ports};
 }
 
-// The forwards of every machine for its frp-plus-agent.toml, from the ports
-// chosen for each line. One file serves all lines of a machine, so it is
-// written as a whole. Machines that already work like this are left out.
-export function machineConfigs(snapshot, chosen) {
-  const machines = new Map();
-  for (const line of snapshot.lines) {
-    const plan = linePlan(line, snapshot), ports = chosen.get(line.name) ?? [], control = plan.region.server_port;
-    plan.hops.forEach((hop, index) => {
-      const frp = snapshot.nodes.find(node => node.id === hop.id)?.frp;
-      if (!machines.has(hop.id)) machines.set(hop.id, {
-        id: hop.id, name: hop.name, wanted: [],
-        // What no line accounts for was written by hand and stays.
-        rest: new Map((frp?.forwards ?? []).map(item => [item.port, item])), checks: frp?.checks ?? [],
-        now: [...(frp?.forwards ?? []).map(item => `${item.port} ${item.target}`), ...(frp?.checks ?? []).map(item => `check ${item.port} ${item.target}`)],
-      });
-      const machine = machines.get(hop.id);
-      for (const port of hop.forwards.keys()) machine.rest.delete(port);
-      if (index && machine.rest.get(control)?.target === hop.next) machine.rest.delete(control);
-      if (ports.length) machine.wanted.push({target: hop.next, ports: index ? [control, ...ports] : ports, check: control});
-    });
-  }
-  return [...machines.values()].flatMap(({id, name, wanted, rest, checks, now}) => {
-    // Lines to different regions can share the next hop. Each looks for its own
-    // frps at the end, so each has a block.
-    const blocks = [];
-    const add = (target, ports, check) => {
-      let block = blocks.find(item => item.target === target && item.check === check);
-      if (!block) blocks.push(block = {target, check, ports: new Set()});
-      for (const port of ports) block.ports.add(port);
-    };
-    for (const {target, ports, check} of wanted) add(target, ports, check);
-    for (const {target, port} of rest.values()) add(target, [port], blocks.find(item => item.target === target)?.check ?? checks.find(item => item.target === target)?.port);
-    const next = blocks.flatMap(({target, ports, check}) => [...[...ports].map(port => `${port} ${target}`), ...check ? [`check ${check} ${target}`] : []]);
-    if (same(now, next)) return [];
-    const text = blocks.map(({target, ports, check}) => `[[forwards]]\ntarget = "${target}"\nports = [${[...ports].sort((a, b) => a - b).join(", ")}]${check ? `\ncheck = ${check}` : ""}`);
-    return [{id, name, text: [`# ${name} 的全部转发，替换原来的 [[forwards]]`, ...text].join("\n\n")}];
-  });
-}
-const same = (a, b) => { const left = new Set(a), right = new Set(b); return left.size === right.size && [...left].every(item => right.has(item)); };
+// What is ticked at first: Shadowsocks, or the only port there is. Anything else,
+// such as SSH, is opened to the public on purpose alone.
+export const firstPorts = ports => ports.filter(item => !item.taken && (isShadowsocks(item.port) || ports.length === 1)).map(item => item.port);
 
 // Where else a tunnel can be reached.
 export function lineEntries(tunnel, regionID, snapshot) {

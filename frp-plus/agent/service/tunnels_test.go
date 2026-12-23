@@ -3,9 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,23 +121,79 @@ func TestOversizedTunnelStatusIsCutToOneFrame(t *testing.T) {
 	}
 }
 
-func TestForwardsAreReportedBesideTheTunnels(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+// The monitor names the ports in its answer to hello and again whenever they
+// change. The outcome comes back long before the next sample is due.
+func TestForwardsFollowTheMonitor(t *testing.T) {
+	forward.Start(t.Context(), &shared.ForwardingConfig{File: filepath.Join(t.TempDir(), "forwards.json"), Listen: "127.0.0.1"})
+	defer forward.Apply(nil)
+	list := func(ports ...int) shared.ForwardList {
+		return shared.ForwardList{{Target: "ix.example.invalid", Ports: ports, Check: 24000}}
+	}
+	statuses, orders := make(chan *shared.FRPStatus, 64), make(chan shared.ForwardList)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		hello, err := shared.DecodeFrame(data)
+		if err != nil {
+			return
+		}
+		_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": hello.ID, "result": shared.HelloResult{ReportInterval: 60, Forwards: list(24018)}})
+		go func() {
+			for order := range orders {
+				_ = c.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": shared.ForwardsMethod, "params": order})
+			}
+		}()
+		for {
+			_, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if frame, err := shared.DecodeFrame(data); err == nil && frame.FRP != nil {
+				statuses <- frame.FRP
+			}
+		}
+	}))
+	defer server.Close()
+	defer close(orders)
+	cfg := testConfig(t)
+	cfg.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http") + "/agent/v1/ws"
+	s, err := start(context.Background(), cfg, fixtures(t), func() (any, []tunnels.Proxy) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	taken := l.Addr().(*net.TCPAddr).Port
-	forward.Start(ctx, []shared.ForwardConfig{{Listen: "127.0.0.1", Target: "ix.example.invalid", Ports: []int{taken}}})
-	defer forward.Start(ctx, nil)
-	s := &Service{frpc: func() (any, []tunnels.Proxy) { return nil, nil }}
-	frame, err := shared.DecodeFrame(append(append([]byte(`{"jsonrpc":"2.0","method":"frp.status","params":`), s.sampleFRP(time.Now())...), '}'))
-	if err != nil {
-		t.Fatal(err)
+	defer s.Close()
+	expect := func(ports ...int) {
+		t.Helper()
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case status := <-statuses:
+				var got []int
+				for _, f := range status.Forwards {
+					got = append(got, f.Port)
+				}
+				if slices.Equal(got, ports) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no report of %v", ports)
+			}
+		}
 	}
-	if v := frame.FRP; len(v.Tunnels) != 0 || len(v.Forwards) != 1 || v.Forwards[0].Port != taken || v.Forwards[0].Target != "ix.example.invalid" || v.Forwards[0].Error == "" {
-		t.Fatalf("%+v", v)
+	expect(24018)
+	orders <- list(24018, 24078)
+	expect(24018, 24078)
+	// A list that reaches beyond the ports of the scheme is refused as a whole.
+	orders <- list(22)
+	orders <- list(24078)
+	expect(24078)
+	if forwards, _ := forward.Report(); len(forwards) != 1 || forwards[0].Target != "ix.example.invalid" {
+		t.Fatal(forwards)
 	}
 }

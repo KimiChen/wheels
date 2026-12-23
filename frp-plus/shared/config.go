@@ -16,52 +16,36 @@ const Version = "0.4.0-p4"
 // no field for it, so that file stays valid for the original frpc.
 type AgentConfig struct {
 	// Enabled is set by whoever loads the file: having the file is the switch.
-	Enabled               bool            `json:"-"`
-	Endpoint              string          `json:"endpoint,omitempty"`
-	Token                 string          `json:"token,omitempty"`
-	CAFile                string          `json:"caFile,omitempty"`
-	Iface                 string          `json:"iface,omitempty"`
-	AllowInsecureLoopback bool            `json:"allowInsecureLoopback,omitempty"`
-	PublicIP              *PublicIPConfig `json:"publicIP,omitempty"`
-	Forwards              []ForwardConfig `json:"forwards,omitempty"`
+	Enabled               bool              `json:"-"`
+	Endpoint              string            `json:"endpoint,omitempty"`
+	Token                 string            `json:"token,omitempty"`
+	CAFile                string            `json:"caFile,omitempty"`
+	Iface                 string            `json:"iface,omitempty"`
+	AllowInsecureLoopback bool              `json:"allowInsecureLoopback,omitempty"`
+	PublicIP              *PublicIPConfig   `json:"publicIP,omitempty"`
+	Forwarding            *ForwardingConfig `json:"forwarding,omitempty"`
 }
 
-// ForwardConfig passes ports of this machine on to the next hop of a line. The
-// port number stays the same on every hop.
-type ForwardConfig struct {
+// ForwardingConfig lets the monitor choose ports that this machine passes on as
+// a hop of a line. Without it the machine forwards nothing, whatever the monitor
+// says.
+type ForwardingConfig struct {
+	// File keeps the last list of the monitor, so that a restart does not wait
+	// for it. Its directory has to be writable for the service.
+	File string `json:"file,omitempty"`
 	// Listen is an address of this machine, empty for all of them.
 	Listen string `json:"listen,omitempty"`
-	Target string `json:"target,omitempty"`
-	Ports  []int  `json:"ports,omitempty"`
-	// Check is the control port of the frps at the end of the line. With it the
-	// line is watched from here; the hops that follow have to forward it.
-	Check int `json:"check,omitempty"`
 }
 
-func validateForwards(forwards []ForwardConfig) error {
-	seen := map[int]bool{}
-	for _, f := range forwards {
-		if f.Listen != "" && net.ParseIP(f.Listen) == nil {
-			return errors.New("listen of a forward must be an IP address of this machine")
-		}
-		if !ValidHost(f.Target) {
-			return errors.New("target of a forward must be a host name or an IP address without a port")
-		}
-		if f.Check < 0 || f.Check > 65535 {
-			return fmt.Errorf("check of the forward to %s must be a port", f.Target)
-		}
-		if len(f.Ports) == 0 {
-			return fmt.Errorf("the forward to %s has no ports", f.Target)
-		}
-		for _, port := range f.Ports {
-			if port < 1 || port > 65535 || seen[port] {
-				return fmt.Errorf("forwarded port %d is invalid or repeated", port)
-			}
-			seen[port] = true
-		}
+func (c *ForwardingConfig) validate() error {
+	if c == nil {
+		return nil
 	}
-	if len(seen) > MaxForwards {
-		return fmt.Errorf("at most %d ports can be forwarded", MaxForwards)
+	if !configPath(c.File, true) {
+		return errors.New("forwarding needs a file to keep the list of the monitor in")
+	}
+	if c.Listen != "" && net.ParseIP(c.Listen) == nil {
+		return errors.New("listen of forwarding must be an IP address of this machine")
 	}
 	return nil
 }
@@ -77,7 +61,7 @@ func (c AgentConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if err := validateForwards(c.Forwards); err != nil {
+	if err := c.Forwarding.validate(); err != nil {
 		return err
 	}
 	// The decoder skips line breaks, which would end the header carrying the token.
@@ -185,9 +169,9 @@ func (r RegionConfig) validate() error {
 }
 
 // LineConfig describes a line: machines that pass tunnel ports of a region on,
-// one to the next and the last one to the frps. This program connects to none
-// of them. It shows what they report, and writes the forwards of each for an
-// administrator to copy.
+// one to the next and the last one to the frps. Which ports is chosen on the
+// admin page, and every machine is told its part over its own connection. Where
+// they lead is written here only, out of reach of the page.
 type LineConfig struct {
 	Name string `json:"name,omitempty"`
 	// Region is where the line ends.
@@ -212,18 +196,41 @@ const (
 	maxHops  = 8
 )
 
-func (c MonitorConfig) validateLines(regions map[string]bool) error {
+// Next is where hop i of the line passes its ports on to. region is the one the
+// line ends in.
+func (l LineConfig) Next(i int, region RegionConfig) string {
+	if i+1 < len(l.Hops) {
+		return l.Hops[i+1].Addr
+	}
+	if l.Addr != "" {
+		return l.Addr
+	}
+	return region.ServerAddr
+}
+
+func (c MonitorConfig) validateLines(regions map[string]RegionConfig) error {
 	if len(c.Lines) > maxLines {
 		return fmt.Errorf("at most %d lines are possible", maxLines)
 	}
 	names := map[string]bool{}
+	// The hops behind the first pass on the control port of the frps as well,
+	// and one port of a machine leads to one place.
+	type passed struct {
+		node   int64
+		region string
+	}
+	towards := map[passed]string{}
 	for _, l := range c.Lines {
 		if !printable(l.Name, 128, false) || strings.TrimSpace(l.Name) != l.Name || names[l.Name] {
 			return errors.New("every line needs a name of its own")
 		}
 		names[l.Name] = true
-		if !regions[l.Region] {
+		region, ok := regions[l.Region]
+		if !ok {
 			return fmt.Errorf("line %s ends in an unknown region", l.Name)
+		}
+		if PortRegion(region.ServerPort) != region.Number {
+			return fmt.Errorf("line %s needs the serverPort of region %s to be one of the ports of its number", l.Name, region.ID)
 		}
 		if len(l.Hops) == 0 || len(l.Hops) > maxHops {
 			return fmt.Errorf("line %s needs 1..%d hops", l.Name, maxHops)
@@ -232,7 +239,7 @@ func (c MonitorConfig) validateLines(regions map[string]bool) error {
 			return fmt.Errorf("addr of line %s must be a host name or an IP address without a port", l.Name)
 		}
 		nodes := map[int64]bool{}
-		for _, h := range l.Hops {
+		for i, h := range l.Hops {
 			if h.Node < 1 || nodes[h.Node] {
 				return fmt.Errorf("a hop of line %s has an invalid or repeated node", l.Name)
 			}
@@ -240,6 +247,14 @@ func (c MonitorConfig) validateLines(regions map[string]bool) error {
 			if !ValidHost(h.Addr) {
 				return fmt.Errorf("addr of node %d in line %s must be a host name or an IP address without a port", h.Node, l.Name)
 			}
+			if i == 0 {
+				continue
+			}
+			key, next := passed{h.Node, l.Region}, l.Next(i, region)
+			if other := towards[key]; other != "" && other != next {
+				return fmt.Errorf("node %d cannot pass on region %s to %s and to %s", h.Node, l.Region, other, next)
+			}
+			towards[key] = next
 		}
 	}
 	return nil
@@ -302,15 +317,15 @@ func (c MonitorConfig) Validate() error {
 	if len(c.Regions) == 0 || len(c.Regions) > maxRegions {
 		return fmt.Errorf("1..%d regions are required", maxRegions)
 	}
-	ids, names, numbers := map[string]bool{}, map[string]bool{}, map[int]bool{}
+	ids, names, numbers := map[string]RegionConfig{}, map[string]bool{}, map[int]bool{}
 	for _, r := range c.Regions {
 		if err := r.validate(); err != nil {
 			return err
 		}
-		if ids[r.ID] || names[r.Name] || numbers[r.Number] {
+		if _, ok := ids[r.ID]; ok || names[r.Name] || numbers[r.Number] {
 			return fmt.Errorf("region %s repeats an id, a name or a number", r.ID)
 		}
-		ids[r.ID], names[r.Name], numbers[r.Number] = true, true, true
+		ids[r.ID], names[r.Name], numbers[r.Number] = r, true, true
 	}
 	if err := c.validateLines(ids); err != nil {
 		return err

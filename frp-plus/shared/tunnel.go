@@ -2,6 +2,7 @@ package shared
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -61,7 +62,7 @@ type LineCheck struct {
 // Forward is one port, for TCP and UDP together.
 type Forward struct {
 	Port int `json:"port"`
-	// Target is the next hop as the machine's configuration names it.
+	// Target is the next hop as the list names it.
 	Target string `json:"target"`
 	// Error is why the port cannot be opened, for either protocol.
 	Error string `json:"error,omitempty"`
@@ -70,6 +71,46 @@ type Forward struct {
 	// RXBytes arrived from the side of the visitor, TXBytes went back there.
 	RXBytes uint64 `json:"rx_bytes"`
 	TXBytes uint64 `json:"tx_bytes"`
+}
+
+// ForwardList is everything one machine passes on for its lines. A new list
+// replaces the one before as a whole.
+type ForwardList []ForwardConfig
+
+// ForwardConfig passes ports of a machine on to the next hop of a line. The
+// port number stays the same on every hop.
+type ForwardConfig struct {
+	Target string `json:"target"`
+	// Ports is empty while a line has nothing to carry and is only watched.
+	Ports []int `json:"ports"`
+	// Check is the control port of the frps at the end of the line, which is
+	// watched from here. The hops that follow have to forward it.
+	Check int `json:"check"`
+}
+
+// Validate is the limit of what a monitor can make of a machine. Only ports of
+// the scheme pass, and as the number stays the same on the way, a list can
+// neither open nor reach the usual ports of other services.
+func (l ForwardList) Validate() error {
+	seen := map[int]bool{}
+	for _, f := range l {
+		if !ValidHost(f.Target) {
+			return errors.New("the target of a forward must be a host name or an IP address without a port")
+		}
+		if PortRegion(f.Check) == 0 {
+			return fmt.Errorf("the control port %d belongs to no region", f.Check)
+		}
+		for _, port := range f.Ports {
+			if PortRegion(port) == 0 || seen[port] {
+				return fmt.Errorf("forwarded port %d is repeated or belongs to no region", port)
+			}
+			seen[port] = true
+		}
+	}
+	if len(seen) > MaxForwards || len(l) > MaxForwards {
+		return fmt.Errorf("at most %d ports can be forwarded", MaxForwards)
+	}
+	return nil
 }
 
 // Tunnel is one proxy of the node's frpc.

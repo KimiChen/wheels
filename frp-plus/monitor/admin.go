@@ -160,6 +160,8 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.rotateEnrollment(w, r)
+	case "forwards":
+		s.changeForwards(w, r)
 	case "nodes":
 		// Nodes are not created here: a machine registers itself with the
 		// installation key (handleEnroll).
@@ -210,7 +212,7 @@ type adminRegion struct {
 }
 
 // adminLine is a line of the configuration. The state of its hops is in the
-// rows of their nodes.
+// rows of their nodes, its ports are in adminSnapshot.Forwards.
 type adminLine struct {
 	Name   string     `json:"name"`
 	Region string     `json:"region"`
@@ -228,9 +230,10 @@ type adminSnapshot struct {
 	CredentialsState string        `json:"credentials_state"`
 	Regions          []adminRegion `json:"regions"`
 	// RelayEnrollmentAt is the EnrollmentAt of the relays.
-	RelayEnrollmentAt *time.Time   `json:"relay_enrollment_at"`
-	Lines             []adminLine  `json:"lines"`
-	Totals            tunnelTotals `json:"totals"`
+	RelayEnrollmentAt *time.Time        `json:"relay_enrollment_at"`
+	Lines             []adminLine       `json:"lines"`
+	Forwards          []adminForwardRow `json:"forwards"`
+	Totals            tunnelTotals      `json:"totals"`
 }
 
 // adminSnapshot is built for every request and never cached: only signed-in
@@ -278,6 +281,7 @@ func (s *Service) adminSnapshot() adminSnapshot {
 		}
 		out.Lines = append(out.Lines, line)
 	}
+	out.Forwards = s.forwardRows()
 	out.Nodes = make([]adminNode, 0, len(s.nodes))
 	for _, n := range s.nodes {
 		p := s.publicNode(n, now)

@@ -338,7 +338,7 @@ func TestForwardsStayOutOfTheTotals(t *testing.T) {
 	status := func(rx uint64) *shared.FRPStatus {
 		return &shared.FRPStatus{ConnectedAtMS: 5, Tunnels: []shared.Tunnel{tunnel("22018", 1, 10, 10)},
 			Forwards: []shared.Forward{{Port: 22018, Target: "192.0.2.20", Connections: 4, RXBytes: rx, TXBytes: 7}, {Port: 22078, Target: "192.0.2.20", Error: "address already in use"}},
-			Checks:   []shared.LineCheck{{Target: "192.0.2.20", Port: 9738, SinceMS: 3, LatencyMS: 45}, {Target: "192.0.2.21", Port: 9738}, {Target: "192.0.2.22", Port: 9738, SinceMS: 4, Error: "refused"}}}
+			Checks:   []shared.LineCheck{{Target: "192.0.2.20", Port: 22000, SinceMS: 3, LatencyMS: 45}, {Target: "192.0.2.21", Port: 22000}, {Target: "192.0.2.22", Port: 22000, SinceMS: 4, Error: "refused"}}}
 	}
 	report(t, s, c, status(1000))
 	time.Sleep(minTunnelInterval)

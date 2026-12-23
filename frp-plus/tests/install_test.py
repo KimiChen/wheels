@@ -200,16 +200,18 @@ class InstallTests(InstallCase):
         installed = self.script(self.address, RELAY_KEY)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertIn('relay 8', installed.stdout)
-        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml'})
-        plus = self.home / 'frp-plus-agent.toml'
-        self.assertEqual(plus.stat().st_mode & 0o777, 0o600)
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml', 'state'})
+        plus, state = self.home / 'frp-plus-agent.toml', self.home / 'state'
+        self.assertEqual((plus.stat().st_mode & 0o777, state.stat().st_mode & 0o777), (0o600, 0o700))
         self.assertEqual(tomllib.loads(plus.read_text()), {
             'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws', 'token': TOKEN,
+            'forwarding': {'file': str(state / 'forwards.json')},
         })
         unit = self.unit.read_text()
         for line in (f'ExecStartPre={self.program} verify --plus-config {plus}', f'ExecStart={self.program} relay --plus-config {plus}'):
             self.assertIn(line + '\n', unit)
-        self.assertIn(f'chown frp-plus-agent:frp-plus-agent {plus}', self.commands())
+        for path in (state, plus):
+            self.assertIn(f'chown frp-plus-agent:frp-plus-agent {path}', self.commands())
         if AGENT:
             checked = subprocess.run([str(self.program), 'verify', '--plus-config', str(plus)], capture_output=True, text=True, timeout=30)
             self.assertEqual((checked.returncode, checked.stdout.count('syntax is ok')), (0, 1), checked.stdout + checked.stderr)
@@ -350,7 +352,7 @@ class MacInstallTests(InstallCase):
         installed = self.install(RELAY_KEY)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         plus, logs = self.home / 'frp-plus-agent.toml', self.home / 'logs'
-        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml', 'logs'})
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml', 'logs', 'state'})
         service = plistlib.loads(self.unit.read_bytes())
         self.assertEqual(service['ProgramArguments'], [str(self.program), 'relay', '--plus-config', str(plus)])
         self.assertEqual(service['StandardOutPath'], str(logs / 'launchd.log'))

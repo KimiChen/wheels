@@ -1,6 +1,7 @@
 // Package monitor is the program frp-plus-overview: it registers nodes, receives
-// their reports, keeps their accounts and history and serves the pages. It never
-// talks to an frps and takes no part in forwarding.
+// their reports, keeps their accounts and history and serves the pages. It tells
+// the machines of the lines which ports to pass on. It never talks to an frps,
+// and no forwarded byte passes through it.
 package monitor
 
 import (
@@ -43,8 +44,10 @@ type credential struct {
 // configuration, replaced as a whole and never changed in place; like every
 // other field it is read under Service.mu.
 type node struct {
-	config              *control.Node
-	conn                *websocket.Conn
+	config *control.Node
+	conn   *websocket.Conn
+	// changed wakes the writer of conn: the forwards may be others now.
+	changed             chan struct{}
 	seen                bool
 	lastSeen, metricsAt time.Time
 	facts               *shared.Facts
@@ -67,10 +70,12 @@ type Service struct {
 	listener net.Listener
 	// location is the accounting calendar timezone shared with the control
 	// store, used by the today-traffic DTO for day boundaries.
-	location        *time.Location
-	mu              sync.Mutex
-	nodes           map[string]*node
-	enrollment      map[string]control.Enrollment
+	location   *time.Location
+	mu         sync.Mutex
+	nodes      map[string]*node
+	enrollment map[string]control.Enrollment
+	// forwards holds the chosen ports by line.
+	forwards        map[string][]int
 	connections     map[*websocket.Conn]credential
 	stopped         bool
 	wg              sync.WaitGroup
@@ -419,7 +424,8 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := n.conn
-	n.conn = c
+	changed := make(chan struct{}, 1)
+	n.conn, n.changed = c, changed
 	n.seen = true
 	n.lastSeen = time.Now()
 	n.facts = &hello.Facts
@@ -429,12 +435,11 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 	// The counters of the previous session may belong to an earlier process.
 	n.tunnels = tunnelState{status: n.tunnels.status}
 	s.control.AcceptEvent(id, control.EventNode, true, n.lastSeen)
-	interval := s.cfg.ReportIntervalSeconds
+	result := shared.HelloResult{ReportInterval: uint32(s.cfg.ReportIntervalSeconds), Forwards: s.forwardsOf(id, s.forwards)}
 	s.mu.Unlock()
 	if old != nil {
 		old.Close()
 	}
-	result := shared.HelloResult{ReportInterval: uint32(interval)}
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if c.WriteJSON(struct {
 		JSONRPC string             `json:"jsonrpc"`
@@ -463,12 +468,19 @@ func (s *Service) handleWS(w http.ResponseWriter, r *http.Request) {
 		}()
 		ticker := time.NewTicker(heartbeat)
 		defer ticker.Stop()
+		told := result.Forwards
 		for {
 			select {
 			case <-done:
 				return
 			case <-s.ctx.Done():
 				return
+			case <-changed:
+				var err error
+				if told, err = s.announce(c, id, told); err != nil {
+					c.Close()
+					return
+				}
 			case <-ticker.C:
 				if c.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
 					c.Close()

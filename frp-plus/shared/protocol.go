@@ -72,9 +72,32 @@ type Hello struct {
 	Facts  Facts `json:"facts"`
 }
 
-// HelloResult answers hello with the sampling interval the monitor expects.
+// HelloResult answers hello with the sampling interval the monitor expects and
+// with what the machine has to forward from now on.
 type HelloResult struct {
-	ReportInterval uint32 `json:"report_interval"`
+	ReportInterval uint32      `json:"report_interval"`
+	Forwards       ForwardList `json:"forwards"`
+}
+
+// ForwardsMethod names the only frame a monitor sends after its answer to
+// hello: another ForwardList, whenever an administrator has changed it.
+const ForwardsMethod = "forwards"
+
+// DecodeForwards parses such a frame. Like the list in the answer to hello, the
+// result still has to be validated.
+func DecodeForwards(data []byte) (ForwardList, error) {
+	var wire struct {
+		JSONRPC string      `json:"jsonrpc"`
+		Method  string      `json:"method"`
+		Params  ForwardList `json:"params"`
+	}
+	if err := StrictJSON(data, &wire); err != nil {
+		return nil, err
+	}
+	if wire.JSONRPC != "2.0" || wire.Method != ForwardsMethod {
+		return nil, errors.New("unsupported method")
+	}
+	return wire.Params, nil
 }
 
 type Report struct {

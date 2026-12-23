@@ -1,6 +1,6 @@
 import {adminClient, errorText, fieldText} from "./admin-data.mjs";
 import {settingsRequest, gibInput, localDateInput, localDay, todayText, planText, dateTime} from "./node-settings.mjs";
-import {sessionLabels, freshnessLabels, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
+import {sessionLabels, freshnessLabels, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el, replaceList} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
 import {RELAY, isRelay} from "./node-data.mjs";
@@ -22,7 +22,7 @@ let settingsNeedsReload = false;
 let reinstall = null;
 const acknowledgedSettings = new Map();
 const tunnels = createTunnelView({request: client.request});
-const lines = createLineView($("line-list"), {copy: copyConfig, request: client.request});
+const lines = createLineView($("line-list"), {request: client.request, change: (action, success) => mutation(async () => { await action(); await refreshNodes(true); }, success)});
 const safe = raw => typeof raw === "string" || (typeof raw === "number" && Number.isFinite(raw)) ? String(raw) : "—";
 function notice(text, state = "ready") {
   for (const box of [$("notice"), ...document.querySelectorAll("[data-dialog-notice]")]) { box.hidden = true; box.textContent = ""; }
@@ -195,12 +195,6 @@ function syncDirectoryFilters() {
 function openNodeFilter(state) {
   $("node-filter").value = state; $("node-search").value = ""; $("node-region").value = "";
   filterNodes(); location.hash = "nodes"; showView();
-}
-function replaceList(box, children) {
-  const focusKey = box.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  const scrollTop = box.scrollTop;
-  box.replaceChildren(...children); box.scrollTop = scrollTop;
-  if (focusKey) [...box.querySelectorAll("[data-focus-key]")].find(button => button.dataset.focusKey === focusKey)?.focus({preventScroll: true});
 }
 function nodeButton(node, pane = "settings", text = node.name, className = "fa-name") {
   const button = el("button", text, className); button.type = "button"; button.disabled = busy;

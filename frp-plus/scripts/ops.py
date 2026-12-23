@@ -31,7 +31,7 @@ FILES = frozenset((CONFIG, *('data/' + name for name in DATA_FILES)))
 MAX_FILE = 1024 * 1024 * 1024
 # application_id and user_version of a control database this release wrote. They
 # equal the PRAGMA lines in monitor/control/schema.sql; no other version restores.
-DATABASE_IDENTITY = ((1179798836,), (16,))
+DATABASE_IDENTITY = ((1179798836,), (17,))
 PATH_KEYS = frozenset(('certFile', 'keyFile', 'databaseFile', 'historyDataPath'))
 
 

@@ -33,7 +33,7 @@ main() {
     # Program and configuration share this directory. The directory and the
     # program belong to root, so the service cannot replace its own program; only
     # the two configuration files, which hold the tokens, belong to the service
-    # user, and on a Mac the logs.
+    # user, on a relay the directory for its list of ports, and on a Mac the logs.
     home=$root/opt/frp-plus-agent
     system=$(uname -s)
     case "$system" in
@@ -143,6 +143,15 @@ EOF
         native_configuration
     else
         kind=relay run="relay $files"
+        # The ports are chosen on the admin page. The file keeps the last list,
+        # so the machine forwards after a restart without waiting for the monitor.
+        cat >>"$home/frp-plus-agent.toml" <<EOF
+
+[forwarding]
+file = "$home/state/forwards.json"
+EOF
+        mkdir "$home/state"
+        chown "$owner" "$home/state"
     fi
     chown "$owner" "$home/"*.toml
 

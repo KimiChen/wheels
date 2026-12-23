@@ -157,14 +157,48 @@ try {
   await layout();
   report.stage = "lines";
   await navigate("lines");
-  const line = (name) => page.locator("#line-list .fp-section", { hasText: name }),
-    short = line("Short line");
+  const card = (name) => page.locator("#line-list > .fp-section", { has: page.getByRole("heading", { name, exact: true }) }),
+    short = card("Short line"),
+    long = card("Long line"),
+    adding = card("添加转发"),
+    listed = card("已有转发").locator("tbody tr"),
+    add = adding.getByRole("button", { name: "添加并生效" });
   await short.waitFor();
   await layout();
-  assert.match(await short.innerText(), /线路正常 · 45 ms[\s\S]*到主控 45 ms[\s\S]*192\.0\.2\.10:6000[\s\S]*Gone node · left-behind[\s\S]*2\.0 MiB[\s\S]*已转发[\s\S]*已持续 10 分/);
-  const long = line("Long line"),
-    configs = page.locator("#line-list textarea");
-  assert.match(await long.innerText(), /Gone node 离线[\s\S]*Gone node 没有转发；Tunnel browser fixture 转给了 192\.0\.2\.2，应为 hk\.example\.invalid/);
+  // The lines are watched before they carry anything.
+  assert.match(await short.innerText(), /线路正常 · 45 ms[\s\S]*到主控 45 ms[\s\S]*已持续 10 分/);
+  assert.match(await long.innerText(), /Gone node 离线/);
+  assert.match(await card("已有转发").innerText(), /还没有转发/);
+  assert.equal(await add.count(), 0);
+  // Behind this entry every step has one choice, down to the port.
+  await adding.getByRole("button", { name: "Tunnel browser fixture" }).click();
+  assert.deepEqual(await adding.locator('[aria-pressed="true"]').allTextContents(), ["Tunnel browser fixture", "直达主控", "东京", "Gone node"]);
+  assert(await adding.getByRole("checkbox", { name: "left-behind 22025" }).isChecked());
+  assert.match(await adding.innerText(), /Tunnel browser fixture → 东京主控 → Gone node\s+线路正常/);
+  await adding.getByRole("checkbox").uncheck();
+  assert.equal(await add.isVisible(), false);
+  await adding.getByRole("checkbox").check();
+  await layout();
+  await add.click();
+  await listed.filter({ hasText: "已生效" }).waitFor();
+  assert.match(await listed.innerText(), /192\.0\.2\.10:22025\s+Short line[\s\S]*Gone node · left-behind[\s\S]*2\.0 MiB[\s\S]*已生效/);
+  assert.match(await adding.innerText(), /left-behind 22025\s*已转发/);
+  await layout();
+  // The other entry is away: the order stands and waits for it.
+  await adding.getByRole("button", { name: "Gone node" }).first().click();
+  assert(await adding.getByRole("checkbox", { name: "Shadowsocks 21018" }).isChecked());
+  await add.click();
+  await page.getByText("已添加，几秒内生效。Gone node 离线，重新连上后才会生效。").waitFor();
+  await listed.filter({ hasText: "Gone node 离线" }).waitFor();
+  assert.equal(await listed.count(), 2);
+  const remove = page.getByRole("button", { name: "删除 Long line 的端口 21018" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await remove.click();
+  assert.equal(await listed.count(), 2);
+  page.once("dialog", (dialog) => dialog.accept());
+  await remove.click();
+  await remove.waitFor({ state: "detached" });
+  assert.equal(await listed.count(), 1);
   const history = short.locator("details", { hasText: "历史趋势" });
   await history.locator("summary").first().click();
   await history.getByText(/中断 1 次，共 1 分 0 秒/).waitFor();
@@ -175,31 +209,14 @@ try {
   assert.equal((await week).status(), 200);
   await history.getByText(/中断 1 次/).waitFor();
   await layout();
-  await short.locator("summary", { hasText: "选择端口" }).click();
-  assert(await short.getByRole("checkbox", { name: /6000 · Gone node/ }).isChecked());
-  // Without that port the long line asks for nothing, and the short one works.
-  await long.locator("summary", { hasText: "选择端口" }).click();
-  await long.getByRole("checkbox", { name: /6000/ }).uncheck();
-  const generate = page.getByRole("button", { name: "生成配置" }).last();
-  await generate.click();
-  await page.getByText("各台机器已经是这样").waitFor();
-  await long.getByRole("checkbox", { name: /21018 · Tunnel browser fixture · dns/ }).check();
-  assert.equal(await page.getByText("各台机器已经是这样").count(), 0);
-  await generate.click();
-  assert.deepEqual(await configs.evaluateAll((fields) => fields.map((field) => field.value)), [
-    '# Tunnel browser fixture 的全部转发，替换原来的 [[forwards]]\n\n[[forwards]]\ntarget = "192.0.2.2"\nports = [6000]\ncheck = 9738\n\n[[forwards]]\ntarget = "hk.example.invalid"\nports = [9737, 21018]\ncheck = 9737',
-    '# Gone node 的全部转发，替换原来的 [[forwards]]\n\n[[forwards]]\ntarget = "192.0.2.10"\nports = [21018]\ncheck = 9737',
-  ]);
-  await layout();
-  // The figures move on, what was chosen and generated stays.
-  const moving = await short.locator("tbody").innerText();
-  await page.waitForFunction((old) => document.querySelector("#line-list tbody").innerText !== old, moving);
-  assert.equal(await configs.count(), 2);
+  // The figures move on.
+  const moving = await listed.innerText();
+  await page.waitForFunction((old) => document.querySelector("#line-list tbody tr").innerText !== old, moving);
   await page.evaluate(() => {
     location.hash = "#tunnels/node/2/left-behind";
   });
   await visible("#tunnel-live .fp-entries code");
-  assert.deepEqual(await page.locator("#tunnel-live .fp-entries code").allTextContents(), ["tcp://192.0.2.2:6000", "tcp://192.0.2.10:6000（Short line）"]);
+  assert.deepEqual(await page.locator("#tunnel-live .fp-entries code").allTextContents(), ["tcp://192.0.2.2:22025", "tcp://192.0.2.10:22025（Short line）"]);
   await navigate("dashboard");
   await visible("#tunnel-dashboard svg");
   await layout();

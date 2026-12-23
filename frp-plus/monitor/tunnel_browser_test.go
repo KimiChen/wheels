@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +61,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := dial(t, s, goneToken)
-	send(t, gone, "frp.status", "", shared.FRPStatus{ConnectedAtMS: 1, Tunnels: []shared.Tunnel{tunnel("left-behind", 1, 4096, 0)}})
+	send(t, gone, "frp.status", "", shared.FRPStatus{ConnectedAtMS: 1, Tunnels: []shared.Tunnel{{Name: "left-behind", Type: "tcp", State: shared.TunnelRunning, RemoteAddr: ":22025", Connections: new(uint64), RXBytes: 4096}}})
 	send(t, gone, "report", "", fixture(t, "report-first").Report)
 	eventually(t, func() bool { return s.adminSnapshot().Totals.Tunnels == 1 })
 	gone.Close()
@@ -89,13 +91,22 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 		t.Fatal("history fixture flush failed")
 	}
 	// The first node reports once a second over the real connection.
-	c := dial(t, s, token)
+	// Like the real program it does what it is told and reports the ports.
+	c, hello := greet(t, s, token)
 	_ = c.SetReadDeadline(time.Time{})
+	var list atomic.Pointer[shared.ForwardList]
+	list.Store(&hello.Forwards)
 	go func() {
 		for {
-			if _, _, err := c.ReadMessage(); err != nil {
+			_, data, err := c.ReadMessage()
+			if err != nil {
 				return
 			}
+			told, err := shared.DecodeForwards(data)
+			if err != nil {
+				return
+			}
+			list.Store(&told)
 		}
 	}()
 	metrics := fixture(t, "report-first").Report
@@ -107,8 +118,14 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 				{Name: "broken", Type: "tcp", State: shared.TunnelFailed, Error: "port already used", Connections: new(uint64)},
 				tunnel("browser-tcp", 2, 2840000+i*5000, 950000+i*1000),
 				{Name: "dns", Type: "udp", State: shared.TunnelRunning, RemoteAddr: ":21018", RXBytes: 10},
-			}, Forwards: []shared.Forward{{Port: 6000, Target: "192.0.2.2", Connections: 2, RXBytes: 1048576 + i*500000, TXBytes: 2097152}},
-				Checks: []shared.LineCheck{{Target: "192.0.2.2", Port: 9738, SinceMS: now.Add(-10 * time.Minute).UnixMilli(), LatencyMS: 45}}}
+			}}
+			for _, f := range *list.Load() {
+				for _, port := range f.Ports {
+					status.Forwards = append(status.Forwards, shared.Forward{Port: port, Target: f.Target, Connections: 2, RXBytes: 1048576 + i*500000, TXBytes: 2097152})
+				}
+				status.Checks = append(status.Checks, shared.LineCheck{Target: f.Target, Port: f.Check, SinceMS: now.Add(-10 * time.Minute).UnixMilli(), LatencyMS: 45})
+			}
+			slices.SortFunc(status.Forwards, func(a, b shared.Forward) int { return a.Port - b.Port })
 			for _, frame := range []struct {
 				method string
 				params any

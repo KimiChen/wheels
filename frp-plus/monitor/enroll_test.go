@@ -84,13 +84,13 @@ func TestInstallationKeyRegistersNodesWithTheirOwnTokens(t *testing.T) {
 	key := installationKey(t, s, "hk", cookie, session.CSRF)
 
 	status, first := enroll(t, s, key, form)
-	if status != 201 || first["id"] != "2" || first["client_id"] != "node-2" || first["frp_addr"] != "hk.example.invalid" || first["frp_port"] != "9737" || first["frp_token"] != "frp secret=with/signs" || len(first["token"]) != 43 {
+	if status != 201 || first["id"] != "2" || first["client_id"] != "node-2" || first["frp_addr"] != "hk.example.invalid" || first["frp_port"] != "21000" || first["frp_token"] != "frp secret=with/signs" || len(first["token"]) != 43 {
 		t.Fatalf("first registration: %d %v", status, first)
 	}
 	// Every region has a key of its own, which leads to the frps of that region.
 	elsewhere := installationKey(t, s, "tyo", cookie, session.CSRF)
 	status, second := enroll(t, s, elsewhere, url.Values{"name": {"主机 乙"}}.Encode())
-	if status != 201 || second["id"] != "3" || second["frp_addr"] != "192.0.2.2" || second["frp_port"] != "9738" || second["frp_token"] != "another-token" || second["token"] == first["token"] {
+	if status != 201 || second["id"] != "3" || second["frp_addr"] != "192.0.2.2" || second["frp_port"] != "22000" || second["frp_token"] != "another-token" || second["token"] == first["token"] {
 		t.Fatalf("second registration: %d %v", status, second)
 	}
 	// Each token opens a session for its own node, at once.
@@ -202,7 +202,7 @@ func TestReinstallKeyRegistersTheSameNodeOnce(t *testing.T) {
 	}
 
 	status, again := enroll(t, s, key, form)
-	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "9737" || again["frp_token"] != s.cfg.Regions[0].Token || len(again["token"]) != 43 {
+	if status != 201 || again["id"] != "1" || again["client_id"] != "node-1" || again["frp_port"] != "21000" || again["frp_token"] != s.cfg.Regions[0].Token || len(again["token"]) != 43 {
 		t.Fatalf("reinstall: %d %v", status, again)
 	}
 	// The previous installation is out, the new one is in.

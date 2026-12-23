@@ -124,7 +124,7 @@ OAuth 四项一起配置；全部留空时管理登录不可用，公开监控�
 初始化在 `data/local/` 生成四份配置：主控的 `frps.toml`，汇总机的 `frp-plus-overview.toml`（一个名为“本机”的地域），节点的 `frpc.toml`、
 `frp-plus-agent.toml`，其中写好独立随机的 FRP token 和节点令牌。里面的 `data/` 目录放
 `control.sqlite`（预置自增数字 ID 的本地节点和令牌摘要）与带回环 SAN 的 30 天自签证书。
-目录 0700，文件 0600；不覆盖已有目录，新建库使用 v16，程序不打开其他版本的库。可用
+目录 0700，文件 0600；不覆盖已有目录，新建库使用 v17，程序不打开其他版本的库。可用
 `--directory data/another-demo` 新建安装；`--http` 显式选择回环明文开发。
 证书不加入系统信任，也不跳过 TLS 验证。
 
