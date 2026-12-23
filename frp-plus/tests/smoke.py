@@ -503,13 +503,13 @@ def make_configs(
     return server, no_proxy, tcp
 
 
-def arguments(config: Path, plus: Path | None = None) -> list[str]:
-    """The native configuration and, when monitoring is on, the one of frp-plus."""
-    return ["-c", str(config)] + (["--plus-config", str(plus)] if plus else [])
+def arguments(config: Path | None, plus: Path | None = None) -> list[str]:
+    """The native configuration, which a relay has not, and the one of frp-plus when monitoring is on."""
+    return (["-c", str(config)] if config else []) + (["--plus-config", str(plus)] if plus else [])
 
 
-def verify(binary: Path, config: Path, label: str, timeout: float, plus: Path | None = None) -> None:
-    with child(label, [str(binary), "verify", *arguments(config, plus)], config.parent) as check:
+def verify(binary: Path, config: Path | None, label: str, timeout: float, plus: Path | None = None) -> None:
+    with child(label, [str(binary), "verify", *arguments(config, plus)], (config or plus).parent) as check:
         try:
             code = check.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired as exc:

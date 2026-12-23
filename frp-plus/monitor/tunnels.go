@@ -326,10 +326,14 @@ func tunnelSample(now time.Time, elapsed time.Duration, sum *tunnelSum) store.Tu
 		Connections: float64(sum.connections), Partial: sum.rated < sum.live}
 }
 
-// regionSums adds up the current state by region. Caller holds mu.
+// regionSums adds up the current state by region, without the relays: they have
+// no tunnels. Caller holds mu.
 func (s *Service) regionSums(now time.Time) (map[string]*tunnelSum, tunnelSum) {
 	regions, all := map[string]*tunnelSum{}, tunnelSum{}
 	for _, n := range s.nodes {
+		if n.config.Region == shared.RelayRegion {
+			continue
+		}
 		var one tunnelSum
 		one.add(&n.tunnels, s.reporting(n, now))
 		if regions[n.config.Region] == nil {

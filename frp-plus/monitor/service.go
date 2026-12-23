@@ -559,10 +559,12 @@ func (s *Service) accept(n *node, c *websocket.Conn, now time.Time, frame *share
 }
 
 // acceptFRP takes over what the node says about its frpc and records when its
-// session with the frps went up or down. Caller holds mu.
+// session with the frps went up or down. A relay has no such session, only its
+// forwards. Caller holds mu.
 func (s *Service) acceptFRP(n *node, now time.Time, status *shared.FRPStatus) {
 	since := status.ConnectedAtMS
-	if n.tunnels.base == nil || n.tunnels.status == nil || since != n.tunnels.status.ConnectedAtMS {
+	changed := n.tunnels.base == nil || n.tunnels.status == nil || since != n.tunnels.status.ConnectedAtMS
+	if changed && n.config.Region != shared.RelayRegion {
 		// Another session than the last one seen: the time in between was too
 		// short for a report, but frpc was away.
 		if n.tunnels.base != nil && since != 0 && n.tunnels.status.ConnectedAtMS != 0 {
@@ -615,6 +617,9 @@ func (s *Service) snapshot(now time.Time) PublicSnapshot {
 // region names a region of the configuration. A node outlives the entry of its
 // region; it then shows the ID.
 func (s *Service) region(id string) shared.Region {
+	if id == shared.RelayRegion {
+		return shared.Region{ID: id, Name: "转发机"}
+	}
 	for _, r := range s.cfg.Regions {
 		if r.ID == id {
 			return shared.Region{ID: id, Name: r.Name}
@@ -624,7 +629,7 @@ func (s *Service) region(id string) shared.Region {
 }
 
 // nodeLess orders nodes by region, in the order of the configuration with
-// unknown regions last, and by ID within one.
+// unknown regions and then the relays last, and by ID within one.
 func (s *Service) nodeLess(regionA, a, regionB, b string) bool {
 	if regionA != regionB {
 		rank := func(id string) int {
@@ -632,6 +637,9 @@ func (s *Service) nodeLess(regionA, a, regionB, b string) bool {
 				if r.ID == id {
 					return i
 				}
+			}
+			if id == shared.RelayRegion {
+				return len(s.cfg.Regions) + 1
 			}
 			return len(s.cfg.Regions)
 		}

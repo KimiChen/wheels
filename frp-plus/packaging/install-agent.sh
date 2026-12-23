@@ -3,7 +3,8 @@
 # silicon, and registers the machine as a node of the monitor the script was
 # downloaded from. The admin page shows the full command, the same for both. Its
 # installation key also decides the region, and with it the frps the node
-# connects its tunnels to:
+# connects its tunnels to. The key of the relays belongs to no region: such a
+# machine only forwards ports for the lines and gets no frpc.toml:
 #
 #   curl -fsSL https://monitor.example.invalid/install/agent.sh | sh -s -- https://monitor.example.invalid <installation key>
 #
@@ -129,25 +130,21 @@ main() {
         fail "the monitor refused the registration (401: wrong, replaced, used or expired key, 429: too many attempts, 503: the monitor cannot register nodes yet)"
     field() { printf '%s\n' "$answer" | sed -n "s/^$1=//p"; }
 
-    # The node's token is base64url. The FRP token is whatever the administrator
-    # chose, so the characters that end or change a TOML string are escaped.
-    frp_token=$(field frp_token | sed 's/[\\"]/\\&/g')
-
     umask 077
+    # The node's token is base64url.
     cat >"$home/frp-plus-agent.toml" <<EOF
 endpoint = "wss://$host/agent/v1/ws"
 token = "$(field token)"
 EOF
-    # The native frpc configuration. Tunnels are added here, as FRP documents them.
-    cat >"$home/frpc.toml" <<EOF
-serverAddr = "$(field frp_addr)"
-serverPort = $(field frp_port)
-clientID = "$(field client_id)"
-loginFailExit = false
-auth.method = "token"
-auth.token = "$frp_token"
-EOF
-    chown "$owner" "$home/frpc.toml" "$home/frp-plus-agent.toml"
+    files="--plus-config $home/frp-plus-agent.toml"
+    if [ -n "$(field frp_addr)" ]; then
+        kind=node files="-c $home/frpc.toml $files"
+        run=$files
+        native_configuration
+    else
+        kind=relay run="relay $files"
+    fi
+    chown "$owner" "$home/"*.toml
 
     mkdir -p "$(dirname "$unit")"
     if [ "$system" = Darwin ]; then
@@ -157,8 +154,23 @@ EOF
         systemd_service
         check="systemctl status frp-plus-agent"
     fi
-    echo "frp-plus-agent is installed as node $(field id) and shows up in the admin page within a few seconds."
+    echo "frp-plus-agent is installed as $kind $(field id) and shows up in the admin page within a few seconds."
     echo "Check it with: $check"
+}
+
+native_configuration() {
+    # The FRP token is whatever the administrator chose, so the characters that
+    # end or change a TOML string are escaped.
+    frp_token=$(field frp_token | sed 's/[\\"]/\\&/g')
+    # The native frpc configuration. Tunnels are added here, as FRP documents them.
+    cat >"$home/frpc.toml" <<EOF
+serverAddr = "$(field frp_addr)"
+serverPort = $(field frp_port)
+clientID = "$(field client_id)"
+loginFailExit = false
+auth.method = "token"
+auth.token = "$frp_token"
+EOF
 }
 
 systemd_service() {
@@ -178,8 +190,8 @@ User=$user
 Group=$user
 UMask=0077
 WorkingDirectory=$home
-ExecStartPre=$home/frp-plus-agent verify -c $home/frpc.toml --plus-config $home/frp-plus-agent.toml
-ExecStart=$home/frp-plus-agent -c $home/frpc.toml --plus-config $home/frp-plus-agent.toml
+ExecStartPre=$home/frp-plus-agent verify $files
+ExecStart=$home/frp-plus-agent $run
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10
@@ -200,10 +212,10 @@ EOF
 launchd_service() {
     # launchd keeps no log, so frpc writes its own and starts a new file each day.
     # What the program prints before it has read its configuration goes to
-    # launchd.log.
+    # launchd.log, and so do the few lines of a relay.
     mkdir "$home/logs"
     chown "$owner" "$home/logs"
-    cat >>"$home/frpc.toml" <<EOF
+    [ "$kind" = relay ] || cat >>"$home/frpc.toml" <<EOF
 log.to = "$home/logs/frp-plus-agent.log"
 log.maxDays = 7
 EOF
@@ -225,11 +237,7 @@ EOF
     <string>$home</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$home/frp-plus-agent</string>
-        <string>-c</string>
-        <string>$home/frpc.toml</string>
-        <string>--plus-config</string>
-        <string>$home/frp-plus-agent.toml</string>
+$(printf '        <string>%s</string>\n' "$home/frp-plus-agent" $run)
     </array>
     <key>RunAtLoad</key>
     <true/>

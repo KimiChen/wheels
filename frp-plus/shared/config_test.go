@@ -18,6 +18,7 @@ func TestRegionConfiguration(t *testing.T) {
 		"no region":        func(c *MonitorConfig) { c.Regions = nil },
 		"no id":            func(c *MonitorConfig) { c.Regions[0].ID = "" },
 		"upper-case id":    func(c *MonitorConfig) { c.Regions[0].ID = "HK" },
+		"id of the relays": func(c *MonitorConfig) { c.Regions[0].ID = RelayRegion },
 		"no number":        func(c *MonitorConfig) { c.Regions[0].Number = 0 },
 		"two-digit number": func(c *MonitorConfig) { c.Regions[0].Number = 10 },
 		"no name":          func(c *MonitorConfig) { c.Regions[0].Name = "" },

@@ -12,6 +12,7 @@ import {
 import { createHistoryPanel } from "./admin-tunnels-history.mjs";
 import { portNote } from "./admin-ports.mjs";
 import { lineEntries } from "./admin-lines-data.mjs";
+import { RELAY } from "./node-data.mjs";
 import { dateTimeText, el, svg } from "./format.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -214,11 +215,12 @@ export function createTunnelView({ request }) {
     replace(results, ul, pager);
     return directory;
   }
-  // A region that left the configuration still has its nodes.
+  // A region that left the configuration still has its nodes. The relays are
+  // none, they have no tunnels.
   function regions() {
     const known = new Map(snapshot.regions.map((r) => [r.id, r]));
     for (const { region } of snapshot.nodes)
-      if (!known.has(region.id))
+      if (!known.has(region.id) && region.id !== RELAY)
         known.set(region.id, { ...region, totals: { ...empty, nodes: snapshot.nodes.filter((n) => n.region.id === region.id).length } });
     return known;
   }

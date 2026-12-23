@@ -150,6 +150,10 @@ type RegionConfig struct {
 // A region number is one digit.
 const maxRegions = 9
 
+// RelayRegion stands in the place of a region for the machines that belong to
+// none: they pass ports on for the lines and sign in to no frps.
+const RelayRegion = "relay"
+
 var regionID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func ValidRegionID(id string) bool { return regionID.MatchString(id) }
@@ -157,6 +161,9 @@ func ValidRegionID(id string) bool { return regionID.MatchString(id) }
 func (r RegionConfig) validate() error {
 	if !ValidRegionID(r.ID) {
 		return errors.New("a region id has 1..32 lower-case letters, digits or hyphens")
+	}
+	if r.ID == RelayRegion {
+		return fmt.Errorf("the region id %s is reserved for the relays", RelayRegion)
 	}
 	if r.Number < 1 || r.Number > maxRegions {
 		return fmt.Errorf("number of region %s must be 1..%d", r.ID, maxRegions)
@@ -192,7 +199,7 @@ type LineConfig struct {
 	Hops []HopConfig `json:"hops,omitempty"`
 }
 
-// HopConfig is one machine of a line.
+// HopConfig is one machine of a line, a relay.
 type HopConfig struct {
 	// Node is its number on the admin page.
 	Node int64 `json:"node,omitempty"`

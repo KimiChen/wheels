@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A line through frp-plus-agent machines to the original frps.
+"""A line through relays to the original frps.
 
 Every hop uses the same port numbers, so each needs a loopback address of its
 own. Linux has enough of them for two hops. macOS has two addresses without
@@ -57,29 +57,26 @@ def run(agent: Path, server: Path, timeout: float) -> None:
         udp_target = stack.enter_context(local_server(socketserver.UDPServer, UDPEcho))
         token = secrets.token_hex(32)
 
-        def machine(name: str, extra: str = "", plus: str | None = None) -> list[str]:
+        def relay(name: str, forwards: str) -> list[str]:
             folder = root / name
             folder.mkdir(mode=0o700)
-            write_private(folder / "frpc.toml", f'serverAddr = "{end}"\nserverPort = {control}\nloginFailExit = false\n'
-                          f'auth.token = "{token}"\nlog.to = "{folder / "log"}"\n' + extra)
-            if plus is not None:
-                # No monitor listens there: the line does not depend on one.
-                write_private(folder / "plus.toml", f'endpoint = "ws://{LOOPBACK}:{nowhere}/agent/v1/ws"\n'
-                              f'token = "{secrets.token_urlsafe(32)}"\nallowInsecureLoopback = true\n' + plus)
-            files = (folder / "frpc.toml", folder / "plus.toml" if plus is not None else None)
-            verify(agent, files[0], f"{name} configuration", timeout, files[1])
-            return [str(agent), *arguments(*files)]
+            # No monitor listens there: the line does not depend on one.
+            write_private(folder / "plus.toml", f'endpoint = "ws://{LOOPBACK}:{nowhere}/agent/v1/ws"\n'
+                          f'token = "{secrets.token_urlsafe(32)}"\nallowInsecureLoopback = true\n' + forwards)
+            verify(agent, None, f"{name} configuration", timeout, folder / "plus.toml")
+            return ["/bin/sh", "-c", 'exec "$@" >"$0"', str(folder / "log"), str(agent), "relay", *arguments(None, folder / "plus.toml")]
 
         write_private(root / "frps.toml", f'bindAddr = "{end}"\nproxyBindAddr = "{end}"\nbindPort = {control}\nauth.token = "{token}"\n')
-        node = machine("node", "".join(
+        write_private(root / "frpc.toml", f'serverAddr = "{end}"\nserverPort = {control}\nloginFailExit = false\nauth.token = "{token}"\n' + "".join(
             f'[[proxies]]\nname = "{kind}"\ntype = "{kind}"\nlocalPort = {port}\nremotePort = {public}\n'
             for kind, port in (("tcp", tcp_target), ("udp", udp_target))))
+        verify(agent, root / "frpc.toml", "node configuration", timeout)
         machines = []
         for index, (listen, target) in enumerate(zip(hops, [*hops[1:], end])):
             # Every hop watches the line, so those behind the first forward the
             # control port of the frps as well.
             ports = f"{control}, {public}" if index else str(public)
-            machines.append(machine(f"hop-{index + 1}", plus=f'[[forwards]]\nlisten = "{listen}"\ntarget = "{target}"\nports = [{ports}]\ncheck = {control}\n'))
+            machines.append(relay(f"hop-{index + 1}", f'[[forwards]]\nlisten = "{listen}"\ntarget = "{target}"\nports = [{ports}]\ncheck = {control}\n'))
         for reserved in reservations:
             reserved.close()
 
@@ -87,7 +84,7 @@ def run(agent: Path, server: Path, timeout: float) -> None:
         # From the end to the entry, as the documentation asks for. The order
         # must not matter, though: every part keeps trying.
         relays = [stack.enter_context(child("hop", argv, root)) for argv in machines]
-        target = stack.enter_context(child("node", node, root))
+        target = stack.enter_context(child("node", [str(agent), "-c", str(root / "frpc.toml")], root))
         running = (service, target, *relays)
 
         def seen(word: str) -> int:

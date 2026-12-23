@@ -20,8 +20,9 @@ const reinstallKeyLifetime = time.Hour
 // handleEnroll registers the calling machine. The key it presents decides as
 // what: the installation key, which every machine of one region shares, makes it
 // a new node of that region; a reinstall key makes it the one node the key was
-// generated for. Neither key opens anything else. The answer carries a token of the
-// node's own, and from then on the node is known, rotated and removed by it.
+// generated for. The relays share an installation key of their own. No key opens
+// anything else. The answer carries a token of the node's own, and from then on
+// the node is known, rotated and removed by it.
 //
 // The install script talks to this endpoint with curl and sed, so the request
 // is a form and the answer is one name=value per line.
@@ -66,9 +67,10 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The node signs in to the frps of its region, so the region must still be
-	// configured before a node is created, or a key spent, for nothing.
+	// configured before a node is created, or a key spent, for nothing. A relay
+	// signs in to none.
 	frps, ok := s.regionConfig(region)
-	if !ok {
+	if !ok && region != shared.RelayRegion {
 		http.Error(w, "the region is not configured", http.StatusServiceUnavailable)
 		return
 	}
@@ -103,7 +105,11 @@ func (s *Service) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusCreated)
-	fmt.Fprintf(w, "id=%s\ntoken=%s\nclient_id=node-%s\nfrp_addr=%s\nfrp_port=%d\nfrp_token=%s\n", id, token, id, frps.ServerAddr, frps.ServerPort, frps.Token)
+	fmt.Fprintf(w, "id=%s\ntoken=%s\n", id, token)
+	// Without these lines the script sets up a relay.
+	if region != shared.RelayRegion {
+		fmt.Fprintf(w, "client_id=node-%s\nfrp_addr=%s\nfrp_port=%d\nfrp_token=%s\n", id, frps.ServerAddr, frps.ServerPort, frps.Token)
+	}
 }
 
 func (s *Service) regionConfig(id string) (shared.RegionConfig, bool) {

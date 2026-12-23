@@ -3,6 +3,7 @@ import {settingsRequest, gibInput, localDateInput, localDay, todayText, planText
 import {sessionLabels, freshnessLabels, bytes, decimal, percent, percentage, capacity, timeText, dateTimeText, el} from "./format.mjs";
 import {overview, filterAdminNodes, expiryCalendar} from "./admin-overview.mjs";
 import {directoryRow} from "./admin-directory.mjs";
+import {RELAY, isRelay} from "./node-data.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {createTunnelView} from "./admin-tunnels.mjs";
 import {frpState} from "./admin-tunnels-data.mjs";
@@ -40,7 +41,7 @@ function showSecret(data) {
 // as the dialog closes, and so does the node name.
 function clearInstall() { $("install-command").value = ""; reinstall = null; renderInstall(); }
 function openInstall(node = null) {
-  clearInstall(); reinstall = node && {id: node.id, name: node.name, region: node.region.name, expiresAt: null};
+  clearInstall(); reinstall = node && {id: node.id, name: node.name, region: isRelay(node) ? node.region.name : `${node.region.name}的`, expiresAt: null};
   // Adding a node starts in the region the list is filtered by.
   if ($("node-region").value) $("install-region").value = $("node-region").value;
   renderInstall(); openDialog("install-dialog"); $(node ? "install-generate" : "install-region").focus();
@@ -49,7 +50,7 @@ function openInstall(node = null) {
 function syncRegions() {
   const regions = snapshot?.regions ?? [];
   for (const [id, first] of [["node-region", [["", "全部地域"]]], ["install-region", []]]) {
-    const field = $(id), options = [...first, ...regions.map(region => [region.id, region.name])];
+    const field = $(id), options = [...first, ...regions.map(region => [region.id, region.name]), [RELAY, "转发机"]];
     if (field.options.length === options.length && options.every(([value, text], index) => field.options[index].value === value && field.options[index].text === text)) continue;
     const selected = field.value;
     field.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
@@ -57,10 +58,13 @@ function syncRegions() {
   }
 }
 function renderInstall() {
+  const relay = !reinstall && $("install-region").value === RELAY;
   $("install-title").textContent = reinstall ? `重新安装节点 #${reinstall.id}` : "接入节点";
   $("install-intro").textContent = reinstall
-    ? `在要安装的 Linux 机器或 Apple 芯片的 Mac 上执行，需要 root 或 sudo 权限。装好后仍是${reinstall.region}的「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
-    : "在要接入的 Linux 机器或 Apple 芯片的 Mac 上执行安装命令，需要 root 或 sudo 权限。装好后节点自动出现在列表里，名称先用主机名，默认公开。";
+    ? `在要安装的 Linux 机器或 Apple 芯片的 Mac 上执行，需要 root 或 sudo 权限。装好后仍是${reinstall.region}「${reinstall.name}」，原来的令牌同时失效。机器上还装着节点程序的，先卸载。`
+    : `在要接入的 Linux 机器或 Apple 芯片的 Mac 上执行安装命令，需要 root 或 sudo 权限。${relay
+      ? "转发机只为线路转发端口，不连接主控，没有隧道。装好后自动出现在列表里，名称先用主机名，默认不公开。"
+      : "装好后节点自动出现在列表里，名称先用主机名，默认公开。"}`;
   $("install-region-field").hidden = !!reinstall;
   if (reinstall) {
     const until = reinstall.expiresAt;
@@ -68,7 +72,8 @@ function renderInstall() {
     $("install-generate").textContent = until ? "重新生成，旧命令失效" : "生成重装命令";
     return;
   }
-  const region = snapshot?.regions.find(item => item.id === $("install-region").value), at = region?.enrollment_at;
+  const region = relay ? {name: "转发机", enrollment_at: snapshot?.relay_enrollment_at} : snapshot?.regions.find(item => item.id === $("install-region").value);
+  const at = region?.enrollment_at;
   $("install-state").textContent = at ? `${region.name}的安装密钥生成于 ${dateTimeText(at)}。重新生成后旧命令立即失效，已装好的节点不受影响。` : region ? `${region.name}还没有安装密钥。` : "";
   $("install-generate").textContent = at ? "重新生成，旧命令失效" : "生成安装命令";
 }
@@ -303,7 +308,7 @@ function renderDetail() {
   box.append(rowList([["今日接收 / 发送", `${today.rx} / ${today.tx}`], ["今日统计范围", today.note], ["套餐已用 / 额度", `${plan.used} / ${plan.quota}`], ["套餐计费", plan.note]]));
   // While the control database refuses writes, reports are not being counted.
   if (node.accounting_state === "degraded") box.append(el("p", "流量记账暂时无法写入，今日和套餐用量可能偏小。", "fa-muted"));
-  box.append(rowList([["地域", node.region.name], ["隧道", frpState(node)]]));
+  box.append(rowList(isRelay(node) ? [["类型", node.region.name], ["线路", frpState(node)]] : [["地域", node.region.name], ["隧道", frpState(node)]]));
   box.append(rowList([["资源新鲜度", freshnessLabels[node.freshness]], ["最近资源报告", timeText(node.metrics_at)], ["监控最近活动", timeText(node.last_seen)]]));
   box.append(el("h3", "主机资源"));
   if (node.metrics) box.append(rowList([["CPU 使用率", percentage(percent(node.metrics.cpu))], ["内存用量", capacity(node.metrics.mem_used, node.metrics.mem_total)], ["硬盘用量", capacity(node.metrics.disk_used, node.metrics.disk_total)], ["主机接收速率", bytes(decimal(node.metrics.net_rx), true)], ["主机发送速率", bytes(decimal(node.metrics.net_tx), true)]]));
@@ -318,6 +323,8 @@ function renderDetail() {
   renderPorts(node);
 }
 function renderPorts(node) {
+  // The ports of a relay are those of the lines.
+  document.querySelector('[data-editor-pane="ports"]').hidden = isRelay(node);
   const plan = portPlan(node, snapshot.regions.find(region => region.id === node.region.id));
   $("ports-table").hidden = $("ports-outside").hidden = !plan;
   if (!plan) {

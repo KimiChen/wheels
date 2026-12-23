@@ -105,6 +105,8 @@ ipVersion = 4        # 4 或 6，只用这一种
 
 ## 端口转发
 
+转发机没有 `frpc.toml`，用 `frp-plus-agent relay --plus-config frp-plus-agent.toml` 运行：不登录主控，没有隧道，只做转发和监控上报。检查配置用 `frp-plus-agent verify --plus-config frp-plus-agent.toml`。代码在 `relay/`。普通节点的配置里也能写 `[[forwards]]`，效果相同。
+
 `frp-plus-agent.toml` 里的 `[[forwards]]` 让这台机器成为[转发线路](../README.md#转发线路)的一跳：收到的 TCP 连接和 UDP 数据报原样转给下一台机器的同一个端口，回来的数据原路送回。管理页“转发”会生成这段配置。一台机器可以写多段，每条线路一段。
 
 ```toml

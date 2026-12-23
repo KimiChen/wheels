@@ -46,7 +46,8 @@ func DefaultNodeConfig(name string) NodeConfig {
 }
 
 type Node struct {
-	ID     string `json:"id"`
+	ID string `json:"id"`
+	// Region is the ID of a region in the configuration file, or RelayRegion.
 	Region string `json:"region"`
 	NodeConfig
 	TokenSHA256            string  `json:"-"`

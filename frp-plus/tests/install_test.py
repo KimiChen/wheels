@@ -29,6 +29,7 @@ TOOLS = [shutil.which(name) for name in ('sh', 'curl', 'openssl', 'sha256sum')]
 # checks that the real program accepts the configuration the script writes.
 AGENT = os.environ.get('FRP_TUNNEL_E2E_AGENT')
 KEY = 'k' * 43
+RELAY_KEY = 'r' * 43
 TOKEN = 't' * 43
 # Characters that mean something to TOML, sed or the shell.
 FRP_TOKEN = 'frp "secret"=with\\signs/&$HOME`'
@@ -78,6 +79,9 @@ class Monitor(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         form = self.rfile.read(int(self.headers['Content-Length'])).decode()
         self.server.registrations.append((self.path, self.headers.get('Authorization'), form))
+        if self.headers.get('Authorization') == 'Bearer ' + RELAY_KEY:
+            self.reply(201, f'id=8\ntoken={TOKEN}\n'.encode())
+            return
         if self.headers.get('Authorization') != 'Bearer ' + KEY:
             self.reply(401, b'')
             return
@@ -175,7 +179,7 @@ class InstallTests(InstallCase):
             'useradd --system --user-group --no-create-home --shell /usr/sbin/nologin frp-plus-agent',
             # Only the configuration changes hands. The directory and the program stay
             # with root, so the service cannot replace the program it runs as.
-            f'chown frp-plus-agent:frp-plus-agent {native} {plus}',
+            f'chown frp-plus-agent:frp-plus-agent {plus} {native}',
             'systemctl daemon-reload',
             'systemctl enable --now frp-plus-agent.service',
         ])
@@ -191,6 +195,26 @@ class InstallTests(InstallCase):
         for path in (self.unit, self.home):
             self.assertFalse(path.exists())
         self.assertEqual(self.commands()[-2:], ['systemctl disable --now frp-plus-agent.service', 'systemctl daemon-reload'])
+
+    def test_a_relay_is_installed_without_an_frpc(self):
+        installed = self.script(self.address, RELAY_KEY)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertIn('relay 8', installed.stdout)
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml'})
+        plus = self.home / 'frp-plus-agent.toml'
+        self.assertEqual(plus.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tomllib.loads(plus.read_text()), {
+            'endpoint': f'wss://localhost:{self.monitor.server_port}/agent/v1/ws', 'token': TOKEN,
+        })
+        unit = self.unit.read_text()
+        for line in (f'ExecStartPre={self.program} verify --plus-config {plus}', f'ExecStart={self.program} relay --plus-config {plus}'):
+            self.assertIn(line + '\n', unit)
+        self.assertIn(f'chown frp-plus-agent:frp-plus-agent {plus}', self.commands())
+        if AGENT:
+            checked = subprocess.run([str(self.program), 'verify', '--plus-config', str(plus)], capture_output=True, text=True, timeout=30)
+            self.assertEqual((checked.returncode, checked.stdout.count('syntax is ok')), (0, 1), checked.stdout + checked.stderr)
+        self.assertEqual(self.script('uninstall').returncode, 0)
+        self.assertFalse(self.home.exists() or self.unit.exists())
 
     def test_a_user_without_root_installs_through_sudo(self):
         # Root runs the command as it is; the script turns to sudo for anyone else.
@@ -297,7 +321,7 @@ class MacInstallTests(InstallCase):
         self.assertEqual(self.commands(), [
             f'sudo sh -s -- {self.address} {KEY}',
             # The person who installs runs the service. The directory and the program stay with root.
-            f'chown alex {native} {plus}',
+            f'chown alex {plus} {native}',
             f'chown alex {logs}',
             'launchctl enable system/frp-plus-agent',
             f'launchctl bootstrap system {self.unit}',
@@ -321,6 +345,15 @@ class MacInstallTests(InstallCase):
         self.assertTrue(self.unit.exists() and native.exists())
         # Removing what is not there is no failure.
         self.assertEqual([self.script('uninstall').returncode for _ in range(2)], [0, 0])
+
+    def test_a_relay_logs_to_the_file_of_launchd(self):
+        installed = self.install(RELAY_KEY)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        plus, logs = self.home / 'frp-plus-agent.toml', self.home / 'logs'
+        self.assertEqual({path.name for path in self.home.iterdir()}, {'frp-plus-agent', 'frp-plus-agent.toml', 'logs'})
+        service = plistlib.loads(self.unit.read_bytes())
+        self.assertEqual(service['ProgramArguments'], [str(self.program), 'relay', '--plus-config', str(plus)])
+        self.assertEqual(service['StandardOutPath'], str(logs / 'launchd.log'))
 
     def check_service(self, service, logs):
         """The real program accepts the files, logs where they say and leaves within the time launchd gives it."""

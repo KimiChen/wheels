@@ -143,17 +143,17 @@ curl -fsSL https://status.example.invalid/install/agent.sh | sh -s -- https://st
 1. 检查 Linux、root 权限、处理器架构（amd64 或 arm64）和所需命令（curl、sha256sum、systemctl、useradd）。已经装过的机器拒绝重复安装。
 2. 从 `/install/` 下载对应架构的 `frp-plus-agent` 并核对校验和。校验和与程序来自同一地址，只用来发现下载损坏，来源由 TLS 保证。
 3. 建立无登录系统用户 `frp-plus-agent`，程序装到 `/opt/frp-plus-agent/`。目录和程序归 root，运行用户不能替换自己的程序。
-4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。汇总机新建属于该地域的节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`），以及该地域 frps 的地址、端口和 token。
+4. 向 `/agent/v1/enroll` 提交命令里的密钥和主机名。用[转发机](../README.md#转发线路)的密钥时，汇总机只发回编号和令牌，脚本不写 `frpc.toml`，服务以 `relay` 方式运行，其余步骤相同。汇总机新建属于该地域的节点（重装命令则找回原节点），发回节点编号、节点令牌、`clientID`（`node-<节点编号>`），以及该地域 frps 的地址、端口和 token。
 5. 在同一目录写入原生配置 `frpc.toml` 和专用配置 `frp-plus-agent.toml`（0600，归运行用户），两份令牌就在这两个文件里；写入 `/etc/systemd/system/frp-plus-agent.service` 并启用、启动。
 
 第 4 步之前失败不会留下节点，修正后重新执行即可。
 
 | 项目 | 说明 |
 |---|---|
-| 安装密钥 | 每个地域一把，长期有效，可在多台机器上使用。密钥决定接入哪个地域。汇总机只存摘要，只在生成时显示一次。在管理页重新生成后旧密钥立即失效，已接入的节点不受影响 |
+| 安装密钥 | 每个地域一把，转发机另有一把，长期有效，可在多台机器上使用。密钥决定接入哪个地域。汇总机只存摘要，只在生成时显示一次。在管理页重新生成后旧密钥立即失效，已接入的节点不受影响 |
 | FRP token | 注册的回复里带着该地域的 FRP token，该地域的节点拿到的是同一份。持有安装密钥就能拿到它，安装密钥泄露时一并评估是否更换；更换时改主控 `frps.toml` 的 `auth.token`、汇总机配置里该地域的 `token`，再改该地域每个节点 `/opt/frp-plus-agent/frpc.toml` 的 `auth.token`，各自重启 |
 | 节点令牌 | 每个节点一份，安装时直接写到节点上。在节点详情里轮换后，把新令牌填到 `/opt/frp-plus-agent/frp-plus-agent.toml` 的 `token`，再 `systemctl restart frp-plus-agent` |
-| 名称与公开 | 新节点以主机名为名称，默认公开。在节点详情里改名或改为私有 |
+| 名称与公开 | 新节点以主机名为名称，默认公开，转发机默认私有。在节点详情里改名或改为私有 |
 | 隧道 | 按原生 FRP 语法追加到 `/opt/frp-plus-agent/frpc.toml`，重启服务 |
 | 出口地址 | 需要时在 `frp-plus-agent.toml` 里加 `[publicIP]`，见 [Agent 配置](../agent/README.md) |
 | 卸载 | 把安装命令末尾的地址和密钥换成 `uninstall`，用 root 执行，普通用户把命令里的 `sh` 写成 `sudo sh`：停止并删除服务和整个 `/opt/frp-plus-agent/`，手工加的隧道也在里面，需要的先把 `frpc.toml` 里的 `[[proxies]]` 另存。节点记录留在汇总机上，可以用重装命令装回来，不再使用的在管理页撤销 |

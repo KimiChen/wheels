@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/fatedier/frp/extension/frpmonitor/monitor/control"
+	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
 // enroll sends what the install script sends and splits the answer the way the
@@ -322,5 +325,58 @@ func TestEnrollmentRefusesWhatItCannotComplete(t *testing.T) {
 	s.invalidateCredentials()
 	if status, _ := enroll(t, s, key, form); status != 503 {
 		t.Fatalf("registered while the control store is unavailable: %d", status)
+	}
+}
+
+// A relay belongs to no region: it learns of no frps, visitors do not see it
+// and it is in no figure about tunnels.
+func TestRelayHasNoRegion(t *testing.T) {
+	s, _, admin := testAdmin(t)
+	cookie, session := login(t, s, admin)
+	form := url.Values{"name": {"front"}}.Encode()
+	if s.adminSnapshot().RelayEnrollmentAt != nil {
+		t.Fatal("a key before one was generated")
+	}
+	key := installationKey(t, s, shared.RelayRegion, cookie, session.CSRF)
+	status, answer := enroll(t, s, key, form)
+	if status != 201 || len(answer) != 2 || answer["id"] != "2" || len(answer["token"]) != 43 {
+		t.Fatalf("registration of a relay: %d %v", status, answer)
+	}
+	c := dial(t, s, answer["token"])
+	send(t, c, "frp.status", "", &shared.FRPStatus{Tunnels: []shared.Tunnel{}, Forwards: []shared.Forward{{Port: 21018, Target: "192.0.2.20", RXBytes: 7}}})
+	send(t, c, "report", "", fixture(t, "report-first").Report)
+	eventually(t, func() bool { frp := s.adminSnapshot().Nodes[1].FRP; return frp != nil && frp.Live })
+
+	view := s.adminSnapshot()
+	if view.RelayEnrollmentAt == nil || len(view.Regions) != 2 || view.Totals.Nodes != 1 {
+		t.Fatalf("%+v", view)
+	}
+	// After the nodes of all regions.
+	row := view.Nodes[1]
+	if row.ID != "2" || row.Region != (shared.Region{ID: shared.RelayRegion, Name: "转发机"}) || len(row.FRP.Forwards) != 1 || row.Settings.IsPublic {
+		t.Fatalf("%+v", row)
+	}
+	if public := s.snapshot(time.Now()); len(public.Nodes) != 1 || public.Nodes[0].ID != "1" {
+		t.Fatalf("visitors see the relay: %+v", public.Nodes)
+	}
+	// It is no relay that lost its frps.
+	if err := s.control.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := s.control.Events(context.Background(), "", "2", "", 10); err != nil || len(page.Items) != 1 || page.Items[0].Kind != control.EventNode {
+		t.Fatal("events of a relay:", page, err)
+	}
+}
+
+func TestReinstalledRelayStaysOne(t *testing.T) {
+	s, _, admin := testAdmin(t)
+	cookie, session := login(t, s, admin)
+	form := url.Values{"name": {"front"}}.Encode()
+	if status, answer := enroll(t, s, installationKey(t, s, shared.RelayRegion, cookie, session.CSRF), form); status != 201 {
+		t.Fatal(status, answer)
+	}
+	status, answer := enroll(t, s, reinstallKey(t, s, "2", cookie, session.CSRF), form)
+	if status != 201 || len(answer) != 2 || answer["id"] != "2" {
+		t.Fatalf("reinstall of a relay: %d %v", status, answer)
 	}
 }

@@ -227,8 +227,10 @@ type adminSnapshot struct {
 	Nodes            []adminNode   `json:"nodes"`
 	CredentialsState string        `json:"credentials_state"`
 	Regions          []adminRegion `json:"regions"`
-	Lines            []adminLine   `json:"lines"`
-	Totals           tunnelTotals  `json:"totals"`
+	// RelayEnrollmentAt is the EnrollmentAt of the relays.
+	RelayEnrollmentAt *time.Time   `json:"relay_enrollment_at"`
+	Lines             []adminLine  `json:"lines"`
+	Totals            tunnelTotals `json:"totals"`
 }
 
 // adminSnapshot is built for every request and never cached: only signed-in
@@ -247,12 +249,17 @@ func (s *Service) adminSnapshot() adminSnapshot {
 	s.mu.Lock()
 	sums, all := s.regionSums(now)
 	out.Totals = all.totals()
-	for _, r := range s.cfg.Regions {
-		row := adminRegion{Region: s.region(r.ID), Number: r.Number, ServerAddr: r.ServerAddr, ServerPort: r.ServerPort}
-		if key, ok := s.enrollment[r.ID]; ok {
-			at := time.UnixMilli(key.CreatedAtMS).UTC()
-			row.EnrollmentAt = &at
+	enrollmentAt := func(region string) *time.Time {
+		key, ok := s.enrollment[region]
+		if !ok {
+			return nil
 		}
+		at := time.UnixMilli(key.CreatedAtMS).UTC()
+		return &at
+	}
+	out.RelayEnrollmentAt = enrollmentAt(shared.RelayRegion)
+	for _, r := range s.cfg.Regions {
+		row := adminRegion{Region: s.region(r.ID), Number: r.Number, ServerAddr: r.ServerAddr, ServerPort: r.ServerPort, EnrollmentAt: enrollmentAt(r.ID)}
 		sum := sums[r.ID]
 		if sum == nil {
 			sum = &tunnelSum{}
@@ -291,11 +298,14 @@ func validName(name string) bool {
 
 // addNode creates a node with the default settings and a token of its own, and
 // publishes it before returning. The token is returned once and stored nowhere.
+// Visitors see a relay only when an administrator wants them to.
 func (s *Service) addNode(region, name string) (id, token string, err error) {
 	token = randomToken()
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
-	created, err := s.control.CreateNode(s.ctx, region, control.DefaultNodeConfig(name), tokenHash(token))
+	cfg := control.DefaultNodeConfig(name)
+	cfg.IsPublic = region != shared.RelayRegion
+	created, err := s.control.CreateNode(s.ctx, region, cfg, tokenHash(token))
 	if err != nil {
 		return "", "", err
 	}
@@ -303,8 +313,8 @@ func (s *Service) addNode(region, name string) (id, token string, err error) {
 	return created.ID, token, nil
 }
 
-// rotateEnrollment generates the installation key of one region, replacing the
-// one before it.
+// rotateEnrollment generates the installation key of one region or of the
+// relays, replacing the one before it.
 func (s *Service) rotateEnrollment(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Region string `json:"region"`
@@ -312,7 +322,7 @@ func (s *Service) rotateEnrollment(w http.ResponseWriter, r *http.Request) {
 	if !decodeAdmin(w, r, &input) {
 		return
 	}
-	if _, ok := s.regionConfig(input.Region); !ok {
+	if _, ok := s.regionConfig(input.Region); !ok && input.Region != shared.RelayRegion {
 		http.Error(w, "unknown region", http.StatusBadRequest)
 		return
 	}

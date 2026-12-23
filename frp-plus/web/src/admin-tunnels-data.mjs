@@ -1,4 +1,5 @@
 import { bytes, cumulative } from "./format.mjs";
+import { isRelay } from "./node-data.mjs";
 
 const regionPattern = /^[a-z0-9][a-z0-9-]{0,31}$/, nodePattern = /^[1-9][0-9]{0,18}$/;
 
@@ -39,6 +40,7 @@ export function frpState(node) {
   if (node.session === "waiting") return "等待接入";
   if (!node.frp) return node.session === "online" ? "没有隧道信息" : "节点离线";
   if (!node.frp.live) return "节点离线，显示最后一次上报";
+  if (isRelay(node)) return `转发 ${node.frp.forwards.length} 个端口`;
   return node.frp.connected_at_ms ? "已连主控" : "未连主控";
 }
 

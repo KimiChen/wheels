@@ -97,16 +97,17 @@ diff --git a/client/service.go b/client/service.go
 diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
 --- a/cmd/frpc/sub/root.go
 +++ b/cmd/frpc/sub/root.go
-@@ -29,6 +29,8 @@ import (
+@@ -29,6 +29,9 @@ import (
  	"github.com/spf13/cobra"
  
  	"github.com/fatedier/frp/client"
++	"github.com/fatedier/frp/extension/frpmonitor/agent/relay"
 +	"github.com/fatedier/frp/extension/frpmonitor/shared"
 +	"github.com/fatedier/frp/extension/frpmonitor/shared/plusconfig"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
  	v1 "github.com/fatedier/frp/pkg/config/v1"
-@@ -39,15 +41,19 @@ import (
+@@ -39,15 +42,20 @@ import (
  )
  
  var (
@@ -125,13 +126,14 @@ diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
  )
  
  func init() {
++	rootCmd.AddCommand(relay.Command())
 +	rootCmd.PersistentFlags().BoolVar(&showMonitorVersion, "monitor-version", false, "version of frp-plus and its FRP baseline")
  	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "./frpc.ini", "config file of frpc")
 +	plusconfig.Flag(rootCmd, &plusCfgFile)
  	rootCmd.PersistentFlags().StringVarP(&cfgDir, "config_dir", "", "", "config directory, run one frpc service for each file in config directory")
  	rootCmd.PersistentFlags().BoolVarP(&showVersion, "version", "v", false, "version of frpc")
  	rootCmd.PersistentFlags().BoolVarP(&strictConfigMode, "strict_config", "", true, "strict config parsing mode, unknown fields will cause an errors")
-@@ -60,6 +66,10 @@ var rootCmd = &cobra.Command{
+@@ -60,6 +68,10 @@ var rootCmd = &cobra.Command{
  	Use:   "frpc",
  	Short: "frpc is the client of frp (https://github.com/fatedier/frp)",
  	RunE: func(cmd *cobra.Command, args []string) error {
@@ -142,7 +144,7 @@ diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
  		if showVersion {
  			fmt.Println(version.Full())
  			return nil
-@@ -70,6 +80,11 @@ var rootCmd = &cobra.Command{
+@@ -70,6 +82,11 @@ var rootCmd = &cobra.Command{
  		// If cfgDir is not empty, run multiple frpc service for each config file in cfgDir.
  		// Note that it's only designed for testing. It's not guaranteed to be stable.
  		if cfgDir != "" {
@@ -154,7 +156,7 @@ diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
  			_ = runMultipleClients(cfgDir, unsafeFeatures)
  			return nil
  		}
-@@ -129,6 +144,11 @@ func runClient(cfgFilePath string, unsafeFeatures *security.UnsafeFeatures) erro
+@@ -129,6 +146,11 @@ func runClient(cfgFilePath string, unsafeFeatures *security.UnsafeFeatures) erro
  		fmt.Printf("WARNING: ini format is deprecated and the support will be removed in the future, " +
  			"please use yaml/json/toml format instead!\n")
  	}
@@ -166,7 +168,7 @@ diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
  
  	return runClientWithAggregator(result, unsafeFeatures, cfgFilePath)
  }
-@@ -194,6 +214,11 @@ func startServiceWithAggregator(
+@@ -194,6 +216,11 @@ func startServiceWithAggregator(
  		log.Infof("start frpc service for config file [%s] with aggregated configuration", cfgFile)
  		defer log.Infof("frpc service for config file [%s] stopped", cfgFile)
  	}
@@ -196,20 +198,36 @@ diff --git a/cmd/frpc/sub/verify.go b/cmd/frpc/sub/verify.go
  	rootCmd.AddCommand(verifyCmd)
  }
  
-@@ -61,6 +63,13 @@ var verifyCmd = &cobra.Command{
+@@ -43,6 +45,11 @@ var verifyCmd = &cobra.Command{
+ 	Use:   "verify",
+ 	Short: "Verify that the configures is valid",
+ 	RunE: func(cmd *cobra.Command, args []string) error {
++		// A relay has no frpc.toml.
++		if plusCfgFile != "" && !cmd.Flags().Changed("config") {
++			verifyPlus()
++			return nil
++		}
+ 		if cfgFile == "" {
+ 			fmt.Println("frpc: the configuration file is not specified")
+ 			return nil
+@@ -61,6 +68,17 @@ var verifyCmd = &cobra.Command{
  		}
  
  		fmt.Printf("frpc: the configuration file %s syntax is ok\n", cfgFile)
 +		if plusCfgFile != "" {
-+			if _, err := plusconfig.LoadAgent(plusCfgFile); err != nil {
-+				fmt.Println(err)
-+				os.Exit(1)
-+			}
-+			fmt.Printf("frp-plus: the configuration file %s syntax is ok\n", plusCfgFile)
++			verifyPlus()
 +		}
  		return nil
  	},
  }
++
++func verifyPlus() {
++	if _, err := plusconfig.LoadAgent(plusCfgFile); err != nil {
++		fmt.Println(err)
++		os.Exit(1)
++	}
++	fmt.Printf("frp-plus: the configuration file %s syntax is ok\n", plusCfgFile)
++}
 diff --git a/pkg/config/v1/client.go b/pkg/config/v1/client.go
 --- a/pkg/config/v1/client.go
 +++ b/pkg/config/v1/client.go

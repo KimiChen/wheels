@@ -25,7 +25,7 @@ CGO_ENABLED=1 go -C .cache/upstream/worktree test -mod=readonly -race -count=1 \
   ./client/... ./extension/frpmonitor/...
 ```
 
-- 汇总机覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、每个地域的安装密钥与节点注册、重装密钥（保留原节点、单次使用、过期、并发）、令牌轮换、GitHub ID 允许列表和已退役 API。
+- 汇总机覆盖拒绝其他版本的控制库、私有权限、节点账本、历史、每个地域的安装密钥与节点注册、不属于地域的转发机、重装密钥（保留原节点、单次使用、过期、并发）、令牌轮换、GitHub ID 允许列表和已退役 API。
 - 隧道覆盖相邻上报求差、计数重置、离线节点、地域合计、四层趋势的隔离、上下线记录的去重和两次上报之间的短暂中断。
 - 运维测试覆盖配置、备份、恢复到新目录和归档校验。
 - 在 Mac 上，采集测试另把真实读数与 `sysctl`、`vm_stat`、`df`、`netstat -ib`、`ps` 对照。连接数不在其中：由测试程序启动的 `netstat` 只得到空列表，要在终端里手工比较，原因见 [Agent](../agent/README.md#macos)。同样的原因，用 Python 脚本启动的节点在 macOS 上 TCP、UDP 显示为暂不可用。
@@ -48,10 +48,10 @@ python3 tests/regions_smoke.py --agent "$B/frp-plus-agent" --frps "$O/frps" --ov
 几条命令互不依赖，可以同时跑。
 
 - `smoke.py` 验证原生 Dashboard、wire v1/v2、空代理登录、真实 TCP 回显和重连。
-- `line_smoke.py` 让真实的节点程序经过转发线路连原版 frps：TCP、UDP、线路检查、主控停掉和恢复。各跳端口号相同，每跳要占一个回环地址，所以 Linux 上跑两跳，macOS 上只有一跳。
+- `line_smoke.py` 让真实的节点程序经过转发机（`relay`）组成的线路连原版 frps：TCP、UDP、线路检查、主控停掉和恢复。各跳端口号相同，每跳要占一个回环地址，所以 Linux 上跑两跳，macOS 上只有一跳。
 - `shadowsocks_smoke.py` 用真实的 Shadowsocks 客户端验证插件：三种加密、wire v1/v2，按地址和按名称访问的 TCP 与 UDP，错误的密钥，reload 换密钥，日志里没有密钥，以及按网卡和 IP 版本选择出口、网卡不存在时不改走别处。客户端是 [shadowsocks-rust 发布包](https://github.com/shadowsocks/shadowsocks-rust/releases)里的 `sslocal`，下载后核对同名 `.sha256` 文件；v1.25.0 已实测。
 - `monitor_smoke.py` 验证独立凭据、TLS、公开接口、frpc 断开主控的上报、汇总机停机时隧道不断、历史关闭和降级、精确账本及重启。
-- `regions_smoke.py` 启动三个 frps、一个汇总机程序和三个节点，按地域密钥注册，核对地域归属、单区 frps 故障只影响该区、汇总机重启期间全部隧道可用和节点自动恢复。
+- `regions_smoke.py` 启动三个 frps、一个汇总机程序和三个节点，按地域密钥注册，再加一台不连主控的转发机，核对地域归属、单区 frps 故障只影响该区、汇总机重启期间全部隧道可用和节点自动恢复。
 
 ## 实际浏览器
 

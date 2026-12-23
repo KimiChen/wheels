@@ -1,5 +1,9 @@
 import {UNKNOWN, value} from "./format.mjs";
 
+// The place of a region for the machines that only forward ports for the lines
+// and sign in to no frps, as RelayRegion in shared/config.go.
+export const RELAY = "relay";
+export const isRelay = node => node.region?.id === RELAY;
 export function validNodeID(id) { return typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n; }
 export function nodeURL(id) { return validNodeID(id) ? `/node/${id}` : null; }
 export function sessionCounts(nodes) {

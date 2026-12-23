@@ -19,6 +19,10 @@ test("a machine that is gone is told apart from an frpc without its frps", () =>
   assert.equal(frpState({session: "offline", frp: null}), "节点离线");
   assert.equal(frpState({session: "online", frp: null}), "没有隧道信息");
   assert.equal(frpState({session: "waiting", frp: null}), "等待接入");
+  // A relay has no frps to be signed in to.
+  const relay = {region: {id: "relay"}, session: "online", frp: {live: true, connected_at_ms: 0, forwards: [{}, {}]}};
+  assert.equal(frpState(relay), "转发 2 个端口");
+  assert.match(frpState({...relay, session: "offline", frp: {...relay.frp, live: false}}), /节点离线/);
   assert.deepEqual(Object.keys(tunnelStates).sort(), ["failed", "running", "starting", "stopped", "unhealthy"]);
 });
 

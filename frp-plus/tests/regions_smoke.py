@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Three original frps, one overview and a node in every region.
+"""Three original frps, one overview, a node in every region and a relay.
 
 The nodes register over HTTP with the installation key of their region, the way
 the install script does. Only loopback is used; all credentials, certificates
@@ -40,7 +40,7 @@ def run(agent, original_frps, overview, timeout):
         control = {region: pair[0].getsockname()[1] for region, pair in sockets.items()}
         remote = {region: pair[1].getsockname()[1] for region, pair in sockets.items()}
         tokens = {region: secrets.token_hex(32) for region in NAMES}
-        keys = {region: secrets.token_urlsafe(32) for region in NAMES}
+        keys = {region: secrets.token_urlsafe(32) for region in (*NAMES, "relay")}
 
         # The demo supplies a certificate and the overview's own settings; the
         # regions are the ones of this test.
@@ -76,8 +76,7 @@ def run(agent, original_frps, overview, timeout):
         main = launch_overview()
         api = PublicAPI(web_port, folder / "data/local.crt")
 
-        agents, node_tokens = {}, {}
-        for region, name in NAMES.items():
+        def enroll(region):
             connection = api.connection()
             try:
                 connection.request("POST", "/agent/v1/enroll", urlencode({"name": "Node " + region}),
@@ -86,17 +85,34 @@ def run(agent, original_frps, overview, timeout):
                 answer = dict(line.split("=", 1) for line in response.read(65536).decode().splitlines())
             finally:
                 connection.close()
-            if response.status != 201 or (answer["frp_port"], answer["frp_token"]) != (str(control[region]), tokens[region]):
-                raise SmokeFailure("a registration does not lead to the frps of its region")
+            if response.status != 201:
+                raise SmokeFailure("a registration was refused")
             node_tokens[region] = answer["token"]
-            native, plus = root / f"frpc-{region}.toml", root / f"agent-{region}.toml"
+            return answer
+
+        def write_plus(region):
+            plus = root / f"agent-{region}.toml"
+            write_private(plus, f'endpoint = "wss://{LOOPBACK}:{web_port}/agent/v1/ws"\ntoken = "{node_tokens[region]}"\n'
+                          f'caFile = {json.dumps(str(folder / "data/local.crt"))}\n')
+            return plus
+
+        agents, node_tokens = {}, {}
+        for region in NAMES:
+            answer = enroll(region)
+            if (answer["frp_port"], answer["frp_token"]) != (str(control[region]), tokens[region]):
+                raise SmokeFailure("a registration does not lead to the frps of its region")
+            native, plus = root / f"frpc-{region}.toml", write_plus(region)
             write_private(native, f'serverAddr = "{answer["frp_addr"]}"\nserverPort = {answer["frp_port"]}\nclientID = "{answer["client_id"]}"\n'
                           'loginFailExit = false\n' + local.render_auth(answer["frp_token"])
                           + f'[[proxies]]\nname = "private-echo"\ntype = "tcp"\nlocalPort = {echo_port}\nremotePort = {remote[region]}\n')
-            write_private(plus, f'endpoint = "wss://{LOOPBACK}:{web_port}/agent/v1/ws"\ntoken = "{answer["token"]}"\n'
-                          f'caFile = {json.dumps(str(folder / "data/local.crt"))}\n')
             verify(agent, native, "agent configuration", timeout, plus)
             agents[region] = stack.enter_context(child(f"agent {region}", [str(agent), *arguments(native, plus)], root))
+
+        if set(enroll("relay")) != {"id", "token"}:
+            raise SmokeFailure("a relay was told about an frps")
+        plus = write_plus("relay")
+        verify(agent, None, "relay configuration", timeout, plus)
+        agents["relay"] = stack.enter_context(child("relay", [str(agent), "relay", *arguments(None, plus)], root))
 
         def processes(*without):
             return tuple(process for process in (main, *frps.values(), *agents.values()) if process not in without)
@@ -110,13 +126,18 @@ def run(agent, original_frps, overview, timeout):
         def forwarding():
             return all(echo_matches(port) for port in remote.values())
 
-        def last_frp(region):
+        def last(kind, region):
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-                row = db.execute("SELECT online FROM node_events JOIN nodes ON nodes.id=node_id WHERE region=? AND kind='frp' ORDER BY event_id DESC LIMIT 1", (region,)).fetchone()
+                row = db.execute("SELECT online FROM node_events JOIN nodes ON nodes.id=node_id WHERE region=? AND kind=? ORDER BY event_id DESC LIMIT 1", (region, kind)).fetchone()
                 return None if row is None else row[0]
+
+        def last_frp(region):
+            return last("frp", region)
 
         wait_for("all nodes and tunnels", lambda: fresh() and forwarding(), processes(), timeout)
         wait_for("reported frps sessions", lambda: all(last_frp(region) == 1 for region in NAMES), processes(), timeout)
+        # The public list holds the three nodes alone.
+        wait_for("the relay", lambda: last("node", "relay") == 1, processes(), timeout)
         for snapshot in (api.snapshot(), api.event()):
             assert_redacted(snapshot, (*tokens.values(), *keys.values(), *node_tokens.values(), "private-echo", LOOPBACK, "node-1"))
             if [node["region"] for node in snapshot["nodes"]] != [{"id": region, "name": name} for region, name in NAMES.items()] or len({node["id"] for node in snapshot["nodes"]}) != 3:
@@ -143,6 +164,9 @@ def run(agent, original_frps, overview, timeout):
             time.sleep(.1)
         main = launch_overview()
         wait_for("nodes return to the overview", fresh, processes(), max(timeout, 45))
+        wait_for("the relay returns to the overview", lambda: last("node", "relay") == 1, processes(), max(timeout, 45))
+        if last_frp("relay") is not None:
+            raise SmokeFailure("a relay was taken for a node without its frps")
         if not forwarding() or any(last_frp(region) != 1 for region in NAMES):
             raise SmokeFailure("the restart of the overview was taken for an event of the nodes")
         for process in processes():

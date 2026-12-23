@@ -87,7 +87,7 @@ githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
 | 表 | 内容 |
 |---|---|
 | `nodes` | 地域、主机资料、公开策略、费用、套餐、今日及周期用量、计数器基线、令牌摘要和修订号 |
-| `enrollment` | 每个地域至多一把安装密钥的摘要和生成时间 |
+| `enrollment` | 每个地域和转发机各至多一把安装密钥的摘要和生成时间 |
 | `node_events` | 节点上下线，以及节点的 frpc 连上、断开主控。随节点一起删除 |
 
 节点 ID 是 SQLite 自增整数，全局唯一，API 返回十进制字符串。删除后不复用，最多 1,024 个节点。
@@ -104,7 +104,7 @@ githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
 
 节点令牌由至少 32 个随机字节进行无填充 base64url 编码；`token_sha256` 只保存该
 编码文本的 SHA256 小写摘要。注册和轮换响应仅返回一次明文，读取接口不返回令牌或摘要。
-安装密钥的格式和保存方式相同，重新生成即替换该地域的旧密钥。
+安装密钥的格式和保存方式相同，重新生成即替换该地域或转发机的旧密钥。
 重装密钥的格式相同，摘要只在内存里，重启后失效。
 轮换关闭旧监控连接，包括尚未完成 hello 的连接；
 删除节点后，公开列表和历史入口立即不再提供该节点。
@@ -116,8 +116,9 @@ githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
 
 节点不在管理页创建。待接入的机器向 `POST /agent/v1/enroll` 注册，由[安装脚本](../packaging/README.md#节点接入)调用：
 
-- 请求头 `Authorization: Bearer <安装密钥>`，表单正文只有一个 `name`（节点名称，脚本填主机名）。密钥决定节点属于哪个地域。
+- 请求头 `Authorization: Bearer <安装密钥>`，表单正文只有一个 `name`（节点名称，脚本填主机名）。密钥决定节点属于哪个地域，或者是转发机。
 - 用默认配置新建节点（公开），返回 201 和 `text/plain` 正文，每行一个 `名称=值`：`id`、`token`（这个节点自己的令牌）、`client_id`（`node-<id>`）、`frp_addr`、`frp_port`、`frp_token`（该地域的 frps）。响应禁止缓存。
+- 转发机不属于任何地域，应答里只有 `id` 和 `token`，默认私有。库里和接口里它的 `region` 是保留值 `relay`，名称是“转发机”，排在各地域之后；它不计入隧道合计，也没有主控连接的上下线记录。
 - 没有安装密钥、密钥不对或已被替换返回 401；控制库不可用或配置里已没有这个地域返回 503；握手准入限额用尽返回 429；`name` 不合法返回 400。
 - 安装密钥只能用在这里：它打不开 `/agent/v1/ws`，节点令牌也不能用来注册。重新生成安装密钥不影响已注册的节点。
 - 请求头也可以带某个节点的重装密钥（`POST /api/admin/v1/nodes/{id}/reinstall` 生成）。这时不新建节点，只给该节点换一份新令牌，应答格式相同。地域、名称、设置、套餐账本和历史不变，请求里的 `name` 不使用。旧令牌失效，旧连接关闭。
@@ -239,9 +240,9 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at` 是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
+| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at`（转发机的在顶层 `relay_enrollment_at`）是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
 | `GET /api/admin/v1/shadowsocks` | 配置里的 `shadowsocksPassword`：`{password}`，没配置时为空 |
-| `POST /api/admin/v1/enrollment` | `{region}`，生成该地域的安装密钥并替换旧的，返回一次性明文 `{token}` |
+| `POST /api/admin/v1/enrollment` | `{region}`，生成该地域的安装密钥，`relay` 是转发机的，并替换旧的，返回一次性明文 `{token}` |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |
 | `POST /api/admin/v1/nodes/{id}/rotate` | 返回新的一次性节点 token |

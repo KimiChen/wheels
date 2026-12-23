@@ -274,13 +274,37 @@ try {
   assert.match(answer, /^frp_addr=hk\.example\.invalid$/m);
   const before = answer.match(/^token=(.+)$/m)[1];
   // A command on screen belongs to the region it was generated for.
+  await page.locator("#install-region").selectOption("relay");
+  assert.equal(await page.locator("#install-command").inputValue(), "");
+  assert.match(await page.locator("#install-intro").innerText(), /不连接主控/);
+  assert.match(await page.locator("#install-state").innerText(), /转发机还没有安装密钥/);
+  await page.locator("#install-generate").click();
+  await page.waitForFunction(() => document.querySelector("#install-command").value !== "" && !document.querySelector("#install-generate").disabled);
+  assert.match(await page.locator("#install-state").innerText(), /转发机的安装密钥生成于/);
+  const relay = await fetch(fixture.url + "/agent/v1/enroll", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${(await page.locator("#install-command").inputValue()).split(" ").at(-1)}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "name=Front",
+  });
+  assert.equal(relay.status, 201);
+  assert.doesNotMatch(await relay.text(), /frp_/);
   await page.locator("#install-region").selectOption("tyo");
   assert.equal(await page.locator("#install-command").inputValue(), "");
   await page.locator("#install-dialog [data-close-dialog]").click();
   // The dialog's close event, which clears the command, fires after the click returns.
   await page.waitForFunction(() => document.querySelector("#install-command").value === "");
-  await page.locator("#node-region").selectOption("");
+  await page.locator("#node-region").selectOption("relay");
   await page.locator("#refresh").click();
+  const front = page.getByRole("button", { name: "Front", exact: true });
+  await front.click();
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.first().innerText(), /转发机[\s\S]*隐藏/);
+  // It has no ports of its own.
+  assert.equal(await page.locator('[data-editor-pane="ports"]').isVisible(), false);
+  await page.locator('[data-editor-pane="resources"]').click();
+  assert.match(await page.locator("#node-details").innerText(), /类型\s+转发机/);
+  await page.locator("#node-panel [data-close-dialog]").first().click();
+  await page.locator("#node-region").selectOption("");
   async function oneTime() {
     await visible("#secret-token");
     const secret = await page.locator("#secret-token").inputValue();
