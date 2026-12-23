@@ -27,8 +27,14 @@ test("tunnels are found by their port, TCP and UDP side by side", () => {
 
 test("the lines name the tunnel after its port, because frps wants names of its own", () => {
   assert.equal(tunnelConfig(21012), '[[proxies]]\nname = "ssh-21012"\ntype = "tcp"\nlocalPort = 22\nremotePort = 21012');
+  assert.match(tunnelConfig(21015), /localPort = 8080 {2}# 改成本机服务的端口/);
+});
+
+test("Shadowsocks is served by the node program, for TCP and UDP, with a key the page does not know", () => {
   const ss = tunnelConfig(21018);
   assert.deepEqual(ss.match(/name = .*/g), ['name = "ss-21018-tcp"', 'name = "ss-21018-udp"']);
-  assert.equal(ss.match(/remotePort = 21018/g).length, 2);
-  assert.match(tunnelConfig(21015), /localPort = 8080 {2}# 改成本机服务的端口/);
+  assert.deepEqual(ss.match(/^type = .*/gm), ['type = "tcp"', 'type = "shadowsocks"', 'type = "udp"', 'type = "shadowsocks"']);
+  assert.equal(ss.match(/^remotePort = 21018\n\[proxies\.plugin\]$/gm).length, 2);
+  assert.equal(ss.match(/^password = "" {2}# /gm).length, 2);
+  assert.doesNotMatch(ss, /localPort/);
 });

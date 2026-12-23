@@ -10,7 +10,7 @@ const uses = {
   0: {label: "HTTP", name: "http", port: 80},
   2: {label: "SSH", name: "ssh", port: 22},
   3: {label: "HTTPS", name: "https", port: 443},
-  8: {label: "Shadowsocks", name: "ss", port: 8388, udp: true},
+  8: {label: "Shadowsocks", name: "ss"},
   9: {label: "远程桌面", name: "rdp", port: 3389},
 };
 
@@ -50,10 +50,25 @@ export function portNote(tunnel, node, region) {
 // name, whichever node it comes from, so the name carries the port.
 export function tunnelConfig(port) {
   const use = uses[port % NODE] ?? {name: "tunnel", port: 8080};
+  if (use === uses[8]) return shadowsocksConfig(port);
   const hint = uses[port % NODE] ? "" : "  # 改成本机服务的端口";
-  return (use.udp ? ["tcp", "udp"] : ["tcp"]).map(type => `[[proxies]]
-name = "${use.name}-${port}${use.udp ? `-${type}` : ""}"
-type = "${type}"
+  return `[[proxies]]
+name = "${use.name}-${port}"
+type = "tcp"
 localPort = ${use.port}${hint}
-remotePort = ${port}`).join("\n\n");
+remotePort = ${port}`;
+}
+
+// The node program serves Shadowsocks itself, there is no local port. The key
+// is made on the node and never passes through this page. The node refuses to
+// start while it is empty, so it cannot be forgotten.
+function shadowsocksConfig(port) {
+  return ["tcp", "udp"].map(type => `[[proxies]]
+name = "ss-${port}-${type}"
+type = "${type}"
+remotePort = ${port}
+[proxies.plugin]
+type = "shadowsocks"
+method = "2022-blake3-aes-256-gcm"
+password = ""  # 填 openssl rand -base64 32 的输出，两处相同`).join("\n\n");
 }
