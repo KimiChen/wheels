@@ -30,6 +30,10 @@ githubClientSecret = "OAUTH_APP_CLIENT_SECRET"
 githubCallbackURL = "https://status.example.invalid/api/admin/v1/auth/github/callback"
 githubAdminIDs = [123456789] # 占位值，须替换
 
+# 可选，openssl rand -base64 32 的输出。管理页生成 Shadowsocks 隧道配置时填入这把密钥，各节点共用；
+# 不写则每次随机生成。
+shadowsocksPassword = ""
+
 # 每个地域一段，1–9 个，页面按这里的顺序排列。
 [[regions]]
 id = "hk" # 保存在每个节点上，定下后不要改
@@ -54,7 +58,7 @@ addr = "192.0.2.10" # 上一跳或客户端连它用的域名或 IP
 OAuth callback 必须是实际管理入口的 HTTPS URL，本机开发可显式使用字面量 loopback 的 HTTP 地址；路径固定为
 `/api/admin/v1/auth/github/callback`。代理应保留外部 Host。安全 Cookie 根据 TLS
 连接或配置的 HTTPS callback 设置，不信任客户端提供的转发头。
-启动配置改变后重启。Client Secret 和各地域的 token 只在这份配置里，不写入 SQLite、页面、日志或任何接口（注册应答除外）；文件权限必须是 0600 或 0640。
+启动配置改变后重启。Client Secret 和各地域的 token 只在这份配置里，不写入 SQLite、页面、日志或任何接口（注册应答除外）；`shadowsocksPassword` 另外会发给已登录的管理员，只在点“生成配置”时读取。这些内容都不要提交到仓库；文件权限必须是 0600 或 0640。
 
 监听意外停止时进程以状态码 1 退出，由进程管理器拉起，不会留下一个不再应答的进程。
 
@@ -236,6 +240,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
 | `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at` 是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token |
+| `GET /api/admin/v1/shadowsocks` | 配置里的 `shadowsocksPassword`：`{password}`，没配置时为空 |
 | `POST /api/admin/v1/enrollment` | `{region}`，生成该地域的安装密钥并替换旧的，返回一次性明文 `{token}` |
 | `PATCH /api/admin/v1/nodes/{id}/settings` | 完整可编辑配置、`config_revision`、可选 `traffic_used_bytes` |
 | `POST /api/admin/v1/nodes/{id}/reset-traffic` | `{config_revision}`，重置当前套餐周期 |

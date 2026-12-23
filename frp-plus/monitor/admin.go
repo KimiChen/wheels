@@ -146,6 +146,14 @@ func (s *Service) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		s.admin.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: adminCookie, Path: "/", MaxAge: -1, Secure: s.secureAdminCookie(r), HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.WriteHeader(204)
+	case "shadowsocks":
+		// Asked for when a configuration is generated, so the key is not in the
+		// snapshot every open page reads all the time.
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		adminJSON(w, 200, map[string]string{"password": s.cfg.ShadowsocksPassword})
 	case "enrollment":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)

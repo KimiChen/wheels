@@ -50,9 +50,10 @@ export function portNote(tunnel, node, region) {
 
 // The lines for the node's frpc.toml. frps refuses a second tunnel of the same
 // name, whichever node it comes from, so the name carries the port.
-export function tunnelConfig(port) {
+export const isShadowsocks = port => port % NODE === 8;
+export function tunnelConfig(port, key) {
+  if (isShadowsocks(port)) return shadowsocksConfig(port, key);
   const use = uses[port % NODE] ?? {name: "tunnel", port: 8080};
-  if (use === uses[8]) return shadowsocksConfig(port);
   const hint = uses[port % NODE] ? "" : "  # 改成本机服务的端口";
   return `[[proxies]]
 name = "${use.name}-${port}"
@@ -62,17 +63,24 @@ remotePort = ${port}`;
 }
 
 // The node program serves Shadowsocks itself, there is no local port. The key
-// is made on the node and never passes through this page. The node refuses to
-// start while it is empty, so it cannot be forgotten.
+// is the one in the configuration of the monitor. Without it the browser makes
+// a new one every time and sends it nowhere: a fixed one in this file would be
+// known to everybody.
 // A program from before the plugin refuses the file as well, and then none of
 // the node's tunnels run: the first line says so.
-function shadowsocksConfig(port) {
-  return "# 节点程序要带 shadowsocks 插件；旧版本先重装，否则服务起不来\n" + ["tcp", "udp"].map(type => `[[proxies]]
+// Left to the system, TCP prefers IPv6 and UDP IPv4, and one site sees two
+// addresses. Every node has IPv4, so both use that one.
+function shadowsocksConfig(port, configured) {
+  const key = configured || btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+  return `# 节点程序要带 shadowsocks 插件；旧版本先重装，否则服务起不来
+# ${configured ? "密钥取自汇总机的配置，各节点共用" : "密钥已随机生成，每次点都不同"}。要更换就运行 openssl rand -base64 32，两处 password 一起改
+` + ["tcp", "udp"].map(type => `[[proxies]]
 name = "ss-${port}-${type}"
 type = "${type}"
 remotePort = ${port}
 [proxies.plugin]
 type = "shadowsocks"
 method = "2022-blake3-aes-256-gcm"
-password = ""  # 填 openssl rand -base64 32 的输出，两处相同`).join("\n\n");
+password = "${key}"
+ipVersion = 4`).join("\n\n");
 }

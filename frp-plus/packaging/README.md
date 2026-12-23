@@ -72,7 +72,7 @@ python3 share/scripts/ops.py init --directory /opt/frp-plus --regions /secure/in
 
 | 路径 | 内容 | 权限 |
 |---|---|---|
-| `/opt/frp-plus/frp-plus-overview.toml` | 监听、控制库、历史、GitHub Client Secret、各地域的 FRP token | 0600，[交给服务时](#systemd)改为 0640 |
+| `/opt/frp-plus/frp-plus-overview.toml` | 监听、控制库、历史、GitHub Client Secret、各地域的 FRP token、可选的 Shadowsocks 密钥 | 0600，[交给服务时](#systemd)改为 0640 |
 | `/opt/frp-plus/data/` | 控制库 `control.sqlite`（空节点列表），启用后还有历史 | 目录 0700，文件 0600 |
 
 默认绑定 `127.0.0.1`，前面放 [nginx](#nginx-反代与来源限流)。不用反代时用 `--bind`、`--tls-cert` 和 `--tls-key` 直接对外提供 HTTPS，证书复制到 `data/`；安装脚本和节点程序要另外找地方提供。初始化后增减地域直接改配置并重启。

@@ -116,16 +116,19 @@ type MonitorConfig struct {
 	ReportIntervalSeconds int    `json:"reportIntervalSeconds,omitempty"`
 	// Timezone is the calendar of the daily traffic and of the monthly plan
 	// reset for every node, wherever the node or this machine stands.
-	Timezone           string         `json:"timezone,omitempty"`
-	DatabaseFile       string         `json:"databaseFile,omitempty"`
-	RetentionDays      int            `json:"retentionDays,omitempty"`
-	HistoryDataPath    string         `json:"historyDataPath,omitempty"`
-	GitHubClientID     string         `json:"githubClientID,omitempty"`
-	GitHubClientSecret string         `json:"githubClientSecret,omitempty"`
-	GitHubCallbackURL  string         `json:"githubCallbackURL,omitempty"`
-	GitHubAdminIDs     []int64        `json:"githubAdminIDs,omitempty"`
-	Regions            []RegionConfig `json:"regions,omitempty"`
-	Lines              []LineConfig   `json:"lines,omitempty"`
+	Timezone           string  `json:"timezone,omitempty"`
+	DatabaseFile       string  `json:"databaseFile,omitempty"`
+	RetentionDays      int     `json:"retentionDays,omitempty"`
+	HistoryDataPath    string  `json:"historyDataPath,omitempty"`
+	GitHubClientID     string  `json:"githubClientID,omitempty"`
+	GitHubClientSecret string  `json:"githubClientSecret,omitempty"`
+	GitHubCallbackURL  string  `json:"githubCallbackURL,omitempty"`
+	GitHubAdminIDs     []int64 `json:"githubAdminIDs,omitempty"`
+	// ShadowsocksPassword is the key the admin page writes into the tunnels it
+	// generates, the same for every node. This program does not use it.
+	ShadowsocksPassword string         `json:"shadowsocksPassword,omitempty"`
+	Regions             []RegionConfig `json:"regions,omitempty"`
+	Lines               []LineConfig   `json:"lines,omitempty"`
 }
 
 // RegionConfig describes the frps of one region. This program never connects
@@ -304,6 +307,11 @@ func (c MonitorConfig) Validate() error {
 	}
 	if err := c.validateLines(ids); err != nil {
 		return err
+	}
+	// The generated tunnels use 2022-blake3-aes-256-gcm. The decoder skips line
+	// breaks, the length of the text rules them out.
+	if key, err := base64.StdEncoding.DecodeString(c.ShadowsocksPassword); c.ShadowsocksPassword != "" && (err != nil || len(key) != 32 || len(c.ShadowsocksPassword) != 44) {
+		return errors.New("shadowsocksPassword must be the output of: openssl rand -base64 32")
 	}
 	configured := c.GitHubClientID != "" || c.GitHubClientSecret != "" || c.GitHubCallbackURL != "" || len(c.GitHubAdminIDs) > 0
 	if configured {

@@ -141,6 +141,23 @@ func TestGitHubCallbackValidation(t *testing.T) {
 	}
 }
 
+func TestShadowsocksPassword(t *testing.T) {
+	good := strings.Repeat("A", 43) + "="
+	for value, valid := range map[string]bool{
+		"": true, good: true, strings.Repeat("A", 22) + "==": false, strings.Repeat("A", 43): false,
+		good + "\n": false, "<openssl rand -base64 32>": false,
+	} {
+		m := MonitorConfig{DatabaseFile: "control.sqlite", Regions: testRegions(), ShadowsocksPassword: value}
+		err := m.Complete()
+		if (err == nil) != valid {
+			t.Errorf("%q: %v", value, err)
+		}
+		if err != nil && strings.Contains(err.Error(), value) {
+			t.Error("the error repeats the key")
+		}
+	}
+}
+
 // The files hold the credentials themselves, so a bad one is found by verify
 // and not only by the first connection.
 func TestCredentialValues(t *testing.T) {

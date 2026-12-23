@@ -329,7 +329,7 @@ func TestAdminHEADHasAllowAndCannotMutateWithoutCSRF(t *testing.T) {
 	s, _, admin := testAdmin(t)
 	cookie, _ := login(t, s, admin)
 	for _, tc := range []struct{ path, allow string }{
-		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET"}, {"enrollment", "POST"},
+		{"auth", "GET"}, {"session", "GET"}, {"logout", "POST"}, {"nodes", "GET"}, {"shadowsocks", "GET"}, {"enrollment", "POST"},
 		{"nodes/1", "DELETE"}, {"nodes/1/rotate", "POST"},
 		{"nodes/1/settings", "PATCH"}, {"nodes/1/reset-traffic", "POST"},
 	} {
@@ -418,4 +418,35 @@ func TestAdminNodesCarryAccountingState(t *testing.T) {
 	}
 	deliver(t, s, c, "report", report)
 	eventually(t, state("ready"))
+}
+
+// The key opens every node, so only a signed-in administrator gets it, and only
+// when asking for it.
+func TestShadowsocksPasswordIsForAdministrators(t *testing.T) {
+	s, _, admin := testAdmin(t)
+	key := strings.Repeat("B", 43) + "="
+	s.cfg.ShadowsocksPassword = key
+	cookie, _ := login(t, s, admin)
+	read := func(path string, cookie *http.Cookie) (int, string) {
+		res := adminRequest(t, s, http.MethodGet, path, "", cookie, "", nil)
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s may be cached", path)
+		}
+		return res.StatusCode, string(body)
+	}
+	if status, body := read("/api/admin/v1/shadowsocks", nil); status != 401 || strings.Contains(body, key) {
+		t.Fatal(status, body)
+	}
+	if status, body := read("/api/admin/v1/shadowsocks", cookie); status != 200 || strings.TrimSpace(body) != `{"password":"`+key+`"}` {
+		t.Fatal(status, body)
+	}
+	for _, path := range []string{"/api/admin/v1/nodes", "/api/public/v1/nodes"} {
+		if status, body := read(path, cookie); status != 200 || strings.Contains(body, key) {
+			t.Fatal(path, status)
+		}
+	}
 }

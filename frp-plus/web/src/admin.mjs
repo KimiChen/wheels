@@ -6,7 +6,7 @@ import {directoryRow} from "./admin-directory.mjs";
 import {saveNodeChanges, retainAcknowledgedSettings} from "./admin-editor.mjs";
 import {createTunnelView} from "./admin-tunnels.mjs";
 import {frpState} from "./admin-tunnels-data.mjs";
-import {portPlan, range, tunnelConfig} from "./admin-ports.mjs";
+import {isShadowsocks, portPlan, range, tunnelConfig} from "./admin-ports.mjs";
 import {createLineView} from "./admin-lines.mjs";
 
 const $ = id => document.getElementById(id);
@@ -336,11 +336,7 @@ function renderPorts(node) {
       const button = el("button", "生成配置", "wsk-button wsk-secondary fa-small-button");
       button.type = "button"; button.disabled = busy; button.dataset.focusKey = String(port);
       button.setAttribute("aria-label", `为端口 ${port} 生成配置`);
-      button.addEventListener("click", () => {
-        $("ports-config").value = tunnelConfig(port); $("ports-result").hidden = false;
-        $("ports-config").rows = $("ports-config").value.split("\n").length;
-        $("ports-config").focus(); $("ports-config").select();
-      });
+      button.addEventListener("click", () => showTunnelConfig(port));
       cell.append(button);
     }
     row.append(el("td", port), el("td", use), cell); body.append(row);
@@ -348,6 +344,17 @@ function renderPorts(node) {
   const top = el("thead"); top.append(head); table.append(top, body);
   replaceList($("ports-table"), [table]);
   $("ports-outside").replaceChildren(...plan.outside.map(tunnel => el("li", `${tunnel.name}（${tunnel.type.toUpperCase()}）使用 ${tunnel.port}，不在本节点的号段内。`)));
+}
+async function showTunnelConfig(port) {
+  const id = selectedID, field = $("ports-config");
+  let key = "";
+  if (isShadowsocks(port)) {
+    try { key = (await client.request("/api/admin/v1/shadowsocks")).password; }
+    catch (error) { if (loggedIn) notice(errorText(error), "error"); return; }
+    if (selectedID !== id) return;
+  }
+  field.value = tunnelConfig(port, key); field.rows = field.value.split("\n").length;
+  $("ports-result").hidden = false; field.focus(); field.select();
 }
 function clearPorts() { $("ports-config").value = ""; $("ports-result").hidden = true; }
 function setBusy(value) {

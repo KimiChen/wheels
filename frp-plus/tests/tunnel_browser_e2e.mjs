@@ -231,6 +231,15 @@ try {
   assert.equal(await page.locator("#ports-config").inputValue(), config);
   await page.locator("#node-panel [data-close-dialog]").first().click();
   await page.waitForFunction(() => document.querySelector("#ports-config").value === "");
+  // Shadowsocks comes with the key of the monitor's configuration, twice.
+  await page.getByRole("button", { name: "Gone node", exact: true }).click();
+  await page.locator('#editor-tools [data-editor-pane="ports"]').click();
+  await ports.nth(8).getByRole("button").click();
+  await visible("#ports-result");
+  const keys = [...(await page.locator("#ports-config").inputValue()).matchAll(/^password = "(.*)"$/gm)].map((match) => match[1]);
+  assert.deepEqual(keys, ["B".repeat(43) + "=", "B".repeat(43) + "="]);
+  await page.locator("#node-panel [data-close-dialog]").first().click();
+  await page.waitForFunction(() => document.querySelector("#ports-config").value === "");
   report.stage = "node_create";
   await page.locator("#node-region").selectOption("tyo");
   assert.equal(await rows.count(), 1);

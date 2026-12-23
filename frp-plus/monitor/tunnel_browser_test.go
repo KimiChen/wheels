@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func TestTunnelBrowserEndToEnd(t *testing.T) {
 	cfg.GitHubClientID, cfg.GitHubClientSecret = "synthetic-client", "synthetic-oauth-secret"
 	cfg.GitHubCallbackURL = "http://127.0.0.1:1/api/admin/v1/auth/github/callback"
 	cfg.GitHubAdminIDs = []int64{42}
+	cfg.ShadowsocksPassword = strings.Repeat("B", 43) + "="
 	// The connected node is the only hop of one line and the last of another,
 	// whose first hop is gone.
 	cfg.Lines = []shared.LineConfig{
