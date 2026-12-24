@@ -56,11 +56,12 @@ diff --git a/client/service.go b/client/service.go
  	"github.com/fatedier/frp/pkg/auth"
  	"github.com/fatedier/frp/pkg/config"
  	"github.com/fatedier/frp/pkg/config/source"
-@@ -261,6 +264,37 @@ func (svr *Service) Run(ctx context.Context) error {
- 		return err
+@@ -266,6 +269,38 @@ func (svr *Service) Run(ctx context.Context) error {
+ 		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
  	}
  
 +	// Monitoring starts before the first FRP login, and never owns the tunnel lifecycle.
++	// It and the forwarding look up names, so the DNS server is set before them.
 +	if svr.common.Telemetry.Enabled {
 +		tunnels.Enable()
 +		// Not a part of monitoring, only configured in the same file. Neither
@@ -91,9 +92,9 @@ diff --git a/client/service.go b/client/service.go
 +		}()
 +	}
 +
- 	// set custom DNSServer
- 	if svr.common.DNSServer != "" {
- 		netpkg.SetDefaultDNSAddress(svr.common.DNSServer)
+ 	if svr.vnetController != nil {
+ 		vnetController := svr.vnetController
+ 		if err := svr.vnetController.Init(); err != nil {
 diff --git a/cmd/frpc/sub/root.go b/cmd/frpc/sub/root.go
 --- a/cmd/frpc/sub/root.go
 +++ b/cmd/frpc/sub/root.go
