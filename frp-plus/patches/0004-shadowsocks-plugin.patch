@@ -9,22 +9,23 @@ diff --git a/client/proxy/udp.go b/client/proxy/udp.go
  	"github.com/fatedier/frp/extension/frpmonitor/agent/tunnels"
  	v1 "github.com/fatedier/frp/pkg/config/v1"
  	"github.com/fatedier/frp/pkg/msg"
-@@ -61,6 +62,9 @@ func NewUDPProxy(baseProxy *BaseProxy, cfg v1.ProxyConfigurer) Proxy {
+@@ -61,6 +62,11 @@ func NewUDPProxy(baseProxy *BaseProxy, cfg v1.ProxyConfigurer) Proxy {
  }
  
  func (pxy *UDPProxy) Run() (err error) {
-+	if err = pxy.BaseProxy.Run(); err != nil {
-+		return
++	// The one plugin for datagrams, which has no local service to look up. Any
++	// other is ignored here, as in the original.
++	if pxy.baseCfg.Plugin.Type == v1.PluginShadowsocks {
++		return pxy.BaseProxy.Run()
 +	}
  	pxy.localAddr, err = net.ResolveUDPAddr("udp", net.JoinHostPort(pxy.cfg.LocalIP, strconv.Itoa(pxy.cfg.LocalPort)))
  	if err != nil {
  		return
-@@ -172,6 +176,13 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
+@@ -172,6 +178,12 @@ func (pxy *UDPProxy) InWorkConn(conn net.Conn, _ *msg.StartWorkConn) {
  	go workConnReaderFn(payloadRW, readCh)
  	go heartbeatFn(sendCh)
  
-+	// This plugin takes datagrams as they are, without a local service. All
-+	// others only handle connections and are never called for this proxy type.
++	// This plugin takes datagrams as they are, without a local service.
 +	if p, ok := pxy.proxyPlugin.(*shadowsocks.Plugin); ok {
 +		p.HandlePackets(readCh, sendCh, int(pxy.clientCfg.UDPPacketSize))
 +		return

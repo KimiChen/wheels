@@ -71,7 +71,8 @@ func TestTunnelsAreCounted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "frpc.toml")
 	text := fmt.Sprintf("serverAddr = \"127.0.0.1\"\nserverPort = %d\nloginFailExit = false\n", serverPort)
 	for _, kind := range []string{"tcp", "udp"} {
-		text += fmt.Sprintf("[[proxies]]\nname = %q\ntype = %q\nremotePort = %d\n[proxies.plugin]\ntype = \"shadowsocks\"\nmethod = %q\npassword = %q\n", name(kind), kind, port, method, password)
+		// The plugin has no use for a local address, so it is not looked up.
+		text += fmt.Sprintf("[[proxies]]\nname = %q\ntype = %q\nremotePort = %d\nlocalIP = \"missing.invalid\"\n[proxies.plugin]\ntype = \"shadowsocks\"\nmethod = %q\npassword = %q\n", name(kind), kind, port, method, password)
 	}
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
