@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -328,7 +329,7 @@ func TestListIsChangedWithoutDisturbingTheRest(t *testing.T) {
 
 // A deleted port must not come back with the next start because the disk was
 // full for a moment.
-func TestFailedWriteIsMadeUpForByTheNextList(t *testing.T) {
+func TestFailedWriteIsMadeUpFor(t *testing.T) {
 	number := freePort(t)
 	file := begin(t, t.Context(), shared.ForwardList{{Target: hops[1], Ports: []int{number}, Check: freePort(t)}})
 	// A directory in the way of the temporary file fails the write.
@@ -338,16 +339,26 @@ func TestFailedWriteIsMadeUpForByTheNextList(t *testing.T) {
 	if !Apply(shared.ForwardList{}) || reachable(at(hops[0], number)) {
 		t.Fatal("the list does not count without the file")
 	}
+	Keep()
 	if err := os.Remove(file + ".new"); err != nil {
 		t.Fatal(err)
 	}
-	// The monitor repeats its list after a reconnect.
-	if Apply(shared.ForwardList{}) {
-		t.Fatal("the same list again is a change")
+	// Neither a reconnect nor another list is needed.
+	Keep()
+	if data, err := os.ReadFile(file); err != nil || string(data) != "[]" {
+		t.Fatal(string(data), err)
 	}
 	Start(t.Context(), &shared.ForwardingConfig{File: file, Listen: hops[0]})
 	if list, _ := Report(); len(list) != 0 {
 		t.Fatal("the deleted port is back", list)
+	}
+	// What is kept already is not written again.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	Keep()
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("written without a need", err)
 	}
 }
 

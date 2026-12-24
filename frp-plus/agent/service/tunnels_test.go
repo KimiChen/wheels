@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -118,6 +119,37 @@ func TestOversizedTunnelStatusIsCutToOneFrame(t *testing.T) {
 	}
 	if n := len(frame.FRP.Tunnels); n == 0 || n+frame.FRP.Omitted != shared.MaxTunnels {
 		t.Fatal(n, frame.FRP.Omitted)
+	}
+}
+
+// The disk was full when the list came. It is written as soon as there is room,
+// with the monitor away as well.
+func TestForwardsAreKeptOnceTheDiskHasRoom(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "forwards.json")
+	forward.Start(t.Context(), &shared.ForwardingConfig{File: file, Listen: "127.0.0.1"})
+	defer forward.Apply(nil)
+	// A directory in the way of the temporary file fails the write.
+	if err := os.Mkdir(file+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	forward.Apply(shared.ForwardList{{Target: "192.0.2.20", Ports: []int{}, Check: 24000}})
+	cfg := testConfig(t)
+	cfg.Endpoint = "ws://127.0.0.1:1/agent/v1/ws"
+	s, err := start(context.Background(), cfg, fixtures(t), func() (any, []tunnels.Proxy) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := os.Remove(file + ".new"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if data, err := os.ReadFile(file); err == nil && strings.Contains(string(data), "192.0.2.20") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the list is not kept")
+		}
 	}
 }
 

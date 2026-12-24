@@ -230,6 +230,7 @@ func (s *Service) sampleLoop() {
 			return
 		case <-timer.C:
 			s.sample()
+			forward.Keep()
 		case <-s.intervalChanged:
 		case <-s.forwarded:
 			s.sample()

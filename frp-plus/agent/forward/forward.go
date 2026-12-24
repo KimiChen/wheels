@@ -59,9 +59,10 @@ type forwarder struct {
 
 	mu sync.Mutex
 	// list is the encoded shared.ForwardList in effect, and kept the one in the
-	// file. They differ after a failed write.
+	// file. They differ after a failed write, until a later one succeeds.
 	list   []byte
 	kept   []byte
+	failed bool
 	hops   map[string]*nextHop
 	ports  map[int]*port
 	checks map[watched]*check
@@ -85,7 +86,7 @@ func Start(ctx context.Context, config *shared.ForwardingConfig) {
 		return
 	}
 	f := &forwarder{ctx: ctx, config: *config, hops: map[string]*nextHop{}, ports: map[int]*port{}, checks: map[watched]*check{}}
-	active.Store(f)
+	defer active.Store(f)
 	data, err := os.ReadFile(f.config.File)
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -103,8 +104,7 @@ func Start(ctx context.Context, config *shared.ForwardingConfig) {
 }
 
 // Apply makes this machine pass on what the list says and nothing else. It
-// tells whether that was a change. The monitor repeats the list with every new
-// connection, which makes up for a failed write as well.
+// tells whether that was a change.
 func Apply(list shared.ForwardList) bool {
 	f := active.Load()
 	if f == nil {
@@ -114,8 +114,23 @@ func Apply(list shared.ForwardList) bool {
 		return false
 	}
 	changed := f.change(list)
+	f.keep()
+	return changed
+}
+
+// Keep makes up for a failed write. It is called along with every sample and
+// has nothing to do as long as the file holds the list in effect.
+func Keep() {
+	if f := active.Load(); f != nil {
+		f.keep()
+	}
+}
+
+func (f *forwarder) keep() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if bytes.Equal(f.kept, f.list) {
-		return changed
+		return
 	}
 	// Written beside it and renamed, so there is always a whole file.
 	file := f.config.File
@@ -123,12 +138,17 @@ func Apply(list shared.ForwardList) bool {
 	if err == nil {
 		err = os.Rename(file+".new", file)
 	}
-	if err != nil {
-		log.Warnf("frp-plus cannot keep its forwards, a restart begins with the ones kept before: %v", err)
-		return changed
+	if err == nil {
+		f.kept = f.list
 	}
-	f.kept = f.list
-	return changed
+	// Told once, not with every sample while the disk is full.
+	if f.failed != (err != nil) {
+		if f.failed = err != nil; f.failed {
+			log.Warnf("frp-plus cannot keep its forwards and tries again, until then a restart begins with the ones kept before: %v", err)
+		} else {
+			log.Infof("frp-plus keeps its forwards again")
+		}
+	}
 }
 
 // change opens what is new on the list and closes what is not on it any more,
