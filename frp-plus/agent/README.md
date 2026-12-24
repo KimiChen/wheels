@@ -99,6 +99,7 @@ ipVersion = 4        # 4 或 6，只用这一种
 - **UDP 大小：** frp 默认只转发 1500 字节以内的数据报，扣除协议开销后，业务数据约 1400 字节，更大的会丢弃。需要更大时，把主控 `frps.toml` 和节点 `frpc.toml` 的 `udpPacketSize` 一起改成 4096。UDP 会话空闲 5 分钟后结束。
 - 换密钥后，已经建立的 TCP 连接用到断开为止，与自带的插件相同。
 - 隧道统计的是加密后的字节，比实际内容略多。
+- **TCP 半关闭：** 客户端只关闭发送方向后，收不到后面的应答。这是 FRP 本身的限制，所有 TCP 隧道和转发线路都一样，网页、SSH 等常见用法一般不受影响。
 - `sudp` 隧道不经过这个插件。官方 frpc 没有这个插件，会拒绝带它的配置。
 
 `stream.go` 处理 TCP，`packet.go` 处理 UDP，`key.go` 和 `address.go` 是两者共用的密钥与地址，`egress*.go` 选择出口。报文格式和校验规则参考 [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust/tree/v1.25.0)。有两处按 frp 调整：frp 会把数据重新切分，所以请求头允许分段到达；节点碰不到访问者的连接，无法直接重置它，所以拒绝的方式是沉默。用过的盐在整个进程里共用一份，frpc 重连或 reload 后仍然挡得住重放。
