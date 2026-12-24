@@ -15,7 +15,7 @@ frp-plus-agent -c /private/frpc.toml --plus-config /private/frp-plus-agent.toml
 endpoint = "wss://status.example.invalid/agent/v1/ws" # 汇总机，与 frpc.toml 里的主控无关
 token = "<节点令牌>"
 # caFile = "/path/to/private/monitor-ca.pem"
-iface = ""
+iface = "" # 只算这些网卡，写全名、逗号分隔，"-eth1" 表示不算；写法有误时 verify 和启动都会报错。留空按默认规则
 
 # 出口地址查询独立于主机指标，显式启用才会请求外部 HTTPS 服务。
 [publicIP]

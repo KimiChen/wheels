@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const Version = "0.4.0-p4"
@@ -85,10 +86,50 @@ func (c AgentConfig) Validate() error {
 			return errors.New("telemetry requires wss; explicit development ws is restricted to literal loopback")
 		}
 	}
-	if !bounded(c.Iface, MaxStringBytes, true) {
-		return errors.New("invalid telemetry iface")
+	_, err = ParseInterfaces(c.Iface)
+	return err
+}
+
+// Interfaces is the iface setting: the full names of the network interfaces to
+// count, separated by commas. Those with a "-" in front are left out, also when
+// they are named without it.
+type Interfaces struct {
+	// Spec is the setting without blanks and empty entries.
+	Spec          string
+	Only, Exclude map[string]bool
+}
+
+// ValidInterface tells whether a system can have an interface of this name.
+func ValidInterface(name string) bool {
+	return name != "" && len(name) <= 15 && !strings.ContainsAny(name, "\x00/\\:") && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, unicode.IsSpace) && name != "." && name != ".."
+}
+
+// ParseInterfaces only judges how the setting is written. A name the machine
+// does not have, or not yet, is no error.
+func ParseInterfaces(spec string) (Interfaces, error) {
+	out := Interfaces{Only: map[string]bool{}, Exclude: map[string]bool{}}
+	if len(spec) > MaxStringBytes {
+		return out, errors.New("iface is too long")
 	}
-	return nil
+	parts := make([]string, 0)
+	for _, entry := range strings.Split(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		name, excluded := strings.CutPrefix(entry, "-")
+		if !ValidInterface(name) {
+			return out, fmt.Errorf("iface has the invalid interface name %q; use comma-separated full names", name)
+		}
+		if excluded {
+			out.Exclude[name] = true
+		} else {
+			out.Only[name] = true
+		}
+		parts = append(parts, entry)
+	}
+	out.Spec = strings.Join(parts, ",")
+	return out, nil
 }
 
 // MonitorConfig is the content of frp-plus-overview.toml.

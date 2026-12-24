@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -299,6 +300,24 @@ func TestForwardingConfiguration(t *testing.T) {
 		if err := c.Validate(); (err == nil) != test.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// verify and the start judge the setting alike: the collector parses it the same
+// way, and without the collector a node is offline for good.
+func TestInterfacesAreCheckedWithTheConfiguration(t *testing.T) {
+	for spec, ok := range map[string]bool{
+		"": true, "eth0": true, " eth0, ,-wan ,en7": true, "eth0.100,br-lan": true, "not-there": true,
+		"bad iface": false, "eth0,-": false, "--eth0": false, "eth0:1": false, "../eth0": false, strings.Repeat("a", 16): false, strings.Repeat("eth0,", 1000): false,
+	} {
+		c := AgentConfig{Enabled: true, Endpoint: "wss://monitor.example.invalid/agent/v1/ws", Token: strings.Repeat("A", 43), Iface: spec}
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("%q: %v", spec, err)
+		}
+	}
+	list, err := ParseInterfaces(" eth0, ,-wan ,en7")
+	if err != nil || list.Spec != "eth0,-wan,en7" || !reflect.DeepEqual([]map[string]bool{list.Only, list.Exclude}, []map[string]bool{{"eth0": true, "en7": true}, {"wan": true}}) {
+		t.Fatal(list, err)
 	}
 }
 

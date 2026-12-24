@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -99,7 +100,7 @@ func Start(ctx context.Context, cfg shared.AgentConfig, frpc FRPC) (*Service, er
 	}
 	c, err := collect.New(collect.Config{Iface: cfg.Iface, Version: shared.Version})
 	if err != nil {
-		return nil, errors.New("telemetry collector unavailable")
+		return nil, fmt.Errorf("telemetry collector unavailable: %w", err)
 	}
 	return start(ctx, cfg, c, frpc)
 }

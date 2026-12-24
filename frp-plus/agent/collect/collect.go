@@ -58,7 +58,7 @@ type netReading struct {
 type Collector struct {
 	mu      sync.Mutex
 	config  Config
-	filter  ifaceFilter
+	filter  shared.Interfaces
 	deps    dependencies
 	cpu     *cpuReading
 	network *netReading
@@ -68,7 +68,7 @@ type Collector struct {
 
 func New(config Config) (*Collector, error) { return newCollector(config, nativeDependencies()) }
 func newCollector(config Config, deps dependencies) (*Collector, error) {
-	filter, err := parseIface(config.Iface)
+	filter, err := shared.ParseInterfaces(config.Iface)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func newCollector(config Config, deps dependencies) (*Collector, error) {
 	if !validText(config.Version) {
 		return nil, errors.New("invalid agent version")
 	}
-	config.Iface = filter.spec
+	config.Iface = filter.Spec
 	return &Collector{config: config, filter: filter, deps: deps}, nil
 }
 

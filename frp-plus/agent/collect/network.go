@@ -1,7 +1,6 @@
 package collect
 
 import (
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -9,53 +8,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/fatedier/frp/extension/frpmonitor/shared"
 )
 
-type ifaceFilter struct {
-	spec          string
-	only, exclude map[string]bool
-}
-
-func validIface(name string) bool {
-	return name != "" && len(name) <= 15 && !strings.ContainsAny(name, "\x00/\\:") && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, unicode.IsSpace) && name != "." && name != ".."
-}
-func parseIface(spec string) (ifaceFilter, error) {
-	out := ifaceFilter{only: map[string]bool{}, exclude: map[string]bool{}}
-	if len(spec) > shared.MaxStringBytes {
-		return out, errors.New("interface specification is too long")
-	}
-	parts := make([]string, 0)
-	for _, entry := range strings.Split(spec, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		name := entry
-		list := out.only
-		if strings.HasPrefix(entry, "-") {
-			name = entry[1:]
-			list = out.exclude
-		}
-		if !validIface(name) {
-			return out, errors.New("invalid interface name; use comma-separated full names")
-		}
-		list[name] = true
-		parts = append(parts, entry)
-	}
-	out.spec = strings.Join(parts, ",")
-	return out, nil
-}
-
 // chosen reports whether the configured selection settles the question for this
 // interface, and how. Without an answer the rules of the platform decide.
-func (f ifaceFilter) chosen(name string) (counted, settled bool) {
-	if f.exclude[name] {
+func chosen(f shared.Interfaces, name string) (counted, settled bool) {
+	if f.Exclude[name] {
 		return false, true
 	}
-	return f.only[name], len(f.only) > 0
+	return f.Only[name], len(f.Only) > 0
 }
 
 var skippedInterfaces = strings.Fields("lo docker veth br- virbr tap tun wg tailscale cni flannel podman fwbr fwpr fwln ifb gretap erspan kube cali nerdctl lxc cilium zt")
@@ -80,7 +43,7 @@ func stackedIface(name string) bool {
 	return false
 }
 func (c *Collector) counts(name string) bool {
-	if counted, settled := c.filter.chosen(name); settled {
+	if counted, settled := chosen(c.filter, name); settled {
 		return counted
 	}
 	if skipIface(name) || stackedIface(name) {
@@ -133,7 +96,7 @@ func (c *Collector) readNetwork(text string) (map[string]counters, error) {
 		}
 		name, rest, ok := strings.Cut(line, ":")
 		name = strings.TrimSpace(name)
-		if !ok || !validIface(name) || seen[name] {
+		if !ok || !shared.ValidInterface(name) || seen[name] {
 			return nil, errMalformed
 		}
 		seen[name] = true

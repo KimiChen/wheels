@@ -243,7 +243,7 @@ func (c *Collector) macNetwork() (map[string]counters, error) {
 	out := map[string]counters{}
 	for ; len(data) > 0; data = data[macInterface:] {
 		name, _, _ := strings.Cut(string(data[:16]), "\x00")
-		if !validIface(name) {
+		if !shared.ValidInterface(name) {
 			return nil, errMalformed
 		}
 		if c.macCounts(name, data[macInterfaceType]) {
@@ -258,7 +258,7 @@ func (c *Collector) macNetwork() (map[string]counters, error) {
 // networks and the AirDrop interfaces have other names and carry the same
 // traffic a second time, or none that leaves the machine.
 func (c *Collector) macCounts(name string, kind byte) bool {
-	if counted, settled := c.filter.chosen(name); settled {
+	if counted, settled := chosen(c.filter, name); settled {
 		return counted
 	}
 	number, isPort := strings.CutPrefix(name, "en")
