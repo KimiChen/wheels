@@ -485,7 +485,9 @@ func TestLastKnownAddressSurvivesAFailedLookup(t *testing.T) {
 	if !known.IsLoopback() || !known.Is4() {
 		t.Fatal(known)
 	}
-	h.host = "missing.invalid"
+	// Fails without a question to the DNS, which on some machines has an answer
+	// for every name, even for one that cannot exist.
+	h.host = ""
 	if err := h.lookup(t.Context()); err == nil || h.address.Load() != known {
 		t.Fatal(err, h.address.Load())
 	}
