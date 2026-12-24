@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {firstPorts, linePlan, lineEntries, outageList, picker} from "../src/admin-lines-data.mjs";
+import {firstPorts, later, linePlan, lineEntries, outageList, picker} from "../src/admin-lines-data.mjs";
 
 // Two front machines share out five lines, as they run: Shanghai reaches Japan
 // and, from the machine of the frps there, the US, and Taiwan without another
@@ -64,6 +64,14 @@ test("a port works once every machine passes it on, and the ones that do not are
   // Chosen while the line ended in another region, or the control port of this one.
   const moved = {...all, forwards: [21018, 22000].map(port => ({line: "沪日", port}))};
   assert.deepEqual(plan("沪日", moved).ports.map(item => item.problem), Array(2).fill("不是日本的端口，没有转发，请删除"));
+  // One that has not got the new list, or refuses it, may still pass the port on.
+  const held = (front, hops) => linePlan({...first, hops}, {...snapshot(front, japan), forwards: moved.forwards});
+  const gone = held(change(shanghai, {live: false}), first.hops), stuck = held(shanghai, full.hops), both = held(change(shanghai, {live: false}), [first.hops[0], {...first.hops[1], overloaded: true}]);
+  assert.equal(gone.ports[0].problem, "不是日本的端口，请删除；上海 离线，可能还在转发");
+  assert.equal(stuck.ports[0].problem, "不是日本的端口，请删除；上海 要转发的端口超过 128 个，可能还在转发");
+  assert.equal(both.ports[0].problem, "不是日本的端口，请删除；上海 离线、日本 IX 要转发的端口超过 128 个，可能还在转发");
+  assert.deepEqual([plan("沪日"), gone, stuck, both].map(item => later(item, "停止转发")), ["", "上海 离线，重新连上后才会停止转发。", "上海 要转发的端口超过 128 个，降到 128 个以内才会停止转发。",
+    "上海 离线，重新连上后才会停止转发。日本 IX 要转发的端口超过 128 个，降到 128 个以内才会停止转发。"]);
   assert.deepEqual(plan("沪日", snapshot(shanghai)).ports.map(item => item.problem), ["没有节点 #12"]);
   // What the entry passes on for another line are no figures of this one.
   assert.equal(plan("沪日", snapshot(change(shanghai, {forwards: [forward(22018, "192.0.2.21")]}), japan)).ports[0].first, undefined);

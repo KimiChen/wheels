@@ -1,4 +1,4 @@
-import {firstPorts, hostText, linePlan, picker} from "./admin-lines-data.mjs";
+import {firstPorts, hostText, later, linePlan, picker} from "./admin-lines-data.mjs";
 import {elapsed, rate, volume} from "./admin-tunnels-data.mjs";
 import {createLineHistory} from "./admin-lines-history.mjs";
 import {el, replaceList} from "./format.mjs";
@@ -27,12 +27,6 @@ function chain(plan) {
 
 const way = (plan, node) => [...plan.hops.map(hop => hop.name), `${plan.region.name}主控`, ...node ? [node.name] : []].join(" → ");
 const badge = plan => el("span", plan.health.text, `wsk-badge wsk-${plan.health.state}`);
-// A machine that is away does what it was told last. It learns the rest when it
-// is back.
-const later = (plan, what) => {
-  const away = plan.hops.filter(hop => hop.known && !hop.live).map(hop => hop.name);
-  return away.length ? `${away.join("、")} 离线，重新连上后才会${what}。` : "";
-};
 
 // The steps of a new forward. What is picked stays while the page reads on, and
 // so do the boxes.
@@ -102,7 +96,7 @@ function table(snapshot, plans, changed) {
   const figure = (total, speed) => { const cell = el("td", volume(total)); cell.append(el("small", rate(speed), "fp-caption")); return cell; };
   for (const {line, port} of snapshot.forwards) {
     const row = el("tr"), plan = plans.get(line), entry = el("td"), remove = el("button", "删除", "wsk-button wsk-secondary fa-small-button"), action = el("td");
-    const {tunnels, first, problem} = plan?.ports.find(item => item.port === port) ?? {tunnels: [], problem: "配置里没有这条线路，没有转发"};
+    const {tunnels, first, problem} = plan?.ports.find(item => item.port === port) ?? {tunnels: [], problem: "配置里没有这条线路，不再下发，请删除"};
     entry.append(el("code", plan ? `${hostText(plan.hops[0].addr)}:${port}` : port), el("small", line, "fp-caption"));
     remove.type = "button"; remove.dataset.focusKey = `delete ${line} ${port}`; remove.setAttribute("aria-label", `删除 ${line} 的端口 ${port}`);
     remove.addEventListener("click", () => {

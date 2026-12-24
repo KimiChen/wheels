@@ -21,13 +21,27 @@ export function linePlan(line, snapshot) {
     // Another line can have the port on the same machine. Its figures are no
     // figures of this one.
     return {port, tunnels: tunnels.get(port) ?? [], first: first?.target === hops[0].next ? first : undefined,
-      problem: carries(region, port) ? hops.map(hop => problem(hop, port)).filter(Boolean).join("；") : `不是${region.name}的端口，没有转发，请删除`};
+      problem: carries(region, port) ? hops.map(hop => problem(hop, port)).filter(Boolean).join("；") : `不是${region.name}的端口，${left(hops)}`};
   });
   return {name: line.name, region, end: line.addr, hops, ports, tunnels, health: health(hops, region)};
 }
 
 // Another port was chosen before the configuration gave the line this end.
 const carries = (region, port) => portRegion(port) === region.number && port !== region.server_port;
+
+// Whether the machines have let go of a port that is no longer sent to them.
+// Those that are away or overloaded still work with an earlier list.
+function left(hops) {
+  const holding = hops.filter(hop => hop.known && (!hop.live || hop.overloaded));
+  return holding.length ? `请删除；${holding.map(hop => `${hop.name} ${hop.live ? "要转发的端口超过 128 个" : "离线"}`).join("、")}，可能还在转发` : "没有转发，请删除";
+}
+
+// What a change of the ports still waits for.
+export function later(plan, what) {
+  const names = test => plan.hops.filter(hop => hop.known && test(hop)).map(hop => hop.name).join("、");
+  const away = names(hop => !hop.live), full = names(hop => hop.live && hop.overloaded);
+  return (away && `${away} 离线，重新连上后才会${what}。`) + (full && `${full} 要转发的端口超过 128 个，降到 128 个以内才会${what}。`);
+}
 
 function tunnelsByPort(region, snapshot) {
   const found = new Map();
