@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -159,8 +160,15 @@ func TestLineTrendTellsOutagesApart(t *testing.T) {
 		t.Fatal(err, h)
 	}
 	ms := func(seconds int64) int64 { return at.UnixMilli() + seconds*1000 }
-	if len(h.Outages) != 2 || h.Outages[0] != (Outage{ms(5), ms(15)}) || h.Outages[1] != (Outage{ms(25), ms(30)}) {
+	if len(h.Outages) != 2 || h.Outages[0] != (Outage{ms(5), ms(15), false}) || h.Outages[1] != (Outage{ms(25), ms(30), false}) {
 		t.Fatal(h.Outages)
+	}
+	// Up to the last reading that failed, the outage was not over. An earlier
+	// one was, also without a reading in between that found the line up.
+	for seconds, want := range map[int64][]Outage{10: {{ms(5), ms(5), true}}, 20: {{ms(5), ms(15), true}}, 25: {{ms(5), ms(15), false}}, 35: {{ms(5), ms(15), false}, {ms(25), ms(30), true}}} {
+		if h, err := s.TunnelHistory(context.Background(), line, at, at.Add(time.Duration(seconds)*time.Second)); err != nil || !slices.Equal(h.Outages, want) {
+			t.Errorf("after %d s: %v %v", seconds, h.Outages, err)
+		}
 	}
 	// 40, 44 and 47 to 51.
 	if p := h.Points[0]; p.LatencyMS == nil || *p.LatencyMS != 47 || *p.RXBytes != "120" {

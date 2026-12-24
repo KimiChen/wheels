@@ -116,11 +116,15 @@ test("only tunnels that can pass are offered, Shadowsocks ticked first", () => {
 });
 
 test("outages are listed from the latest, and one that has not ended is marked", () => {
-  const at = 1790000000000, seen = outageList({generated_at_ms: at, outages: [{from_ms: at - 900000, to_ms: at - 600000}, {from_ms: at - 60000, to_ms: at - 5000}]});
-  assert.deepEqual(seen, {total: 355000, list: [{from: at - 60000, to: at - 5000, open: true}, {from: at - 900000, to: at - 600000, open: false}]});
+  const at = 1790000000000, states = (...outages) => outageList({generated_at_ms: at, outages: outages.map(([from, to, ongoing]) => ({from_ms: at - from, to_ms: at - to, ongoing}))}).list.map(item => item.state);
+  const seen = outageList({generated_at_ms: at, outages: [{from_ms: at - 900000, to_ms: at - 600000, ongoing: false}, {from_ms: at - 60000, to_ms: at - 5000, ongoing: true}]});
+  assert.deepEqual(seen, {total: 355000, list: [{from: at - 60000, to: at - 5000, state: "open"}, {from: at - 900000, to: at - 600000, state: "over"}]});
   assert.deepEqual(outageList({generated_at_ms: at}), {total: 0, list: []});
-  // Two in a short time: the first one has ended.
-  assert.deepEqual(outageList({generated_at_ms: at, outages: [{from_ms: at - 80000, to_ms: at - 75000}, {from_ms: at - 20000, to_ms: at - 15000}]}).list.map(item => item.open), [true, false]);
+  // The line is up again, however short ago it failed.
+  assert.deepEqual(states([85000, 75000, false], [20000, 15000, false]), ["over", "over"]);
+  // The machine went away while the line was down.
+  assert.deepEqual(states([120000, 89999, true]), ["open"]);
+  assert.deepEqual(states([120000, 90000, true]), ["unknown"]);
 });
 
 test("a tunnel names the line as an entry only when every hop passes its port on", () => {

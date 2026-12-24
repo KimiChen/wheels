@@ -52,6 +52,9 @@ type LineCheck struct{ LatencyMS, DownSinceMS int64 }
 type Outage struct {
 	FromMS int64 `json:"from_ms"`
 	ToMS   int64 `json:"to_ms"`
+	// Ongoing says that no reading found the line up again. Whether it still
+	// is down depends on how old the last one is: the machine may be away.
+	Ongoing bool `json:"ongoing"`
 }
 
 type TunnelPoint struct {
@@ -133,6 +136,7 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 	rx, tx := make([]float64, count), make([]float64, count)
 	means, partial := make([]Field, count), make([]bool, count)
 	latencies, outages := make([]Field, count), map[float64]*Outage{}
+	var answered int64
 	for i := range count {
 		out.Points = append(out.Points, TunnelPoint{AtMS: first.Add(time.Duration(i) * step).UnixMilli(), Quality: "unknown"})
 	}
@@ -154,9 +158,10 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 			partial[i] = true
 		case "latency":
 			latencies[i].add(value)
+			answered = max(answered, at)
 		case "down":
 			if o := outages[value]; o == nil {
-				outages[value] = &Outage{at, at}
+				outages[value] = &Outage{FromMS: at, ToMS: at}
 			} else {
 				o.FromMS, o.ToMS = min(o.FromMS, at), max(o.ToMS, at)
 			}
@@ -171,6 +176,9 @@ func (s *Store) TunnelHistory(ctx context.Context, scope TunnelScope, from, to t
 		out.Outages = append(out.Outages, *o)
 	}
 	slices.SortFunc(out.Outages, func(a, b Outage) int { return int(a.FromMS - b.FromMS) })
+	if last := len(out.Outages) - 1; last >= 0 {
+		out.Outages[last].Ongoing = out.Outages[last].ToMS > answered
+	}
 	for i := range out.Points {
 		p := &out.Points[i]
 		if means[i].Samples > 0 {

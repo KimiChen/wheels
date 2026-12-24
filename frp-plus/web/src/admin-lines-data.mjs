@@ -122,10 +122,10 @@ export function lineEntries(tunnel, regionID, snapshot) {
 }
 
 // The outages of a trend, the latest first. A reading comes with every report,
-// so the last one still goes on if it is not older than the slowest pace. The
-// ones before it are over: the line was up in between.
+// so one that has not ended still goes on if the last reading is not older than
+// the slowest pace. After that nobody knows: the machine reports no more.
 export function outageList(history) {
-  const list = (history.outages ?? []).map(({from_ms: from, to_ms: to}, index, {length}) => ({from, to, open: index === length - 1 && history.generated_at_ms - to < 90000}));
+  const list = (history.outages ?? []).map(({from_ms: from, to_ms: to, ongoing}) => ({from, to, state: !ongoing ? "over" : history.generated_at_ms - to < 90000 ? "open" : "unknown"}));
   return {list: list.toReversed(), total: list.reduce((sum, item) => sum + item.to - item.from, 0)};
 }
 

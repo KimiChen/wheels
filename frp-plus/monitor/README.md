@@ -154,7 +154,7 @@ githubClientSecret: {{ .Envs.OAUTH_APP_CLIENT_SECRET }}
 | 路径 | 查询 |
 |---|---|
 | `events` | 可选 `region` 或 `node_id`，`limit`（1–200）和 `cursor` 翻页，按时间倒序。`kind` 为 `node` 或 `frp` |
-| `tunnels/history` | 可选 `region`，或 `node_id`，或 `node_id` 加 `tunnel`（名称，最长 256 字节），或 `node_id` 加 `line`（线路名称）；都不带时为全部。线路另有每格的平均延迟 `latency_ms` 和中断时段 `outages`。`window` 支持 1h、6h、24h、7d |
+| `tunnels/history` | 可选 `region`，或 `node_id`，或 `node_id` 加 `tunnel`（名称，最长 256 字节），或 `node_id` 加 `line`（线路名称）；都不带时为全部。线路另有每格的平均延迟 `latency_ms` 和中断时段 `outages`；最后一次中断之后没有成功的检查时，它的 `ongoing` 为真。`window` 支持 1h、6h、24h、7d |
 
 上下线记录按 30 天和约 10 万条清理，每个节点每类会话的最新一条始终保留，下一次变化要和它比较；写入和流量记账共用同一个缓冲和事务，写入失败的批次不重试。没有历史目录也能看实时状态和上下线记录。
 

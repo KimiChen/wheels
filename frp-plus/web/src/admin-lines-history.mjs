@@ -4,6 +4,7 @@ import {elapsed, storageLabels} from "./admin-tunnels-data.mjs";
 import {windows} from "./history-data.mjs";
 import {dateTimeText, el} from "./format.mjs";
 
+const outageText = {over: "中断", open: "中断中", unknown: "中断，是否恢复未知"};
 const lasted = ms => ms < 1000 ? "几秒" : elapsed(1, ms + 1);
 
 function outages(history) {
@@ -13,9 +14,9 @@ function outages(history) {
     return box;
   }
   const items = el("ol", null, "fp-events");
-  for (const {from, to, open} of list.slice(0, 20)) {
-    const item = el("li"), state = el("strong", open ? "中断中" : "中断");
-    item.append(state, el("span", `${dateTimeText(from)} — ${open ? "现在" : dateTimeText(to)}`), el("span", lasted(to - from), "fp-caption"));
+  for (const {from, to, state} of list.slice(0, 20)) {
+    const item = el("li");
+    item.append(el("strong", outageText[state]), el("span", `${dateTimeText(from)} — ${state === "open" ? "现在" : dateTimeText(to)}`), el("span", lasted(to - from), "fp-caption"));
     items.append(item);
   }
   box.append(el("h3", `中断 ${list.length} 次，共 ${lasted(total)}`), items);
