@@ -150,6 +150,11 @@ func (s *session) forward(network string) {
 		addr   *net.UDPAddr
 	)
 	for d := range s.queue {
+		// Fails once the session is over. Nobody waits for what is left then,
+		// and every name in it would be looked up first.
+		if s.conn.SetReadDeadline(time.Now().Add(idleTimeout)) != nil {
+			return
+		}
 		if d.target != target {
 			a, err := net.ResolveUDPAddr(network, d.target)
 			if err != nil {
@@ -157,7 +162,6 @@ func (s *session) forward(network string) {
 			}
 			target, addr = d.target, a
 		}
-		_ = s.conn.SetReadDeadline(time.Now().Add(idleTimeout))
 		_, _ = s.conn.WriteToUDP(d.payload, addr)
 	}
 }

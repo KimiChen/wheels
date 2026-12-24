@@ -243,6 +243,29 @@ func udpServer(t *testing.T) string {
 	return l.LocalAddr().String()
 }
 
+// The queue of a session that is over is not worked off.
+func TestClosedSessionLeavesItsQueue(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	s := &session{conn: conn, queue: make(chan datagram, 3)}
+	for range cap(s.queue) {
+		s.queue <- datagram{target: "missing.invalid:53"}
+	}
+	done := make(chan struct{})
+	go func() { s.forward("udp"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still at work")
+	}
+	if left := len(s.queue); left != 2 {
+		t.Fatal(left)
+	}
+}
+
 func TestPackets(t *testing.T) {
 	server := udpServer(t)
 	for method := range Methods {
