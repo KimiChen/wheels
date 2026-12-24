@@ -326,6 +326,31 @@ func TestListIsChangedWithoutDisturbingTheRest(t *testing.T) {
 	}
 }
 
+// A deleted port must not come back with the next start because the disk was
+// full for a moment.
+func TestFailedWriteIsMadeUpForByTheNextList(t *testing.T) {
+	number := freePort(t)
+	file := begin(t, t.Context(), shared.ForwardList{{Target: hops[1], Ports: []int{number}, Check: freePort(t)}})
+	// A directory in the way of the temporary file fails the write.
+	if err := os.Mkdir(file+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !Apply(shared.ForwardList{}) || reachable(at(hops[0], number)) {
+		t.Fatal("the list does not count without the file")
+	}
+	if err := os.Remove(file + ".new"); err != nil {
+		t.Fatal(err)
+	}
+	// The monitor repeats its list after a reconnect.
+	if Apply(shared.ForwardList{}) {
+		t.Fatal("the same list again is a change")
+	}
+	Start(t.Context(), &shared.ForwardingConfig{File: file, Listen: hops[0]})
+	if list, _ := Report(); len(list) != 0 {
+		t.Fatal("the deleted port is back", list)
+	}
+}
+
 func TestMachineForwardsOnlyIfItsConfigurationSaysSo(t *testing.T) {
 	active.Store(nil)
 	Start(t.Context(), nil)

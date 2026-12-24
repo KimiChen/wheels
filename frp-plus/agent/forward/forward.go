@@ -58,8 +58,10 @@ type forwarder struct {
 	config shared.ForwardingConfig
 
 	mu sync.Mutex
-	// list is the encoded shared.ForwardList in effect, as the file keeps it.
+	// list is the encoded shared.ForwardList in effect, and kept the one in the
+	// file. They differ after a failed write.
 	list   []byte
+	kept   []byte
 	hops   map[string]*nextHop
 	ports  map[int]*port
 	checks map[watched]*check
@@ -97,10 +99,12 @@ func Start(ctx context.Context, config *shared.ForwardingConfig) {
 		return
 	}
 	f.change(list)
+	f.kept = f.list
 }
 
 // Apply makes this machine pass on what the list says and nothing else. It
-// tells whether that was a change.
+// tells whether that was a change. The monitor repeats the list with every new
+// connection, which makes up for a failed write as well.
 func Apply(list shared.ForwardList) bool {
 	f := active.Load()
 	if f == nil {
@@ -109,8 +113,9 @@ func Apply(list shared.ForwardList) bool {
 		}
 		return false
 	}
-	if !f.change(list) {
-		return false
+	changed := f.change(list)
+	if bytes.Equal(f.kept, f.list) {
+		return changed
 	}
 	// Written beside it and renamed, so there is always a whole file.
 	file := f.config.File
@@ -119,9 +124,11 @@ func Apply(list shared.ForwardList) bool {
 		err = os.Rename(file+".new", file)
 	}
 	if err != nil {
-		log.Warnf("frp-plus cannot keep its forwards, after a restart they wait for the monitor: %v", err)
+		log.Warnf("frp-plus cannot keep its forwards, a restart begins with the ones kept before: %v", err)
+		return changed
 	}
-	return true
+	f.kept = f.list
+	return changed
 }
 
 // change opens what is new on the list and closes what is not on it any more,
