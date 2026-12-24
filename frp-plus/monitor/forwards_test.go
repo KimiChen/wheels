@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -183,15 +182,8 @@ func TestForwardsThatCannotWorkAreRefused(t *testing.T) {
 
 	// The configuration is changed under what was chosen: the first line has the
 	// port, the list stays valid, and a line that is gone can be cleaned up.
-	if err := s.control.ChangeForwards(context.Background(), "b", []int{22018}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.control.ChangeForwards(context.Background(), "gone", []int{22018}, true); err != nil {
-		t.Fatal(err)
-	}
-	s.configMu.Lock()
-	s.refreshCommitted()
-	s.configMu.Unlock()
+	choose(t, s, "b", 22018)
+	choose(t, s, "gone", 22018)
 	s.mu.Lock()
 	expectList(t, s.forwardsOf("2", s.forwards), shared.ForwardConfig{Target: "192.0.2.20", Ports: []int{22018}, Check: 22000}, shared.ForwardConfig{Target: "192.0.2.21", Ports: []int{}, Check: 22000})
 	s.mu.Unlock()

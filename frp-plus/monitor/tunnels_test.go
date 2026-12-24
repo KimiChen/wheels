@@ -322,6 +322,53 @@ func TestTrafficOfAnOutageIsMadeUp(t *testing.T) {
 	}
 }
 
+// choose stores ports for a line, without the checks of the page.
+func choose(t *testing.T, s *Service, line string, ports ...int) {
+	t.Helper()
+	if err := s.control.ChangeForwards(context.Background(), line, ports, true); err != nil {
+		t.Fatal(err)
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.refreshCommitted()
+}
+
+// Two entries share the machine behind them. Its trend for a line holds the
+// ports of that line alone, but a port both carry cannot be told apart there.
+func TestLinesThroughOneMachineHaveTheirOwnTrends(t *testing.T) {
+	cfg, token := p2Config(t)
+	cfg.Lines = []shared.LineConfig{{Name: "a", Region: "tyo", Hops: []shared.HopConfig{hop(7, "192.0.2.10"), hop(1, "192.0.2.20")}},
+		{Name: "b", Region: "tyo", Hops: []shared.HopConfig{hop(8, "192.0.2.11"), hop(1, "192.0.2.20")}}}
+	s, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	choose(t, s, "a", 22018, 22038)
+	choose(t, s, "b", 22028, 22038)
+	c := dial(t, s, token)
+	status := func(a, b, both uint64) *shared.FRPStatus {
+		list := []shared.Forward{{Port: 22000, Connections: 9, RXBytes: a}, {Port: 22018, Connections: 1, RXBytes: a}, {Port: 22028, Connections: 4, RXBytes: b}, {Port: 22038, RXBytes: both}}
+		for i := range list {
+			list[i].Target = "192.0.2.2"
+		}
+		return &shared.FRPStatus{Forwards: list}
+	}
+	report(t, s, c, status(0, 0, 0))
+	time.Sleep(minTunnelInterval)
+	report(t, s, c, status(100, 400, 5000))
+	flushStore(t, s)
+	for line, want := range map[string]string{"a": "5100", "b": "5400"} {
+		h, err := s.store.TunnelHistory(context.Background(), store.TunnelScope{Node: "1", Line: line}, time.Now().Add(-time.Minute), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(h.Points, func(p store.TunnelPoint) bool { return p.RXBytes != nil && *p.RXBytes == want }) {
+			t.Errorf("line %s: %+v", line, h.Points)
+		}
+	}
+}
+
 // A forwarded port carries bytes that a tunnel at the end of the line counts
 // again, so it has figures of its own and is part of no total.
 func TestForwardsStayOutOfTheTotals(t *testing.T) {
@@ -333,6 +380,8 @@ func TestForwardsStayOutOfTheTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
+	choose(t, s, "private-line", 22018)
+	choose(t, s, "private-end", 22078)
 	c := dial(t, s, token)
 	// A tunnel may carry the number of a port as its name.
 	status := func(rx uint64) *shared.FRPStatus {

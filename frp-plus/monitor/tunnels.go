@@ -285,14 +285,16 @@ func (s *Service) recordTunnels(n *node, now time.Time, elapsed time.Duration) {
 }
 
 // recordLine stores what one hop passes on for a line, and how it sees the end
-// of it. Ports of other lines through the same machine lead elsewhere or have
-// the number of another region.
+// of it. Other lines through the same machine have ports of their own. Only when
+// two of them carry the same port from different entries is it counted for both:
+// the machine cannot tell its visitors apart.
 func (s *Service) recordLine(n *node, now time.Time, elapsed time.Duration, l shared.LineConfig, hop int) {
 	region, _ := s.regionConfig(l.Region)
 	next := l.Next(hop, region)
+	ports := carried(l, region, s.forwards)
 	sample, found := store.TunnelSample{At: now, Elapsed: elapsed}, false
 	for _, f := range n.tunnels.status.Forwards {
-		if number := shared.PortRegion(f.Port); f.Target != next || f.Port == region.ServerPort || number != 0 && number != region.Number {
+		if f.Target != next || !slices.Contains(ports, f.Port) {
 			continue
 		}
 		found = true
