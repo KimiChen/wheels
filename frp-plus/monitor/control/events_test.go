@@ -102,3 +102,47 @@ func TestEventRetentionByCountAndAge(t *testing.T) {
 	}
 	count(2)
 }
+
+// A node that has been up for longer than the records are kept goes down like
+// any other, and coming back after a restart of the monitor is no news.
+func TestRetentionKeepsTheStateOfASession(t *testing.T) {
+	now := time.Now()
+	f := setup(t, now, time.UTC)
+	ctx := context.Background()
+	n, busy := f.create(DefaultNodeConfig("node")), f.create(DefaultNodeConfig("busy"))
+	old := now.Add(-31 * 24 * time.Hour)
+	accept := func(node, kind string, online bool, at time.Time) {
+		f.s.AcceptEvent(node, kind, online, at)
+		if err := f.s.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(want int) {
+		t.Helper()
+		if p, err := f.s.Events(ctx, "", n.ID, "", 100); err != nil || len(p.Items) != want {
+			t.Fatal(p, err)
+		}
+	}
+	for _, kind := range []string{EventNode, EventFRP} {
+		accept(n.ID, kind, true, old)
+	}
+	for i := range 6 {
+		accept(busy.ID, EventNode, i%2 == 0, now)
+	}
+	// Beyond the age, and beyond the count as well.
+	if err := f.s.PruneEvents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.call(ctx, func(tx *sql.Tx) error { return f.s.pruneEvents(tx, 2) }); err != nil {
+		t.Fatal(err)
+	}
+	expect(2)
+	for _, kind := range []string{EventNode, EventFRP} {
+		accept(n.ID, kind, true, now)
+		expect(2)
+	}
+	accept(n.ID, EventNode, false, now)
+	expect(3)
+	accept(n.ID, EventFRP, false, now)
+	expect(4)
+}

@@ -54,18 +54,21 @@ SELECT id,?,?,? FROM nodes WHERE id=? AND ? <> COALESCE((SELECT online FROM node
 }
 
 // PruneEvents deletes the records beyond the count and a bounded batch of those
-// beyond the age.
+// beyond the age. The latest record of every session stays, whatever its age: it
+// is the state the next one is compared with, and a node that has been up for
+// longer than the retention would otherwise count as down already.
 func (s *Store) PruneEvents(ctx context.Context) error {
 	return s.call(ctx, func(tx *sql.Tx) error { return s.pruneEvents(tx, MaxEvents) })
 }
 
 func (s *Store) pruneEvents(tx *sql.Tx, limit int) error {
+	const superseded = ` AND event_id NOT IN (SELECT max(event_id) FROM node_events GROUP BY node_id,kind)`
 	// Deleted nodes leave gaps in the sequence, so max(event_id) - limit would
 	// remove too much.
-	if _, err := tx.Exec(`DELETE FROM node_events WHERE event_id <= (SELECT event_id FROM node_events ORDER BY event_id DESC LIMIT 1 OFFSET ?)`, limit); err != nil {
+	if _, err := tx.Exec(`DELETE FROM node_events WHERE event_id <= (SELECT event_id FROM node_events ORDER BY event_id DESC LIMIT 1 OFFSET ?)`+superseded, limit); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`DELETE FROM node_events WHERE event_id IN (SELECT event_id FROM node_events WHERE occurred_at_ms<? ORDER BY event_id LIMIT 512)`,
+	_, err := tx.Exec(`DELETE FROM node_events WHERE event_id IN (SELECT event_id FROM node_events WHERE occurred_at_ms<?`+superseded+` ORDER BY event_id LIMIT 512)`,
 		s.cfg.Now().Add(-eventRetention).UnixMilli())
 	return err
 }
