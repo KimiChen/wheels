@@ -35,7 +35,7 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 一条连接就是一个会话，节点身份来自令牌，所以帧里没有会话标识、序号和节点编号。
 同一节点建立新连接后，汇总机关闭旧连接，只接受当前连接上的帧。
 
-`DecodeFrame` 解码下表中的 JSON-RPC 2.0 方法帧，并调用对应的 `Validate`。
+帧都是 JSON-RPC 2.0。`DecodeFrame` 解码下表中 Agent 发出的方法，并调用对应的 `Validate`；`DecodeForwards` 解码 `forwards`，由 Agent 校验。
 
 | 方法 | 方向 | params | 行为 |
 |---|---|---|---|
@@ -43,19 +43,20 @@ callback 会被配置校验拒绝。callback 路径固定为 `/api/admin/v1/auth
 | `report` | agent → monitor | `Report` | Facts 和 Metrics，两者都可省略 |
 | `network.addresses` | agent → monitor | `NetworkSnapshot` | 节点出口地址，见下文 |
 | `frp.status` | agent → monitor | `FRPStatus` | frpc 会话与隧道，见下文 |
+| `forwards` | monitor → agent | `ForwardList` | 这台机器要转发的整份列表，只在有变化时发送 |
 
-`hello` 带字符串请求 `id`，汇总机在成功响应里原样返回，并给出采样周期：
+`hello` 带字符串请求 `id`，汇总机在成功响应里原样返回，并给出采样周期和要转发的列表：
 
 ```json
-{"jsonrpc":"2.0","id":"hello","result":{"report_interval":5}}
+{"jsonrpc":"2.0","id":"hello","result":{"report_interval":5,"forwards":[{"target":"192.0.2.20","ports":[22018],"check":22000}]}}
 ```
 
 `report_interval` 来自汇总机的 `reportIntervalSeconds`（1–60 秒）。Agent 握手前按 1 秒采样，
 握手后改用这个周期，所以 Agent 一侧没有采样周期配置。`schema` 不是 1、首帧不是 `hello`
 或帧无法通过校验时，汇总机以策略违规关闭连接，Agent 按退避重连。
 
-Agent 和汇总机程序由同一次构建产出，协议不做能力协商。握手之后只有 Agent 发送数据帧，
-汇总机只发心跳。帧里没有采集时间：在线、新鲜度和累计
+Agent 和汇总机程序由同一次构建产出，协议不做能力协商。握手之后汇总机只发心跳和 `forwards`，
+Agent 收到别的数据帧就断开重连。帧里没有采集时间：在线、新鲜度和累计
 日期都以汇总机的接收时间为准，差分 CPU 和网速使用采集器本地的单调时间。
 
 ## 字段、单位和质量

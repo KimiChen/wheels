@@ -291,7 +291,7 @@ A、B 是**转发机**，与主控、节点并列的第三种机器：
    ```
 
 3. 防火墙一次放开，以后加端口就不用再改：前置机对外开放线路所到地域的整段端口，TCP 和 UDP 都要；出口机器只对前置机开放。商家做端口映射的，端口号要保持不变。
-4. 在管理页“转发”里依次选入口、IX、主控、节点和端口，点“添加并生效”。只有一个选项的步骤自动选好；默认只勾 Shadowsocks，SSH 等要自己勾。几秒后“已有转发”里显示“已生效”，客户端就可以连了。
+4. 在管理页“转发”里依次选入口、IX、主控、节点和端口，点“添加并生效”。只有一个选项的步骤自动选好；端口默认勾上 Shadowsocks；节点只有一个端口时也直接勾上，哪怕是 SSH；其他情况下 SSH 等要自己勾。点“添加并生效”之前核对一下勾了哪些。几秒后“已有转发”里显示“已生效”，客户端就可以连了。
 
 美国没有自己的出口机器：东京主控到美国主控的线路质量好，流量先到东京主控的机器，再由它转给美国主控。那台机器上的节点程序照常是东京的一个普通节点，另加一段 [`[forwarding]`](agent/README.md#端口转发) 表示接受下发，在 `[[lines.hops]]` 里写成第三跳。官方 frps 不参与转发，两者的端口不同，互不影响。这台机器停机时，日本和美国的线路都会断。
 
@@ -438,7 +438,7 @@ python3 scripts/frp.py build --native
 python3 tests/build_original.py
 B=dist/darwin-arm64; O=.cache/original/bin/darwin-arm64
 python3 tests/smoke.py --agent $B/frp-plus-agent --server $O/frps
-python3 tests/line_smoke.py --agent $B/frp-plus-agent --server $O/frps
+python3 tests/line_smoke.py --agent $B/frp-plus-agent --server $O/frps --overview $B/frp-plus-overview
 python3 tests/shadowsocks_smoke.py --agent $B/frp-plus-agent --server $O/frps --client /path/to/sslocal
 python3 tests/monitor_smoke.py --agent $B/frp-plus-agent --frps $O/frps --overview $B/frp-plus-overview --history
 python3 tests/regions_smoke.py --agent $B/frp-plus-agent --frps $O/frps --overview $B/frp-plus-overview
