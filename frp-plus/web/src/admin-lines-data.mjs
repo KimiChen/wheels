@@ -36,6 +36,13 @@ function left(hops) {
   return holding.length ? `请删除；${holding.map(hop => `${hop.name} ${hop.live ? "要转发的端口超过 128 个" : "离线"}`).join("、")}，可能还在转发` : "没有转发，请删除";
 }
 
+// What deleting a port does. The clients are connected to the entry, so they are
+// cut off as soon as that lets go of the port.
+export function stopping(plan) {
+  const [entry] = plan.hops;
+  return (entry.live && !entry.overloaded ? "经它连接的客户端会立即断开。" : "") + later(plan, "停止转发");
+}
+
 // What a change of the ports still waits for.
 export function later(plan, what) {
   const names = test => plan.hops.filter(hop => hop.known && test(hop)).map(hop => hop.name).join("、");

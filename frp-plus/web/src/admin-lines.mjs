@@ -1,4 +1,4 @@
-import {firstPorts, hostText, later, linePlan, picker} from "./admin-lines-data.mjs";
+import {firstPorts, hostText, later, linePlan, picker, stopping} from "./admin-lines-data.mjs";
 import {elapsed, rate, volume} from "./admin-tunnels-data.mjs";
 import {createLineHistory} from "./admin-lines-history.mjs";
 import {el, replaceList} from "./format.mjs";
@@ -100,7 +100,7 @@ function table(snapshot, plans, changed) {
     entry.append(el("code", plan ? `${hostText(plan.hops[0].addr)}:${port}` : port), el("small", line, "fp-caption"));
     remove.type = "button"; remove.dataset.focusKey = `delete ${line} ${port}`; remove.setAttribute("aria-label", `删除 ${line} 的端口 ${port}`);
     remove.addEventListener("click", () => {
-      if (!plan || window.confirm(`停止在「${line}」上转发 ${port}？经它连接的客户端会立即断开。`)) changed("DELETE", line, [port], `已删除。${plan ? later(plan, "停止转发") : ""}`);
+      if (!plan || window.confirm(`停止在「${line}」上转发 ${port}？${stopping(plan)}`)) changed("DELETE", line, [port], `已删除。${plan ? later(plan, "停止转发") : ""}`);
     });
     action.append(remove);
     row.append(entry, el("td", plan ? way(plan) : "—"), el("td", names(tunnels) || "没有隧道使用这个端口"), figure(first?.rx_bytes, first?.rx_bytes_per_second), figure(first?.tx_bytes, first?.tx_bytes_per_second),

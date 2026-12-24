@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {firstPorts, later, linePlan, lineEntries, outageList, picker} from "../src/admin-lines-data.mjs";
+import {firstPorts, later, linePlan, lineEntries, outageList, picker, stopping} from "../src/admin-lines-data.mjs";
 
 // Two front machines share out five lines, as they run: Shanghai reaches Japan
 // and, from the machine of the frps there, the US, and Taiwan without another
@@ -72,6 +72,11 @@ test("a port works once every machine passes it on, and the ones that do not are
   assert.equal(both.ports[0].problem, "不是日本的端口，请删除；上海 离线、日本 IX 要转发的端口超过 128 个，可能还在转发");
   assert.deepEqual([plan("沪日"), gone, stuck, both].map(item => later(item, "停止转发")), ["", "上海 离线，重新连上后才会停止转发。", "上海 要转发的端口超过 128 个，降到 128 个以内才会停止转发。",
     "上海 离线，重新连上后才会停止转发。日本 IX 要转发的端口超过 128 个，降到 128 个以内才会停止转发。"]);
+  // The question before deleting promises no more than that. Only the entry
+  // has clients to cut off, a machine behind it may be away.
+  const cut = "经它连接的客户端会立即断开。", behind = plan("沪日", snapshot(shanghai, change(japan, {live: false})));
+  for (const [item, now] of [[plan("沪日"), cut], [gone, ""], [stuck, ""], [both, ""], [behind, cut]]) assert.equal(stopping(item), now + later(item, "停止转发"));
+  assert.equal(stopping(behind), `${cut}日本 IX 离线，重新连上后才会停止转发。`);
   assert.deepEqual(plan("沪日", snapshot(shanghai)).ports.map(item => item.problem), ["没有节点 #12"]);
   // What the entry passes on for another line are no figures of this one.
   assert.equal(plan("沪日", snapshot(change(shanghai, {forwards: [forward(22018, "192.0.2.21")]}), japan)).ports[0].first, undefined);

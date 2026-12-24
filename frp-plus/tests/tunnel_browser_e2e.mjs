@@ -192,8 +192,10 @@ try {
   await listed.filter({ hasText: "Gone node 离线" }).waitFor();
   assert.equal(await listed.count(), 2);
   const remove = page.getByRole("button", { name: "删除 Long line 的端口 21018" });
-  page.once("dialog", (dialog) => dialog.dismiss());
+  let question = "";
+  page.once("dialog", (dialog) => { question = dialog.message(); return dialog.dismiss(); });
   await remove.click();
+  assert.equal(question, "停止在「Long line」上转发 21018？Gone node 离线，重新连上后才会停止转发。");
   assert.equal(await listed.count(), 2);
   page.once("dialog", (dialog) => dialog.accept());
   await remove.click();
