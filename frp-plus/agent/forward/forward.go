@@ -35,6 +35,8 @@ const (
 	// sessionTimeout ends a UDP session nothing passes through.
 	sessionTimeout = 90 * time.Second
 	// packetSize has room for the largest udpPacketSize the documentation names.
+	// The buffers have one byte more, to tell a larger datagram from one that
+	// fits: it is dropped, half of it would be of no use to anyone.
 	packetSize = 8192
 	// lookupInterval is how long a changed name of the next hop goes unnoticed.
 	lookupInterval = time.Minute
@@ -364,10 +366,17 @@ func (h *nextHop) lookup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for i := range found {
+		found[i] = found[i].Unmap()
+	}
+	// Some names have several addresses that take turns. One that still counts
+	// is kept, because another one starts all UDP sessions over.
+	if known := h.address.Load(); known != nil && slices.Contains(found, *known) {
+		return nil
+	}
 	// Like the dialer of Go, prefer IPv4.
-	at := max(0, slices.IndexFunc(found, func(ip netip.Addr) bool { return ip.Unmap().Is4() }))
-	ip := found[at].Unmap()
-	h.address.Store(&ip)
+	at := max(0, slices.IndexFunc(found, netip.Addr.Is4))
+	h.address.Store(&found[at])
 	return nil
 }
 
@@ -511,11 +520,16 @@ func (p *port) listenUDP(address string) (io.Closer, error) {
 }
 
 // relay gives every visitor a socket of its own towards the next hop, so the
-// answers find their way back. The scheme is that of docker-proxy.
+// answers find their way back. The scheme is that of docker-proxy. When the name
+// of the next hop gets another address, the visitor gets another socket.
 func (p *port) relay(conn *net.UDPConn) {
+	type session struct {
+		net.Conn
+		to *netip.Addr
+	}
 	var mu sync.Mutex
-	sessions := map[netip.AddrPort]net.Conn{}
-	buf := make([]byte, packetSize)
+	sessions := map[netip.AddrPort]*session{}
+	buf := make([]byte, packetSize+1)
 	for {
 		n, visitor, err := conn.ReadFromUDPAddrPort(buf)
 		if errors.Is(err, net.ErrClosed) {
@@ -524,17 +538,29 @@ func (p *port) relay(conn *net.UDPConn) {
 		if err != nil {
 			continue
 		}
+		if n > packetSize {
+			continue
+		}
 		p.counter.Received(n)
+		to := p.next.address.Load()
 		mu.Lock()
 		next := sessions[visitor]
+		if next != nil && next.to != to {
+			next.Close()
+			delete(sessions, visitor)
+			next = nil
+		}
 		if next == nil && len(sessions) < maxSessions {
 			// Opening a UDP socket does not wait for the network.
-			if next, err = p.next.dial("udp", p.number); err == nil {
+			if c, err := p.next.dial("udp", p.number); err == nil {
+				next = &session{c, to}
 				sessions[visitor] = next
 				go func() {
 					p.answer(conn, next, visitor)
 					mu.Lock()
-					delete(sessions, visitor)
+					if sessions[visitor] == next {
+						delete(sessions, visitor)
+					}
 					mu.Unlock()
 					next.Close()
 				}()
@@ -557,13 +583,16 @@ func (p *port) relay(conn *net.UDPConn) {
 // answer returns when the session is idle or the next hop refuses it. The next
 // datagram of the visitor opens another one.
 func (p *port) answer(conn *net.UDPConn, next net.Conn, visitor netip.AddrPort) {
-	buf := make([]byte, packetSize)
+	buf := make([]byte, packetSize+1)
 	for {
 		n, err := next.Read(buf)
 		if err != nil {
 			return
 		}
 		_ = next.SetReadDeadline(time.Now().Add(sessionTimeout))
+		if n > packetSize {
+			continue
+		}
 		if _, err = conn.WriteToUDPAddrPort(buf[:n], visitor); err == nil {
 			p.counter.Sent(n)
 		}

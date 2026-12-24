@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -397,6 +398,76 @@ func TestVisitorsOfOnePortAreLimited(t *testing.T) {
 	ask(t, a, "still there")
 }
 
+// The name of the next hop gets another address while a visitor goes on sending.
+func TestUDPSessionsFollowTheNextHop(t *testing.T) {
+	number := freePort(t)
+	var ends [2]net.PacketConn
+	var addresses [2]netip.Addr
+	for i := range ends {
+		var err error
+		if ends[i], err = net.ListenPacket("udp", at(hops[i+1], number)); err != nil {
+			t.Fatal(err)
+		}
+		defer ends[i].Close()
+		addresses[i] = netip.MustParseAddr(hops[i+1])
+	}
+	next := &nextHop{host: "ix.example.invalid"}
+	next.address.Store(&addresses[0])
+	p := newPort(t.Context(), hops[0], number, next)
+	defer p.close()
+	visitor := dial(t, "udp", at(hops[0], number))
+	buf := make([]byte, 100)
+	for i, end := range []int{0, 0, 1, 1} {
+		next.address.Store(&addresses[end])
+		if _, err := visitor.Write([]byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+		_ = ends[end].SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, from, err := ends[end].ReadFrom(buf)
+		if err != nil || n != 1 || buf[0] != byte(i) {
+			t.Fatal("datagram", i, "did not reach address", end, err)
+		}
+		_, _ = ends[end].WriteTo([]byte{byte(i)}, from)
+		if n, err = visitor.Read(buf); err != nil || n != 1 || buf[0] != byte(i) {
+			t.Fatal("no answer to datagram", i, err)
+		}
+	}
+}
+
+// Half a datagram is worse than none, in either direction.
+func TestOversizedDatagramsAreDropped(t *testing.T) {
+	number := freePort(t)
+	end, err := net.ListenPacket("udp", at(hops[1], number))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end.Close()
+	hop(t, t.Context(), hops[0], hops[1], number)
+	visitor, buf := dial(t, "udp", at(hops[0], number)), make([]byte, packetSize+10)
+	send := func(write func([]byte) (int, error)) {
+		t.Helper()
+		for _, size := range []int{packetSize + 1, packetSize} {
+			if _, err := write(make([]byte, size)); err != nil {
+				t.Fatal(size, err)
+			}
+		}
+	}
+	send(visitor.Write)
+	_ = end.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, from, err := end.ReadFrom(buf)
+	if err != nil || n != packetSize {
+		t.Fatal("to the next hop:", n, err)
+	}
+	send(func(b []byte) (int, error) { return end.WriteTo(b, from) })
+	if n, err = visitor.Read(buf); err != nil || n != packetSize {
+		t.Fatal("to the visitor:", n, err)
+	}
+	_ = end.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, _, err = end.ReadFrom(buf); err == nil {
+		t.Fatal("one more to the next hop:", n)
+	}
+}
+
 // The end of the line answers like an frps: with TLS and a certificate of its
 // own making.
 func frps(t *testing.T, address string) net.Listener {
@@ -495,6 +566,10 @@ func TestLastKnownAddressSurvivesAFailedLookup(t *testing.T) {
 	known := h.address.Load()
 	if !known.IsLoopback() || !known.Is4() {
 		t.Fatal(known)
+	}
+	// The sessions compare the pointer. It stays while the address counts.
+	if err := h.lookup(t.Context()); err != nil || h.address.Load() != known {
+		t.Fatal(err, h.address.Load())
 	}
 	// Fails without a question to the DNS, which on some machines has an answer
 	// for every name, even for one that cannot exist.
