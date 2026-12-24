@@ -361,7 +361,7 @@ func TestForwardsStayOutOfTheTotals(t *testing.T) {
 	if view.Totals.Tunnels != 1 || view.Totals.RXBytes != "10" || *view.Totals.Connections != "1" || *view.Totals.RXRate != 0 {
 		t.Fatalf("%+v", view.Totals)
 	}
-	if len(view.Lines) != 2 || view.Lines[0].Region != "tyo" || view.Lines[0].Addr != "192.0.2.2" || view.Lines[1].Addr != "192.0.2.30" || !slices.Equal(view.Lines[0].Hops, []adminHop{{"1", "192.0.2.10"}, {"7", "192.0.2.20"}}) {
+	if len(view.Lines) != 2 || view.Lines[0].Region != "tyo" || view.Lines[0].Addr != "192.0.2.2" || view.Lines[1].Addr != "192.0.2.30" || !slices.Equal(view.Lines[0].Hops, []adminHop{{"1", "192.0.2.10", false}, {"7", "192.0.2.20", false}}) {
 		t.Fatalf("%+v", view.Lines)
 	}
 	// Node 1 stands in front of both lines, but its forwards only lead to the

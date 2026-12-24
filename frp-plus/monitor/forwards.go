@@ -11,6 +11,24 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// belongs tells whether a line to this region can carry the port.
+func belongs(port int, region shared.RegionConfig) bool {
+	return shared.PortRegion(port) == region.Number && port != region.ServerPort
+}
+
+// carried is what the line has of the chosen ports. Those that do not belong to
+// its region were chosen before the configuration gave it another end. They
+// lead nowhere now, and stay in the store until an administrator deletes them.
+func carried(l shared.LineConfig, region shared.RegionConfig, chosen map[string][]int) []int {
+	ports := []int{}
+	for _, port := range chosen[l.Name] {
+		if belongs(port, region) {
+			ports = append(ports, port)
+		}
+	}
+	return ports
+}
+
 // forwardsOf is everything the machine id has to pass on: for every line
 // through it the ports chosen on the admin page and, behind the first hop, the
 // control port of the frps, which the hops in front watch the line with. A line
@@ -33,7 +51,7 @@ func (s *Service) forwardsOf(id string, chosen map[string][]int) shared.ForwardL
 				at = len(list)
 				list = append(list, shared.ForwardConfig{Target: target, Ports: []int{}, Check: region.ServerPort})
 			}
-			ports := chosen[l.Name]
+			ports := carried(l, region, chosen)
 			if i > 0 {
 				ports = append([]int{region.ServerPort}, ports...)
 			}
@@ -48,21 +66,30 @@ func (s *Service) forwardsOf(id string, chosen map[string][]int) shared.ForwardL
 	return list
 }
 
+// overloaded tells whether the machine id would have to pass on more than it
+// takes, which the page does not allow, but a change of the configuration can
+// bring about. The machine then refuses the whole list and goes on with the one
+// it has. Caller holds mu.
+func (s *Service) overloaded(id string) bool {
+	return s.forwardsOf(id, s.forwards).Validate() != nil
+}
+
 // checkForwards tells why the ports cannot be put on the line, given all that
 // is chosen, them included. Caller holds mu.
 func (s *Service) checkForwards(l shared.LineConfig, chosen map[string][]int) error {
+	end, _ := s.regionConfig(l.Region)
 	for i, h := range l.Hops {
 		if err := s.forwardsOf(strconv.FormatInt(h.Node, 10), chosen).Validate(); err != nil {
 			return fmt.Errorf("node %d: %w", h.Node, err)
 		}
 		for _, other := range s.cfg.Lines {
-			// A port on two lines has the region of both.
-			region, _ := s.regionConfig(other.Region)
+			// A port belongs to one region, so only lines to the same one can
+			// both have it.
 			j := slices.IndexFunc(other.Hops, func(o shared.HopConfig) bool { return o.Node == h.Node })
-			if j < 0 || other.Region == l.Region && other.Next(j, region) == l.Next(i, region) {
+			if j < 0 || other.Region != l.Region || other.Next(j, end) == l.Next(i, end) {
 				continue
 			}
-			for _, port := range chosen[l.Name] {
+			for _, port := range carried(l, end, chosen) {
 				if slices.Contains(chosen[other.Name], port) {
 					return fmt.Errorf("node %d passes port %d on for line %s already", h.Node, port, other.Name)
 				}
@@ -129,7 +156,7 @@ func (s *Service) changeForwards(w http.ResponseWriter, r *http.Request) {
 	if on {
 		region, _ := s.regionConfig(s.cfg.Lines[at].Region)
 		for _, port := range input.Ports {
-			if shared.PortRegion(port) != region.Number || port == region.ServerPort {
+			if !belongs(port, region) {
 				http.Error(w, "a port does not belong to the region of the line", http.StatusBadRequest)
 				return
 			}

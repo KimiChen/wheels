@@ -241,7 +241,7 @@ Cookie 为 SameSite=Lax，便于回调。写请求检查同源和 `X-CSRF-Token`
 | `GET /api/admin/v1/auth/github/callback` | 校验回调并建立会话 |
 | `GET /api/admin/v1/session` | 当前登录名、CSRF 与过期时间 |
 | `POST /api/admin/v1/logout` | 注销当前会话 |
-| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at`（转发机的在顶层 `relay_enrollment_at`）是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token。`lines` 是配置里的线路，`forwards` 是选中的端口 `{line, port}`，配置里已没有的线路排在最后 |
+| `GET /api/admin/v1/nodes` | 上报间隔、各地域、全部节点及其隧道和合计。地域的 `number` 是配置里的编号，`enrollment_at`（转发机的在顶层 `relay_enrollment_at`）是当前安装密钥的生成时间，没有时为 `null`；不含 FRP token。`lines` 是配置里的线路，其中一跳的 `overloaded` 表示这台机器要转发的端口超过 128 个，它不会照做；`forwards` 是选中的端口 `{line, port}`，配置里已没有的线路排在最后 |
 | `GET /api/admin/v1/shadowsocks` | 配置里的 `shadowsocksPassword`：`{password}`，没配置时为空 |
 | `POST /api/admin/v1/forwards` | `{line, ports}`，在线路上转发这些端口，要么全加要么全不加。端口须属于终点地域且不是控制端口，否则 400；有机器已把端口转给别处，或超过 128 个，返回 409 |
 | `DELETE /api/admin/v1/forwards` | `{line, ports}`，停止转发 |

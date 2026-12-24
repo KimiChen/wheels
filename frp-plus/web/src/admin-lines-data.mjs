@@ -11,7 +11,7 @@ export function linePlan(line, snapshot) {
     const node = snapshot.nodes.find(item => item.id === hop.node_id), frp = node?.frp;
     const next = line.hops[index + 1]?.addr ?? line.addr;
     return {
-      id: hop.node_id, addr: hop.addr, next, known: !!node, live: frp?.live === true, name: node?.name ?? `#${hop.node_id}`,
+      id: hop.node_id, addr: hop.addr, next, overloaded: hop.overloaded, known: !!node, live: frp?.live === true, name: node?.name ?? `#${hop.node_id}`,
       forwards: new Map((frp?.forwards ?? []).map(item => [item.port, item])),
       check: (frp?.checks ?? []).find(item => item.target === next && item.port === region.server_port),
     };
@@ -20,10 +20,14 @@ export function linePlan(line, snapshot) {
     const first = hops[0].forwards.get(port);
     // Another line can have the port on the same machine. Its figures are no
     // figures of this one.
-    return {port, tunnels: tunnels.get(port) ?? [], first: first?.target === hops[0].next ? first : undefined, problem: hops.map(hop => problem(hop, port)).filter(Boolean).join("；")};
+    return {port, tunnels: tunnels.get(port) ?? [], first: first?.target === hops[0].next ? first : undefined,
+      problem: carries(region, port) ? hops.map(hop => problem(hop, port)).filter(Boolean).join("；") : `不是${region.name}的端口，没有转发，请删除`};
   });
   return {name: line.name, region, end: line.addr, hops, ports, tunnels, health: health(hops, region)};
 }
+
+// Another port was chosen before the configuration gave the line this end.
+const carries = (region, port) => portRegion(port) === region.number && port !== region.server_port;
 
 function tunnelsByPort(region, snapshot) {
   const found = new Map();
@@ -40,6 +44,7 @@ function tunnelsByPort(region, snapshot) {
 function problem(hop, port) {
   if (!hop.known) return `没有节点 ${hop.name}`;
   if (!hop.live) return `${hop.name} 离线`;
+  if (hop.overloaded) return `${hop.name} 要转发的端口超过 128 个，仍按原来的转发，请删掉一些`;
   const forward = hop.forwards.get(port);
   if (!forward) return `${hop.name} 还没有转发`;
   if (forward.error) return `${hop.name}：${forward.error}`;
@@ -80,10 +85,10 @@ export function picker(snapshot, picked = {}) {
     note: [...plan.hops.slice(2).map(hop => `经 ${hop.name}`), ...ends.filter(other => other.region.id === plan.region.id).length > 1 ? [plan.name] : []].join("，")})));
   const plan = ends.find(item => item.name === line);
   const nodes = plan ? snapshot.nodes.filter(node => node.region.id === plan.region.id) : [];
-  const offer = id => [...plan.tunnels].filter(([port, tunnels]) => portRegion(port) === plan.region.number && port !== plan.region.server_port && tunnels.some(tunnel => tunnel.id === id)).sort(([a], [b]) => a - b);
+  const offer = id => [...plan.tunnels].filter(([port, tunnels]) => carries(plan.region, port) && tunnels.some(tunnel => tunnel.id === id)).sort(([a], [b]) => a - b);
   const node = step("node", "节点", nodes.map(item => offer(item.id).length ? {value: item.id, text: item.name} : {value: null, text: item.name, note: "没有可转发的隧道"}));
   // One port of the entry leads one way.
-  const taken = port => snapshot.forwards.find(item => item.port === port && plans.some(other => other.name === item.line && other.hops[0].id === entry))?.line ?? null;
+  const taken = port => snapshot.forwards.find(item => item.port === port && plans.some(other => other.name === item.line && other.region.id === plan.region.id && other.hops[0].id === entry))?.line ?? null;
   const ports = node === null ? [] : offer(node).map(([port, tunnels]) => ({port, taken: taken(port),
     text: `${portUse(port) ?? tunnels.filter(tunnel => tunnel.id === node).map(tunnel => tunnel.name).join("、")} ${port}`}));
   return {steps, plan, node: nodes.find(item => item.id === node), ports};

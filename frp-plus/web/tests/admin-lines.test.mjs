@@ -58,6 +58,12 @@ test("a port works once every machine passes it on, and the ones that do not are
   assert.deepEqual(problem({forwards: [forward(22018, "192.0.2.99")]}), ["日本 IX 转给了 192.0.2.99，应为 tyo.example.invalid"]);
   assert.deepEqual(problem({forwards: [forward(22018, end, {error: "address already in use"})]}), ["日本 IX：address already in use"]);
   assert.deepEqual(problem({forwards: []}, change(shanghai, {forwards: []})), ["上海 还没有转发；日本 IX 还没有转发"]);
+  // The machine refuses a list that is too long, whatever it still forwards.
+  const [first] = lines, full = {...first, hops: [{...first.hops[0], overloaded: true}, first.hops[1]]};
+  assert.deepEqual(linePlan(full, all).ports.map(item => item.problem), ["上海 要转发的端口超过 128 个，仍按原来的转发，请删掉一些"]);
+  // Chosen while the line ended in another region, or the control port of this one.
+  const moved = {...all, forwards: [21018, 22000].map(port => ({line: "沪日", port}))};
+  assert.deepEqual(plan("沪日", moved).ports.map(item => item.problem), Array(2).fill("不是日本的端口，没有转发，请删除"));
   assert.deepEqual(plan("沪日", snapshot(shanghai)).ports.map(item => item.problem), ["没有节点 #12"]);
   // What the entry passes on for another line are no figures of this one.
   assert.equal(plan("沪日", snapshot(change(shanghai, {forwards: [forward(22018, "192.0.2.21")]}), japan)).ports[0].first, undefined);
@@ -97,6 +103,8 @@ test("only tunnels that can pass are offered, Shadowsocks ticked first", () => {
   const second = {...free, lines: [...lines, line("沪日备用", "tyo", end, a, e), line("穗日", "tyo", end, d, b)]};
   const taken = name => picker({...second, forwards: [{line: name, port: 22018}]}, {...way, node: "1"}).ports.map(item => item.taken);
   assert.deepEqual([taken("沪日备用"), taken("穗日"), taken("不在配置里")], [[null, "沪日备用"], [null, null], [null, null]]);
+  // A line that had another end once does not hold on to the ports from then.
+  assert.deepEqual(taken("沪美"), [null, null]);
 });
 
 test("outages are listed from the latest, and one that has not ended is marked", () => {

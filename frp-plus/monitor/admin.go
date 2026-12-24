@@ -222,6 +222,8 @@ type adminLine struct {
 type adminHop struct {
 	NodeID string `json:"node_id"`
 	Addr   string `json:"addr"`
+	// Overloaded machines do not follow, their lines need too many ports.
+	Overloaded bool `json:"overloaded"`
 }
 type adminSnapshot struct {
 	GeneratedAt      time.Time     `json:"generated_at"`
@@ -277,7 +279,8 @@ func (s *Service) adminSnapshot() adminSnapshot {
 			line.Addr = region.ServerAddr
 		}
 		for _, h := range l.Hops {
-			line.Hops = append(line.Hops, adminHop{strconv.FormatInt(h.Node, 10), h.Addr})
+			id := strconv.FormatInt(h.Node, 10)
+			line.Hops = append(line.Hops, adminHop{id, h.Addr, s.overloaded(id)})
 		}
 		out.Lines = append(out.Lines, line)
 	}

@@ -203,6 +203,75 @@ func TestForwardsThatCannotWorkAreRefused(t *testing.T) {
 	}
 }
 
+// The configuration gives a line another end, and puts two lines on one machine.
+func TestChosenPortsFollowAChangedConfiguration(t *testing.T) {
+	s, change := lineAdmin(t,
+		shared.LineConfig{Name: "a", Region: "tyo", Hops: []shared.HopConfig{hop(2, "192.0.2.10")}},
+		shared.LineConfig{Name: "b", Region: "tyo", Hops: []shared.HopConfig{hop(2, "192.0.2.10"), hop(3, "192.0.2.20")}},
+		shared.LineConfig{Name: "c", Region: "hk", Hops: []shared.HopConfig{hop(4, "192.0.2.40")}},
+	)
+	const tyo, hk = "192.0.2.2", "hk.example.invalid"
+	list := func(id string) shared.ForwardList {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.forwardsOf(id, s.forwards)
+	}
+	if status := change("POST", "a", 22018); status != 204 {
+		t.Fatal(status)
+	}
+	s.mu.Lock()
+	s.cfg.Lines[0].Region = "hk"
+	s.mu.Unlock()
+	// The port of the old end goes nowhere, and is still there to be deleted.
+	expectList(t, list("2"), shared.ForwardConfig{Target: hk, Ports: []int{}, Check: 21000}, shared.ForwardConfig{Target: "192.0.2.20", Ports: []int{}, Check: 22000})
+	if rows := s.adminSnapshot().Forwards; !reflect.DeepEqual(rows, []adminForwardRow{{"a", 22018}}) {
+		t.Fatal(rows)
+	}
+	// Neither does it keep the port from a line that can carry it, nor the
+	// line from ports of its new end.
+	if first, second := change("POST", "b", 22018), change("POST", "a", 21018); first != 204 || second != 204 {
+		t.Fatal(first, second)
+	}
+	expectList(t, list("2"), shared.ForwardConfig{Target: hk, Ports: []int{21018}, Check: 21000}, shared.ForwardConfig{Target: "192.0.2.20", Ports: []int{22018}, Check: 22000})
+	expectList(t, list("3"), shared.ForwardConfig{Target: tyo, Ports: []int{22000, 22018}, Check: 22000})
+	if status := change("DELETE", "a", 22018); status != 204 || len(s.adminSnapshot().Forwards) != 2 {
+		t.Fatal(status)
+	}
+
+	// Each machine can take its part, one machine cannot take both.
+	many := func(from int) (ports []int) {
+		for i := range 70 {
+			ports = append(ports, from+i)
+		}
+		return ports
+	}
+	if first, second := change("POST", "b", many(22100)...), change("POST", "c", many(21100)...); first != 204 || second != 204 {
+		t.Fatal(first, second)
+	}
+	overloaded := func() (nodes []string) {
+		for _, l := range s.adminSnapshot().Lines {
+			for _, h := range l.Hops {
+				if h.Overloaded {
+					nodes = append(nodes, l.Name+h.NodeID)
+				}
+			}
+		}
+		return nodes
+	}
+	if nodes := overloaded(); nodes != nil {
+		t.Fatal(nodes)
+	}
+	s.mu.Lock()
+	s.cfg.Lines[2].Hops[0].Node = 2
+	s.mu.Unlock()
+	if nodes := overloaded(); !reflect.DeepEqual(nodes, []string{"a2", "b2", "c2"}) {
+		t.Fatal(nodes)
+	}
+	if first, second := change("POST", "a", 21028), change("DELETE", "c", many(21100)[:20]...); first != 409 || second != 204 || overloaded() != nil {
+		t.Fatal(first, second, overloaded())
+	}
+}
+
 // From the request of the page to the open port, with the program of a node.
 func TestForwardWorksAsSoonAsItIsAdded(t *testing.T) {
 	entry, end := "127.0.0.1", "127.0.0.2"

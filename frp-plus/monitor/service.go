@@ -165,6 +165,11 @@ func Start(ctx context.Context, cfg shared.MonitorConfig) (*Service, error) {
 			flog.Warnf("history is unavailable until the next start: %v", err)
 		}
 	}
+	for id := range s.nodes {
+		if s.overloaded(id) {
+			flog.Warnf("the lines through node %s need more than the %d ports a machine forwards; it keeps the forwards it has until some are deleted", id, shared.MaxForwards)
+		}
+	}
 	s.publishSnapshot(time.Now())
 	s.wg.Add(5)
 	// Agent handlers join wg for as long as they run. This reference keeps the
